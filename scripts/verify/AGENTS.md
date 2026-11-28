@@ -27,6 +27,6 @@
 - `yan-r2-r10-surfaces-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10a / YAN-01），覆盖 R2–R10 九面三视口（R8 追加 380×700）基线几何、专属控件命中与零重叠、R4/R5 菜单契约、简洁态往返零残留与 R9/R10 防溢出。
 - `anchor-lifecycle-navigation-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10b），在 1200×800 与真实 PDF.js Worker 下验证跨页折叠回跳、改名移目录多源/分块/非默认本回跳、工作区冷重开回跳与缺源离线保护及双路恢复重锚。
 - `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控冒烟。
-- `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 收敛版），验证连续模式跳页开目录防丢页码（B1）、竖向阅读输入精准接管（B2）、非竖向输入不误取消（B3）、落位后跨页滚动 1 帧同步（B4）与 10 轮 `releaseReader()` 监听器零残留（B5）。
+- `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

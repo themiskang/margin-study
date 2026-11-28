@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 StudyWorkspaceView、ReaderView、Store 与 scripts/verify/ego-harness.mjs。
- * [OUTPUT]: 验证 GAP-READER-GOTO-01 收敛版的 5 条连续模式跳页竞态与精准接管二值断言（B1–B5）。
+ * [OUTPUT]: 验证 GAP-READER-GOTO-01 瞬时定位版的 5 条连续模式跳页竞态、键盘连击同步与卸载清理二值断言（B1–B5）。
  * [POS]: 公开浏览器验收套件 reader-goto-race，注册于 scripts/verify.mjs。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -112,7 +112,17 @@ function countNavListeners(el: HTMLElement): number {
   if (!set) return 0;
   let count = 0;
   for (const entry of set) {
-    if (NAV_LISTENER_TYPES.has(entry.type)) count++;
+    if (entry.signal !== null || NAV_LISTENER_TYPES.has(entry.type)) count++;
+  }
+  return count;
+}
+
+function countSignalNavListeners(el: HTMLElement): number {
+  const set = activeListenersByTarget.get(el);
+  if (!set) return 0;
+  let count = 0;
+  for (const entry of set) {
+    if (entry.signal !== null) count++;
   }
   return count;
 }
@@ -334,7 +344,36 @@ const sample30Frames = async (reader: ReaderView, scrollEl: HTMLElement) => {
   }
   const minPage = Math.min(...pages);
   const maxPage = Math.max(...pages);
-  return { frames: pages.length, minPage, maxPage, range: maxPage - minPage, maxTop: Math.max(...tops), finalTop: tops[tops.length - 1] };
+  const minTop = Math.min(...tops);
+  const maxTop = Math.max(...tops);
+  return { frames: pages.length, minPage, maxPage, range: maxPage - minPage, minTop, maxTop, topRange: maxTop - minTop, finalTop: tops[tops.length - 1] };
+};
+
+const getExpectedPageTop = (scrollEl: HTMLElement, pageNum: number): number => {
+  const wrapper = scrollEl.querySelector<HTMLElement>(\`[data-page="\${pageNum}"]\`);
+  if (!wrapper) throw new Error("Missing page wrapper " + pageNum);
+  const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  const raw = scrollEl.scrollTop + wrapper.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+  return Math.round(Math.max(0, Math.min(maxTop, raw)));
+};
+
+const getVisualDominantPage = (scrollEl: HTMLElement): { page: number; bestRatio: number; secondRatio: number } => {
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const scored: Array<{ page: number; ratio: number }> = [];
+  for (const wrapper of scrollEl.querySelectorAll<HTMLElement>("[data-page]")) {
+    const page = Number(wrapper.dataset.page);
+    if (!Number.isFinite(page)) continue;
+    const r = wrapper.getBoundingClientRect();
+    if (r.height <= 0) continue;
+    const visibleH = Math.max(0, Math.min(r.bottom, scrollRect.bottom) - Math.max(r.top, scrollRect.top));
+    scored.push({ page, ratio: visibleH / r.height });
+  }
+  scored.sort((a, b) => b.ratio - a.ratio);
+  return {
+    page: scored[0]?.page ?? 1,
+    bestRatio: scored[0]?.ratio ?? 0,
+    secondRatio: scored[1]?.ratio ?? 0,
+  };
 };
 
 async function runAll() {
@@ -461,52 +500,78 @@ async function runAll() {
     });
   }
 
-  // B2: Vertical reading input takeover mid-smooth (vertical wheel / vertical touch drag / ArrowUp)
-  //     clears lock within 1 frame, page follows, 30 frames/500ms no rebound, timers/raf === 0
+  // B2: Instant positioning under vertical inputs (vertical wheel / vertical touch drag / ArrowUp):
+  //     gotoPage(2) lands directly on page 2 at expected scrollTop with no smooth lock, no mid-flight freeze, no rebound;
+  //     subsequent vertical input releases anchor and follows user scroll cleanly with 0 rebound.
   {
     const checks: Record<string, any> = {};
-    const waitSmoothActive = async (ctx: Awaited<ReturnType<typeof openFresh>>) => {
-      const deadline = Date.now() + 2000;
-      while (!ctx.debugState(ctx.reader).hasSmoothNavigation && Date.now() < deadline) {
-        await new Promise<void>(r => setTimeout(r, 2));
-      }
-    };
-    const verifyTakeover = async (label: string, trigger: (ctx: Awaited<ReturnType<typeof openFresh>>) => void) => {
+    const verifyVerticalCase = async (
+      label: string,
+      applyInput: (ctx: Awaited<ReturnType<typeof openFresh>>) => void,
+    ) => {
       const ctx = await openFresh();
       try {
         ctx.setBlockSmooth(false);
+        const expectedPage2Top = getExpectedPageTop(ctx.scrollEl, 2);
+
+        // Phase 1: Vertical input applied before/concurrent with instant gotoPage(2) -> lands cleanly on page 2, no freeze, no rebound
+        applyInput(ctx);
         ctx.reader.gotoPage(2);
-        await waitSmoothActive(ctx);
-        trigger(ctx);
+        await frame();
+        const dbgAfterJump = ctx.debugState(ctx.reader);
+        const pageAfterJump = ctx.reader.getCurrentPage();
+        const topAfterJump = Math.round(ctx.scrollEl.scrollTop);
+        const sampleOnTarget = await sample30Frames(ctx.reader, ctx.scrollEl);
+
+        // Phase 2: Settled at page 2 -> vertical input + scroll to page 1 releases anchor and follows without rebound
+        applyInput(ctx);
+        ctx.scrollEl.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
         await nextFrame();
-        const pageWithin1Frame = ctx.reader.getCurrentPage();
-        const dbg = ctx.debugState(ctx.reader);
-        const sample = await sample30Frames(ctx.reader, ctx.scrollEl);
+        const pageAfterFollow = ctx.reader.getCurrentPage();
+        const dbgAfterFollow = ctx.debugState(ctx.reader);
+        const sampleAfterFollow = await sample30Frames(ctx.reader, ctx.scrollEl);
+
         const passed =
-          !dbg.hasSmoothNavigation &&
-          !dbg.hasLocationAnchor &&
-          dbg.pendingSettleTimerCount === 0 &&
-          dbg.pendingRafCount === 0 &&
-          pageWithin1Frame === 1 &&
-          sample.minPage === 1 &&
-          sample.maxPage === 1 &&
-          sample.range === 0;
-        checks[label] = { passed, pageWithin1Frame, dbg, sample };
+          !dbgAfterJump.hasSmoothNavigation &&
+          dbgAfterJump.pendingSettleTimerCount === 0 &&
+          dbgAfterJump.pendingRafCount === 0 &&
+          pageAfterJump === 2 &&
+          Math.abs(topAfterJump - expectedPage2Top) <= 1 &&
+          sampleOnTarget.minPage === 2 &&
+          sampleOnTarget.maxPage === 2 &&
+          sampleOnTarget.range === 0 &&
+          sampleOnTarget.topRange === 0 &&
+          !dbgAfterFollow.hasLocationAnchor &&
+          pageAfterFollow === 1 &&
+          sampleAfterFollow.minPage === 1 &&
+          sampleAfterFollow.maxPage === 1 &&
+          sampleAfterFollow.range === 0 &&
+          sampleAfterFollow.topRange === 0;
+        checks[label] = {
+          passed,
+          expectedPage2Top,
+          pageAfterJump,
+          topAfterJump,
+          dbgAfterJump,
+          sampleOnTarget,
+          pageAfterFollow,
+          dbgAfterFollow,
+          sampleAfterFollow,
+        };
       } finally {
         await ctx.close();
       }
     };
 
-    await verifyTakeover("verticalWheel", ctx => {
+    await verifyVerticalCase("verticalWheel", ctx => {
       ctx.scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, deltaX: 0, bubbles: true }));
     });
-    await verifyTakeover("verticalTouchDrag", ctx => {
+    await verifyVerticalCase("verticalTouchDrag", ctx => {
       dispatchTouch(ctx.scrollEl, "touchstart", [{ x: 200, y: 300 }]);
       dispatchTouch(ctx.scrollEl, "touchmove", [{ x: 202, y: 324 }]);
       dispatchTouch(ctx.scrollEl, "touchend", []);
-      ctx.scrollEl.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
     });
-    await verifyTakeover("arrowUp", ctx => {
+    await verifyVerticalCase("arrowUp", ctx => {
       ctx.scrollEl.focus();
       ctx.scrollEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     });
@@ -514,43 +579,45 @@ async function runAll() {
     const passed = Object.values(checks).every((c: any) => c.passed);
     results.push({
       id: "B2",
-      name: "Vertical reading inputs (wheel / vertical touch drag / ArrowUp) release lock in <=1 frame, follow page, 30 frames/500ms no rebound",
+      name: "Instant gotoPage(2) under vertical inputs lands on page 2 without lock/freeze/rebound and follows subsequent vertical scroll cleanly",
       passed,
       details: checks,
     });
   }
 
-  // B3: Non-vertical inputs do NOT abort smooth navigation or clear settled locationAnchor
-  //     (ctrl+wheel, pure horizontal wheel, non-nav link click, text drag selection, <8px touch tap, pen down, outside wheel)
+  // B3: Instant positioning under 8 non-vertical inputs:
+  //     (ctrl+wheel, horizontal wheel, non-nav link click, text drag select, <8px touch tap, pen down, outside wheel, TOC panel wheel)
+  //     all remain stably on page 2 at expected scrollTop with locationAnchor intact, no freeze, no rebound;
+  //     scrollbar track pointerdown still releases locationAnchor.
   {
     const nonVerticalResults: Record<string, any> = {};
     const runNonVerticalCase = async (label: string, fire: (ctx: Awaited<ReturnType<typeof openFresh>>) => void) => {
       const ctx = await openFresh();
       try {
-        // Part 1: Mid-smooth navigation to page 2 must NOT abort and must settle at page 2
         ctx.setBlockSmooth(true);
+        const expectedPage2Top = getExpectedPageTop(ctx.scrollEl, 2);
         ctx.reader.gotoPage(2);
-        await nextFrame();
+        await frame();
         fire(ctx);
-        const midDbg = ctx.debugState(ctx.reader);
-        await wait(1350);
         ctx.dispatchPageIO(1, 0.95);
         await frame();
         const settledPage = ctx.reader.getCurrentPage();
-        const settledTop = ctx.scrollEl.scrollTop;
-
-        // Part 2: Settled at page 2, same input must NOT clear locationAnchor
+        const settledTop = Math.round(ctx.scrollEl.scrollTop);
         const anchorBefore = ctx.debugState(ctx.reader).hasLocationAnchor;
         fire(ctx);
         const anchorAfter = ctx.debugState(ctx.reader).hasLocationAnchor;
+        const sample = await sample30Frames(ctx.reader, ctx.scrollEl);
 
         const passed =
-          midDbg.hasSmoothNavigation === true &&
           settledPage === 2 &&
-          settledTop > 0 &&
+          Math.abs(settledTop - expectedPage2Top) <= 1 &&
           anchorBefore === true &&
-          anchorAfter === true;
-        nonVerticalResults[label] = { passed, midHasSmooth: midDbg.hasSmoothNavigation, settledPage, settledTop, anchorBefore, anchorAfter };
+          anchorAfter === true &&
+          sample.minPage === 2 &&
+          sample.maxPage === 2 &&
+          sample.range === 0 &&
+          sample.topRange === 0;
+        nonVerticalResults[label] = { passed, expectedPage2Top, settledPage, settledTop, anchorBefore, anchorAfter, sample };
       } finally {
         await ctx.close();
       }
@@ -600,6 +667,10 @@ async function runAll() {
       const outside = ctx.root.querySelector<HTMLElement>(".ms-toolbar") ?? document.body;
       outside.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
     });
+    await runNonVerticalCase("thumbPanelWheel", ctx => {
+      const panel = ctx.root.querySelector<HTMLElement>(".ms-thumb-panel") ?? ctx.root;
+      panel.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
+    });
 
     // Positive control: scrollbar track pointerdown DOES clear locationAnchor
     let scrollbarCheck: any = null;
@@ -626,13 +697,14 @@ async function runAll() {
     const passed = Object.values(nonVerticalResults).every((c: any) => c.passed) && scrollbarCheck.passed;
     results.push({
       id: "B3",
-      name: "Non-vertical inputs do not abort gotoPage(2) or clear locationAnchor; scrollbar track drag releases anchor",
+      name: "Instant gotoPage(2) stays stably on page 2 across 8 non-vertical inputs with anchor intact; scrollbar track drag releases anchor",
       passed,
       details: { nonVerticalResults, scrollbarCheck },
     });
   }
 
-  // B4: Settled at page 2 -> wheel / keyboard scroll crossing main viewport page boundary syncs getCurrentPage() within 1 frame
+  // B4: Post-settle wheel/keyboard cross-page sync within 1 frame + keyboard rapid-press (ArrowUp x5, ArrowDown to page 3, ArrowUp back to page 2)
+  //     with per-frame internal/display/visual page consistency (0 mismatched frames)
   {
     const ctx = await openFresh();
     try {
@@ -657,12 +729,96 @@ async function runAll() {
       await nextFrame();
       const pageAfterKeyCross = ctx.reader.getCurrentPage();
 
-      const passed = settledAt2a === 2 && pageAfterWheelCross === 1 && settledAt2b === 2 && pageAfterKeyCross === 3;
+      // Keyboard rapid-press sequence: start settled at page 2 -> ArrowUp x5 -> ArrowDown to page 3 -> ArrowUp back to page 2
+      ctx.reader.gotoPage(2);
+      await frame();
+      ctx.scrollEl.focus();
+      const pageInput = (ctx.reader as any).pageInfoEl as HTMLInputElement | null;
+      const page2Top = getExpectedPageTop(ctx.scrollEl, 2);
+      const targetPage3Top = getExpectedPageTop(ctx.scrollEl, 3);
+      const maxTop = Math.max(0, ctx.scrollEl.scrollHeight - ctx.scrollEl.clientHeight);
+
+      let totalFrames = 0;
+      let displayMismatchFrames = 0;
+      let visualMismatchFrames = 0;
+      let firstArrowUpOk = false;
+      let reachedPage3 = false;
+      let returnedToPage2 = false;
+      const mismatchSamples: any[] = [];
+
+      const stepKeyAndSample = async (key: "ArrowUp" | "ArrowDown", delta: number, phase: string, stepIdx: number) => {
+        ctx.scrollEl.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        const nextTop = Math.max(0, Math.min(maxTop, ctx.scrollEl.scrollTop + delta));
+        ctx.scrollEl.scrollTo({ top: nextTop, behavior: "instant" as ScrollBehavior });
+        await nextFrame();
+        totalFrames++;
+        const internalPage = ctx.reader.getCurrentPage();
+        const displayPage = ctx.reader.getCurrentDisplayPage();
+        const inputPage = pageInput ? Number(pageInput.value) : displayPage;
+        const visual = getVisualDominantPage(ctx.scrollEl);
+        if (phase === "up5" && stepIdx === 1) {
+          firstArrowUpOk = internalPage === 2 && displayPage === 2 && inputPage === 2;
+        }
+        if (displayPage !== internalPage || inputPage !== internalPage) {
+          displayMismatchFrames++;
+          if (mismatchSamples.length < 10) {
+            mismatchSamples.push({ kind: "display", phase, stepIdx, top: Math.round(ctx.scrollEl.scrollTop), internalPage, displayPage, inputPage, visual });
+          }
+        }
+        if (visual.bestRatio > visual.secondRatio + 0.002 && internalPage !== visual.page) {
+          visualMismatchFrames++;
+          if (mismatchSamples.length < 10) {
+            mismatchSamples.push({ kind: "visual", phase, stepIdx, top: Math.round(ctx.scrollEl.scrollTop), internalPage, displayPage, inputPage, visual });
+          }
+        }
+        return internalPage;
+      };
+
+      // 1) ArrowUp x5 (40px per step)
+      for (let i = 1; i <= 5; i++) {
+        await stepKeyAndSample("ArrowUp", -40, "up5", i);
+      }
+      // 2) ArrowDown until reaching page 3 top (40px per step)
+      for (let i = 1; i <= 40; i++) {
+        const p = await stepKeyAndSample("ArrowDown", 40, "downTo3", i);
+        if (p === 3) reachedPage3 = true;
+        if (ctx.scrollEl.scrollTop >= targetPage3Top + 80) break;
+      }
+      // 3) ArrowUp back to page 2 top (40px per step)
+      for (let i = 1; i <= 40; i++) {
+        const p = await stepKeyAndSample("ArrowUp", -40, "upTo2", i);
+        if (reachedPage3 && p === 2) returnedToPage2 = true;
+        if (ctx.scrollEl.scrollTop <= page2Top) break;
+      }
+
+      const rapidKeysPassed =
+        totalFrames >= 25 &&
+        firstArrowUpOk &&
+        reachedPage3 &&
+        returnedToPage2 &&
+        displayMismatchFrames === 0 &&
+        visualMismatchFrames === 0;
+
+      const passed = settledAt2a === 2 && pageAfterWheelCross === 1 && settledAt2b === 2 && pageAfterKeyCross === 3 && rapidKeysPassed;
       results.push({
         id: "B4",
-        name: "Post-settle wheel/keyboard scroll crossing page viewport boundary syncs getCurrentPage() within 1 frame",
+        name: "Post-settle cross-page scroll syncs in 1 frame and rapid ArrowUp/ArrowDown keeps internal/display/visual page consistent on every frame",
         passed,
-        details: { settledAt2a, pageAfterWheelCross, settledAt2b, pageAfterKeyCross },
+        details: {
+          settledAt2a,
+          pageAfterWheelCross,
+          settledAt2b,
+          pageAfterKeyCross,
+          rapidKeys: {
+            totalFrames,
+            firstArrowUpOk,
+            reachedPage3,
+            returnedToPage2,
+            displayMismatchFrames,
+            visualMismatchFrames,
+            mismatchSamples,
+          },
+        },
       });
     } finally {
       await ctx.close();
@@ -670,7 +826,7 @@ async function runAll() {
   }
 
   // B5: 10 consecutive rounds of releaseReader() -> reopen PDF leave 0 card nav listeners on detached scrollEls,
-  //     and active/global listener counts do not grow
+  //     active/global listener counts do not grow, AND standalone reader.unload() (without onClose) aborts all signal nav listeners to 0
   {
     trackedScrollEls.clear();
     const ctx = await openFresh();
@@ -701,10 +857,21 @@ async function runAll() {
       await (ctx.view as any).releaseReader();
       const globalAfterFinalRelease = countAllTrackedNavListeners();
 
-      const passed = allDetachedZero && activeStable && globalStable && globalAfterFinalRelease === 0;
+      // Standalone unload() check (WITHOUT calling onClose())
+      await ctx.view.openFile(ctx.delta);
+      const unloadReader = ctx.view.getReader() as ReaderView;
+      await unloadReader.renderPage(1);
+      await frame();
+      const unloadScroll = ctx.root.querySelector<HTMLElement>(".ms-reader-pdf .ms-scroll")!;
+      const signalBeforeUnload = countSignalNavListeners(unloadScroll);
+      unloadReader.unload();
+      const signalAfterUnload = countSignalNavListeners(unloadScroll);
+      const standaloneUnloadPassed = signalBeforeUnload > 0 && signalAfterUnload === 0;
+
+      const passed = allDetachedZero && activeStable && globalStable && globalAfterFinalRelease === 0 && standaloneUnloadPassed;
       results.push({
         id: "B5",
-        name: "10 consecutive releaseReader() -> reopen PDF rounds leave 0 nav listeners on detached scrollEls and constant global count",
+        name: "10 releaseReader() rounds leave 0 detached nav listeners AND standalone reader.unload() aborts all card signal listeners to 0",
         passed,
         details: {
           rounds: detachedCounts.length,
@@ -712,6 +879,11 @@ async function runAll() {
           activeCountsPerRound,
           globalCountsPerRound,
           globalAfterFinalRelease,
+          standaloneUnload: {
+            signalBeforeUnload,
+            signalAfterUnload,
+            passed: standaloneUnloadPassed,
+          },
         },
       });
     } finally {
@@ -780,7 +952,7 @@ try {
     await browser("open", "about:blank");
     await browser("set", "viewport", "1400", "850");
     await browser("open", `http://127.0.0.1:${server.address().port}`);
-    const deadline = Date.now() + 60000;
+    const deadline = Date.now() + 120000;
     for (;;) {
       const state = JSON.parse((await browser("eval", "({done:!!window.raceDone,fatal:window.raceFatal||null})")).stdout);
       if (state.done || state.fatal || Date.now() > deadline) {
