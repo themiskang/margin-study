@@ -138,6 +138,7 @@ const automatedSuites=[
   ["select-vs-highlight","scripts/verify/select-vs-highlight-acceptance.mjs"],
   ["reader-swipe-guard","scripts/verify/reader-swipe-guard-acceptance.mjs"],
   ["startup-behavior","scripts/verify/startup-behavior-acceptance.mjs"],
+  ["reader-goto-race","scripts/verify/reader-goto-race-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],

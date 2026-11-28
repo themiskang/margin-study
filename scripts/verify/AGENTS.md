@@ -28,5 +28,6 @@
 - `anchor-lifecycle-navigation-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10b），在 1200×800 与真实 PDF.js Worker 下验证跨页折叠回跳、改名移目录多源/分块/非默认本回跳、工作区冷重开回跳与缺源离线保护及双路恢复重锚。
 - `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控冒烟。
 - `startup-behavior-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-STARTUP-01 收敛版），验证冷启不抢焦点、已有工作区自然恢复不盖主页、主动入口完整（含右键直开与复用）、非激活态不藏宿主左栏与每日自动备份不回归（A1–A5）。
+- `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
