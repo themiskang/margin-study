@@ -221,7 +221,7 @@ export default class MarginStudyPlugin extends Plugin {
             item
               .setTitle("在 MarginStudy 中打开")
               .setIcon("book-open")
-              .onClick(() => { void this.openDocument(file).catch(e => new Notice("打开文档失败：" + String(e))); })
+              .onClick(() => { void this.openStudyWorkspace(file).catch(e => new Notice("打开文档失败：" + String(e))); })
           );
         }
       })
@@ -374,8 +374,6 @@ export default class MarginStudyPlugin extends Plugin {
     this.addCommand({ id: "redo-library", name: "重做最近一次学习库操作", callback: () => { if (!this.store.redoLibraryChange()) new Notice("没有可重做的操作"); } });
     this.app.workspace.onLayoutReady(() => {
       this.scheduleNativeTakeover();
-      if(this.studyWorkspace)this.studyWorkspace.showStudyHome();
-      else void this.openStudyWorkspace().catch(error=>new Notice("打开学习集主页失败："+String(error)));
       const day = todayStr();
       if (this.store.settings.backupEnabled && this.store.settings.lastBackup !== day) {
         void this.store.backupData(true).then(path => { if (path) { this.store.settings.lastBackup = day; this.store.save(); } });

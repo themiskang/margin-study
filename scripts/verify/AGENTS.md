@@ -27,5 +27,6 @@
 - `yan-r2-r10-surfaces-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10a / YAN-01），覆盖 R2–R10 九面三视口（R8 追加 380×700）基线几何、专属控件命中与零重叠、R4/R5 菜单契约、简洁态往返零残留与 R9/R10 防溢出。
 - `anchor-lifecycle-navigation-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10b），在 1200×800 与真实 PDF.js Worker 下验证跨页折叠回跳、改名移目录多源/分块/非默认本回跳、工作区冷重开回跳与缺源离线保护及双路恢复重锚。
 - `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控冒烟。
+- `startup-behavior-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-STARTUP-01 收敛版），验证冷启不抢焦点、已有工作区自然恢复不盖主页、主动入口完整（含右键直开与复用）、非激活态不藏宿主左栏与每日自动备份不回归（A1–A5）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
