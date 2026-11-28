@@ -176,7 +176,9 @@ export class ReaderView extends ItemView {
     expiresAt: number;
   } | null = null;
   private smoothSettleTimer: number | null = null;
-  private smoothSettleRaf: number | null = null;
+  private navListenerAbort: AbortController | null = null;
+  private touchNavStart: { x: number; y: number } | null = null;
+  private touchPointerStart: { id: number; x: number; y: number } | null = null;
   private pageVisibility = new Map<number, number>();
   // A restored last page can be visible below an earlier page when scrolling is
   // clamped at the document end. Keep its identity until the viewport moves.
@@ -922,17 +924,73 @@ export class ReaderView extends ItemView {
     this.register(this.annController.subscribeHandwritingModeChange(() => this.extendNotes.syncHandwriting()));
     this.speech = new ReadingSpeechControls({ owner: `pdf-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.scrollEl, documentSource: () => this.speechSource(), ready: () => !!this.doc });
-    this.scrollEl.addEventListener("pointerdown", () => { this.plugin.activeReader = this; this.releaseNavigationOnUserInput(true); });
+    this.navListenerAbort?.abort();
+    this.navListenerAbort = new AbortController();
+    const { signal } = this.navListenerAbort;
+    const isScrollbarTrackHit = (event: PointerEvent): boolean => {
+      if (event.target !== this.scrollEl) return false;
+      const rect = this.scrollEl.getBoundingClientRect();
+      return event.clientX >= rect.left + this.scrollEl.clientWidth || event.clientY >= rect.top + this.scrollEl.clientHeight;
+    };
+    this.scrollEl.addEventListener("pointerdown", (event) => {
+      this.plugin.activeReader = this;
+      if (event.pointerType === "pen") return;
+      if (isScrollbarTrackHit(event)) {
+        this.touchPointerStart = null;
+        this.releaseNavigationOnUserInput(true);
+        return;
+      }
+      if (event.pointerType === "touch") {
+        this.touchPointerStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      }
+    }, { signal });
     this.scrollEl.addEventListener("pointermove", (event) => {
-      if ((event.buttons !== 0 || event.pointerType === "touch") && (this.smoothNavigation || this.locationAnchor)) {
+      if (event.pointerType !== "touch" || !this.touchPointerStart || this.touchPointerStart.id !== event.pointerId) return;
+      const dx = event.clientX - this.touchPointerStart.x;
+      const dy = event.clientY - this.touchPointerStart.y;
+      if (Math.abs(dy) >= 8 && Math.abs(dy) >= Math.abs(dx)) {
+        this.touchPointerStart = null;
         this.releaseNavigationOnUserInput(true);
       }
-    }, { passive: true });
-    this.scrollEl.addEventListener("touchstart", () => { this.releaseNavigationOnUserInput(true); }, { passive: true });
-    this.scrollEl.addEventListener("touchmove", () => {
-      if (this.smoothNavigation || this.locationAnchor) this.releaseNavigationOnUserInput(true);
-    }, { passive: true });
-    this.scrollEl.addEventListener("wheel", () => { this.releaseNavigationOnUserInput(true); }, { passive: true });
+    }, { passive: true, signal });
+    const clearTouchPointer = (event: PointerEvent) => {
+      if (this.touchPointerStart?.id === event.pointerId) this.touchPointerStart = null;
+    };
+    this.scrollEl.addEventListener("pointerup", clearTouchPointer, { passive: true, signal });
+    this.scrollEl.addEventListener("pointercancel", clearTouchPointer, { passive: true, signal });
+    this.scrollEl.addEventListener("touchstart", (event) => {
+      if (event.touches.length === 1) {
+        this.touchNavStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      } else {
+        this.touchNavStart = null;
+        if (event.touches.length >= 2 && (this.smoothNavigation || this.locationAnchor)) {
+          this.releaseNavigationOnUserInput(true);
+        }
+      }
+    }, { passive: true, signal });
+    this.scrollEl.addEventListener("touchmove", (event) => {
+      if (event.touches.length >= 2) {
+        this.touchNavStart = null;
+        if (this.smoothNavigation || this.locationAnchor) this.releaseNavigationOnUserInput(true);
+        return;
+      }
+      if (event.touches.length !== 1 || !this.touchNavStart) return;
+      const dx = event.touches[0].clientX - this.touchNavStart.x;
+      const dy = event.touches[0].clientY - this.touchNavStart.y;
+      if (Math.abs(dy) >= 8 && Math.abs(dy) >= Math.abs(dx)) {
+        this.touchNavStart = null;
+        this.releaseNavigationOnUserInput(true);
+      }
+    }, { passive: true, signal });
+    const clearTouchNav = () => { this.touchNavStart = null; };
+    this.scrollEl.addEventListener("touchend", clearTouchNav, { passive: true, signal });
+    this.scrollEl.addEventListener("touchcancel", clearTouchNav, { passive: true, signal });
+    this.scrollEl.addEventListener("wheel", (event) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const absY = Math.abs(event.deltaY);
+      const absX = Math.abs(event.deltaX);
+      if (absY > 0 && absY >= absX) this.releaseNavigationOnUserInput(true);
+    }, { passive: true, signal });
     this.scrollEl.addEventListener("scroll", () => {
       if (this.smoothNavigation && Math.abs(this.scrollEl.scrollTop - this.smoothNavigation.targetTop) < 2) {
         this.settleSmoothNavigation(false);
@@ -940,7 +998,7 @@ export class ReaderView extends ItemView {
         this.syncCurrentPageFromScroll();
       }
       this.enqueueEligibleVisibleUpgrades(100, true);
-    }, { passive: true });
+    }, { passive: true, signal });
     this.scrollEl.addEventListener("scrollend", () => {
       const nav = this.smoothNavigation;
       if (!nav) return;
@@ -950,9 +1008,9 @@ export class ReaderView extends ItemView {
       const insideTargetPage = !!bounds && bounds.top <= scrollTop + 2 && bounds.bottom > scrollTop + 2;
       const alignIfShort = !(insideTargetPage && !nav.location && !nav.rects?.length);
       this.settleSmoothNavigation(alignIfShort);
-    }, { passive: true });
+    }, { passive: true, signal });
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    this.scrollEl.addEventListener("focusin", () => { this.plugin.activeReader = this; });
+    this.scrollEl.addEventListener("focusin", () => { this.plugin.activeReader = this; }, { signal });
 
     this.buildToolbar();
 
@@ -1027,6 +1085,10 @@ export class ReaderView extends ItemView {
     this.readingStateListeners.clear();
     this.stopCropSync?.(); this.stopCropSync = null;
     this.speech?.dispose(); this.speech = null;
+    this.navListenerAbort?.abort();
+    this.navListenerAbort = null;
+    this.touchNavStart = null;
+    this.touchPointerStart = null;
     this.clearNavigationAnchors();
     if (this.savePositionTimer !== null) window.clearTimeout(this.savePositionTimer);
     this.savePositionTimer = null;
@@ -1454,7 +1516,7 @@ export class ReaderView extends ItemView {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !this.doc) return;
     const target = event.target as HTMLElement;
     if (target.closest("input,textarea,select,button,[contenteditable=true]") || window.getSelection()?.toString()) return;
-    if (["ArrowUp", "ArrowDown", " "].includes(event.key)) { this.releaseNavigationOnUserInput(true); return; }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === " " || event.code === "Space") { this.releaseNavigationOnUserInput(true); return; }
     if (["ArrowLeft", "PageUp"].includes(event.key)) { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.stepPage(-1); }
     else if (["ArrowRight", "PageDown"].includes(event.key)) { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.stepPage(1); }
     else if (event.key === "Home") { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.gotoPage(1); }
@@ -1684,7 +1746,7 @@ export class ReaderView extends ItemView {
       const rect = row.getBoundingClientRect();
       rows.push({ el: row, left: rect.left, top: rect.top });
     }
-    this.clearNavigationAnchors();
+    this.releaseNavigationOnUserInput(true);
     this.pinchState = {
       startDistance: Math.max(1, dist),
       startCenter: { x: cx, y: cy },
@@ -1907,10 +1969,6 @@ export class ReaderView extends ItemView {
       window.clearTimeout(this.smoothSettleTimer);
       this.smoothSettleTimer = null;
     }
-    if (this.smoothSettleRaf !== null) {
-      window.cancelAnimationFrame(this.smoothSettleRaf);
-      this.smoothSettleRaf = null;
-    }
   }
   private clearNavigationAnchors(): void {
     this.locationAnchor = null;
@@ -1923,9 +1981,16 @@ export class ReaderView extends ItemView {
     this.pendingLocation = null;
     this.clearNavigationAnchors();
     if (cancelNativeSmooth && hadSmooth && this.scrollEl) {
+      const top = this.scrollEl.scrollTop;
+      const left = this.scrollEl.scrollLeft;
+      const maxTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
+      if (maxTop > 0) {
+        const nudge = top > 0 ? top - 1 : Math.min(maxTop, top + 1);
+        this.scrollEl.scrollTo({ top: nudge, left, behavior: "instant" as ScrollBehavior });
+      }
       this.scrollEl.scrollTo({
-        top: this.scrollEl.scrollTop,
-        left: this.scrollEl.scrollLeft,
+        top,
+        left,
         behavior: "instant" as ScrollBehavior,
       });
     }
@@ -1963,7 +2028,7 @@ export class ReaderView extends ItemView {
       hasSmoothNavigation: this.smoothNavigation !== null,
       hasLocationAnchor: this.locationAnchor !== null,
       pendingSettleTimerCount: this.smoothSettleTimer !== null ? 1 : 0,
-      pendingRafCount: this.smoothSettleRaf !== null ? 1 : 0,
+      pendingRafCount: 0,
     };
   }
   private computeNavigationTarget(target: {
