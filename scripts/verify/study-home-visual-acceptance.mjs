@@ -1,0 +1,1078 @@
+/**
+ * [INPUT]: 依赖 StudyWorkspaceView、Store、styles-workspace.css、styles-base.css 与默认浏览器验收后端，零私有夹具依赖。
+ * [OUTPUT]: 执行 OPT-UI-HOME-01 断言 1–5（0 硬编码颜色、0 emoji、亮暗双主题 WCAG AA 对比度与变量跟随、四视口零溢出与顶栏零重叠、结构化层次与交互全通），可选输出真实 Chromium 截图与 JSON 报告。
+ * [POS]: 常驻公开验收套件 study-home-visual，防止学习集主页与弹窗视觉及主题融合回归。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { build } from "esbuild";
+import { runBrowser } from "./ego-harness.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const project = await realpath(resolve(here, "../.."));
+const workspaceDir = join(project, "src/workspace");
+const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-study-home-visual-")));
+
+function argValue(flag) {
+  const idx = process.argv.indexOf(flag);
+  return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : null;
+}
+const outPath = argValue("--out") ? resolve(argValue("--out")) : null;
+const screenshotDir = argValue("--screenshots") ? resolve(argValue("--screenshots")) : null;
+const screenshotPrefix = argValue("--prefix") || "after";
+
+// ============================================================
+// Static Check A1: 0 hardcoded colors in .ms-study-home* CSS
+// ============================================================
+const CSS_NAMED_COLORS = new Set([
+  "aliceblue","antiquewhite","aqua","aquamarine","azure","beige","bisque","black","blanchedalmond","blue","blueviolet","brown","burlywood",
+  "cadetblue","chartreuse","chocolate","coral","cornflowerblue","cornsilk","crimson","cyan","darkblue","darkcyan","darkgoldenrod","darkgray",
+  "darkgreen","darkgrey","darkkhaki","darkmagenta","darkolivegreen","darkorange","darkorchid","darkred","darksalmon","darkseagreen","darkslateblue",
+  "darkslategray","darkslategrey","darkturquoise","darkviolet","deeppink","deepskyblue","dimgray","dimgrey","dodgerblue","firebrick","floralwhite",
+  "forestgreen","fuchsia","gainsboro","ghostwhite","gold","goldenrod","gray","green","greenyellow","grey","honeydew","hotpink","indianred","indigo",
+  "ivory","khaki","lavender","lavenderblush","lawngreen","lemonchiffon","lightblue","lightcoral","lightcyan","lightgoldenrodyellow","lightgray",
+  "lightgreen","lightgrey","lightpink","lightsalmon","lightseagreen","lightskyblue","lightslategray","lightslategrey","lightsteelblue","lightyellow",
+  "lime","limegreen","linen","magenta","maroon","mediumaquamarine","mediumblue","mediumorchid","mediumpurple","mediumseagreen","mediumslateblue",
+  "mediumspringgreen","mediumturquoise","mediumvioletred","midnightblue","mintcream","mistyrose","moccasin","navajowhite","navy","oldlace","olive",
+  "olivedrab","orange","orangered","orchid","palegoldenrod","palegreen","paleturquoise","palevioletred","papayawhip","peachpuff","peru","pink",
+  "plum","powderblue","purple","rebeccapurple","red","rosybrown","royalblue","saddlebrown","salmon","sandybrown","seagreen","seashell","sienna",
+  "silver","skyblue","slateblue","slategray","slategrey","snow","springgreen","steelblue","tan","teal","thistle","tomato","turquoise","violet",
+  "wheat","white","whitesmoke","yellow","yellowgreen",
+]);
+
+const SHADOWED_OBSIDIAN_VARS = new Set([
+  "--background-primary",
+  "--background-secondary",
+  "--text-normal",
+  "--text-muted",
+  "--background-modifier-border",
+  "--interactive-accent",
+  "--background-modifier-hover",
+]);
+
+function scanStudyHomeCss(cssText) {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+  const violations = [];
+  const shadowedVars = [];
+
+  // Recursive rule parser handling @media / @container / @supports blocks
+  function parseBlock(source, startIdx, baseOffset) {
+    let i = startIdx;
+    while (i < source.length) {
+      while (i < source.length && /\s/.test(source[i])) i++;
+      if (i >= source.length || source[i] === "}") return i + 1;
+      const selStart = i;
+      let braceIdx = -1;
+      let semiIdx = -1;
+      let inStr = null;
+      while (i < source.length) {
+        const ch = source[i];
+        if (inStr) {
+          if (ch === "\\" && i + 1 < source.length) { i += 2; continue; }
+          if (ch === inStr) inStr = null;
+          i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { inStr = ch; i++; continue; }
+        if (ch === "{") { braceIdx = i; break; }
+        if (ch === ";") { semiIdx = i; break; }
+        if (ch === "}") return i + 1;
+        i++;
+      }
+      if (semiIdx >= 0) { i = semiIdx + 1; continue; }
+      if (braceIdx < 0) break;
+      const selector = source.slice(selStart, braceIdx).trim();
+      const lineOf = (pos) => source.slice(0, pos).split("\n").length;
+
+      if (selector.startsWith("@")) {
+        i = parseBlock(source, braceIdx + 1, baseOffset);
+        continue;
+      }
+
+      // Find matching closing brace for declaration block
+      let depth = 1;
+      let j = braceIdx + 1;
+      inStr = null;
+      while (j < source.length && depth > 0) {
+        const ch = source[j];
+        if (inStr) {
+          if (ch === "\\" && j + 1 < source.length) { j += 2; continue; }
+          if (ch === inStr) inStr = null;
+          j++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { inStr = ch; j++; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        j++;
+      }
+      const body = source.slice(braceIdx + 1, j - 1);
+      const isHomeRule = /\.ms-study-home\b|\.ms-study-home-/.test(selector);
+      const isWorkspaceRootShadow =
+        /^\.ms-study-workspace\s*$/.test(selector) ||
+        /^body\.ms-theme-dark\s+\.ms-study-workspace(?:\[data-reading-theme\])?\s*$/.test(selector);
+
+      if (isHomeRule || isWorkspaceRootShadow) {
+        // Split declarations by `;` outside quotes/parens
+        let declStart = 0;
+        let pDepth = 0;
+        let q = null;
+        for (let k = 0; k <= body.length; k++) {
+          const c = body[k];
+          if (q) {
+            if (c === "\\" && k + 1 < body.length) { k++; continue; }
+            if (c === q) q = null;
+            continue;
+          }
+          if (c === '"' || c === "'") { q = c; continue; }
+          if (c === "(") pDepth++;
+          else if (c === ")") pDepth = Math.max(0, pDepth - 1);
+          if ((c === ";" && pDepth === 0) || k === body.length) {
+            const decl = body.slice(declStart, k).trim();
+            const absPos = braceIdx + 1 + declStart;
+            declStart = k + 1;
+            if (!decl || !decl.includes(":")) continue;
+            const colon = decl.indexOf(":");
+            const prop = decl.slice(0, colon).trim();
+            const val = decl.slice(colon + 1).trim();
+            const line = lineOf(absPos);
+
+            if (isWorkspaceRootShadow && SHADOWED_OBSIDIAN_VARS.has(prop)) {
+              shadowedVars.push({ line, selector, prop, val });
+            }
+            if (isHomeRule) {
+              // Strip data URI svg masks only if they contain no color literals; otherwise check value without url(...)
+              const valNoUrl = val.replace(/url\((?:"[^"]*"|'[^']*'|[^)]*)\)/gi, "url()");
+              const hexMatches = valNoUrl.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+              const fnMatches = valNoUrl.match(/\b(?:rgb|rgba|hsl|hsla)\s*\(/gi) || [];
+              // Check named colors outside var(--...) names
+              const valWithoutVarNames = valNoUrl.replace(/--[a-zA-Z0-9_-]+/g, "");
+              const words = valWithoutVarNames.match(/\b[a-zA-Z]+\b/g) || [];
+              const namedMatches = words.filter((w) => CSS_NAMED_COLORS.has(w.toLowerCase()));
+              for (const token of [...hexMatches, ...fnMatches, ...namedMatches]) {
+                violations.push({ line, selector, prop, token, val });
+              }
+            }
+          }
+        }
+      }
+      i = j;
+    }
+    return i;
+  }
+
+  parseBlock(cleaned, 0, 0);
+  return { violations, shadowedVars };
+}
+
+// ============================================================
+// Static Check A2: 0 emoji & 0 bare ☆/★ in studyWorkspace.ts home section
+// ============================================================
+function scanStudyHomeTs(tsText) {
+  const startIdx = tsText.indexOf("public showStudyHome()");
+  const endIdx = tsText.indexOf("private openNewStudySet()");
+  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) {
+    throw new Error("Could not locate showStudyHome..openNewStudySet slice in studyWorkspace.ts");
+  }
+  const slice = tsText.slice(startIdx, endIdx);
+  const emojiMatches = [...slice.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]);
+  const starMatches = [...slice.matchAll(/[☆★]/gu)].map((m) => m[0]);
+  return { emojiMatches, starMatches };
+}
+
+const cssSource = await readFile(join(project, "src/styles/styles-workspace.css"), "utf8");
+const tsSource = await readFile(join(project, "src/workspace/studyWorkspace.ts"), "utf8");
+const a1Static = scanStudyHomeCss(cssSource);
+const a2Static = scanStudyHomeTs(tsSource);
+
+// ============================================================
+// Browser Fixture (A2 runtime, A3 contrast/themes, A4 viewports, A5 hierarchy/interactions, screenshots)
+// ============================================================
+const fixtureSource = `
+import { TFile } from "obsidian";
+import { Store } from "${project}/src/model/store";
+import { StudyWorkspaceView } from "${project}/src/workspace/studyWorkspace";
+import { applyTheme } from "${project}/src/theme";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+Element.prototype.setPointerCapture = function () {};
+Element.prototype.releasePointerCapture = function () {};
+
+const frame = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const fixturesHost = document.getElementById("fixtures")!;
+
+interface ParsedColor { r: number; g: number; b: number; a: number; raw: string }
+
+function parseColor(raw: string): ParsedColor | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (s === "transparent") return { r: 0, g: 0, b: 0, a: 0, raw: s };
+  const srgb = s.match(/^color\\(\\s*srgb\\s+([\\d.eE+-]+)\\s+([\\d.eE+-]+)\\s+([\\d.eE+-]+)(?:\\s*\\/\\s*([\\d.eE+-]+%?))?\\s*\\)$/i);
+  if (srgb) {
+    const aRaw = srgb[4];
+    const a = aRaw == null ? 1 : aRaw.endsWith("%") ? parseFloat(aRaw) / 100 : parseFloat(aRaw);
+    return { r: Math.round(parseFloat(srgb[1]) * 255), g: Math.round(parseFloat(srgb[2]) * 255), b: Math.round(parseFloat(srgb[3]) * 255), a, raw: s };
+  }
+  const rgb = s.match(/^rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:\\s*[,\\/]\\s*([\\d.]+%?))?\\s*\\)$/i);
+  if (rgb) {
+    const aRaw = rgb[4];
+    const a = aRaw == null ? 1 : aRaw.endsWith("%") ? parseFloat(aRaw) / 100 : parseFloat(aRaw);
+    return { r: parseFloat(rgb[1]), g: parseFloat(rgb[2]), b: parseFloat(rgb[3]), a, raw: s };
+  }
+  return null;
+}
+
+function composite(fg: ParsedColor, bg: ParsedColor): ParsedColor {
+  const a = fg.a + bg.a * (1 - fg.a);
+  if (a <= 0) return { r: 0, g: 0, b: 0, a: 0, raw: "rgba(0,0,0,0)" };
+  return {
+    r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
+    g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
+    b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+    a,
+    raw: \`rgba(\${Math.round(fg.r)}, \${Math.round(fg.g)}, \${Math.round(fg.b)}, \${a.toFixed(2)})\`,
+  };
+}
+
+function effectiveBackground(node: Element): ParsedColor {
+  const layers: ParsedColor[] = [];
+  let cur: Element | null = node;
+  while (cur) {
+    const c = parseColor(getComputedStyle(cur).backgroundColor);
+    if (c && c.a > 0) {
+      layers.push(c);
+      if (c.a >= 0.999) break;
+    }
+    cur = cur.parentElement;
+  }
+  let acc: ParsedColor = { r: 255, g: 255, b: 255, a: 1, raw: "rgb(255,255,255)" };
+  for (let i = layers.length - 1; i >= 0; i--) acc = composite(layers[i], acc);
+  return acc;
+}
+
+function relLuminance(c: ParsedColor): number {
+  const ch = [c.r, c.g, c.b].map((v) => {
+    const p = Math.max(0, Math.min(255, v)) / 255;
+    return p <= 0.04045 ? p / 12.92 : Math.pow((p + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function contrastRatio(fg: ParsedColor, bg: ParsedColor): number {
+  const compFg = fg.a < 0.999 ? composite(fg, bg) : fg;
+  const l1 = relLuminance(compFg);
+  const l2 = relLuminance(bg);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function isOpaqueDark(raw: string): { ok: boolean; parsed: ParsedColor | null } {
+  const parsed = parseColor(raw);
+  if (!parsed) return { ok: false, parsed: null };
+  return { ok: parsed.a >= 0.9 && parsed.r < 100 && parsed.g < 100 && parsed.b < 100, parsed };
+}
+
+function intersectArea(a: DOMRect, b: DOMRect): number {
+  const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return x * y;
+}
+
+const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Record<string, string> }> = {
+  "light-default": {
+    bodyClass: "theme-light",
+    dark: false,
+    vars: {
+      "--background-primary": "#ffffff",
+      "--background-primary-alt": "#fafafa",
+      "--background-secondary": "#f5f6f8",
+      "--background-secondary-alt": "#eceef2",
+      "--text-normal": "#1e2025",
+      "--text-muted": "#5c6270",
+      "--text-faint": "#757c8a",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#1c64f2",
+      "--interactive-accent-hover": "#1554d1",
+      "--background-modifier-border": "#dcdfe6",
+      "--background-modifier-hover": "#ebedf2",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 8px rgba(0, 0, 0, 0.08)",
+    },
+  },
+  "light-custom": {
+    bodyClass: "theme-light",
+    dark: false,
+    vars: {
+      "--background-primary": "#fbf6ec",
+      "--background-primary-alt": "#f6efe0",
+      "--background-secondary": "#efe7d6",
+      "--background-secondary-alt": "#e6dcc7",
+      "--text-normal": "#241d15",
+      "--text-muted": "#5a4e40",
+      "--text-faint": "#6e6152",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#7c3aed",
+      "--interactive-accent-hover": "#6d28d9",
+      "--background-modifier-border": "#ddd2bc",
+      "--background-modifier-hover": "#e7ddc8",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 8px rgba(36, 29, 21, 0.08)",
+    },
+  },
+  "dark-default": {
+    bodyClass: "theme-dark",
+    dark: true,
+    vars: {
+      "--background-primary": "#1e1e1e",
+      "--background-primary-alt": "#242424",
+      "--background-secondary": "#262626",
+      "--background-secondary-alt": "#2e2e2e",
+      "--text-normal": "#dcddde",
+      "--text-muted": "#9fa4ad",
+      "--text-faint": "#878c96",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#2563eb",
+      "--interactive-accent-hover": "#1d4ed8",
+      "--background-modifier-border": "#3a3d42",
+      "--background-modifier-hover": "#32353b",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 10px rgba(0, 0, 0, 0.35)",
+    },
+  },
+  "dark-custom": {
+    bodyClass: "theme-dark",
+    dark: true,
+    vars: {
+      "--background-primary": "#121722",
+      "--background-primary-alt": "#182030",
+      "--background-secondary": "#1b2436",
+      "--background-secondary-alt": "#222d42",
+      "--text-normal": "#e4eaf5",
+      "--text-muted": "#9ca9bf",
+      "--text-faint": "#8392ab",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#0f766e",
+      "--interactive-accent-hover": "#115e59",
+      "--background-modifier-border": "#2d3a52",
+      "--background-modifier-hover": "#233047",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 12px rgba(0, 0, 0, 0.45)",
+    },
+  },
+};
+
+function applyObsidianTheme(presetName: string | null, plugin: any) {
+  const rootEl = document.documentElement;
+  for (const key of Object.keys(THEME_PRESETS["light-default"].vars)) {
+    rootEl.style.removeProperty(key);
+  }
+  document.body.classList.remove("theme-light", "theme-dark", "ms-theme-dark");
+  if (!presetName) {
+    plugin.store.settings.theme = "dark";
+    applyTheme(plugin);
+    return;
+  }
+  const preset = THEME_PRESETS[presetName];
+  document.body.classList.add(preset.bodyClass);
+  for (const [k, v] of Object.entries(preset.vars)) {
+    rootEl.style.setProperty(k, v);
+  }
+  plugin.store.settings.theme = preset.dark ? "dark" : "light";
+  applyTheme(plugin);
+}
+
+let activeHarness: any = null;
+
+async function createHomeHarness() {
+  if (activeHarness) {
+    try { await activeHarness.view.onClose(); activeHarness.view.unload(); } catch {}
+    activeHarness = null;
+  }
+  fixturesHost.replaceChildren();
+  const sources = new Map<string, { file: TFile; content: string }>();
+  const addFile = (path: string, content: string) => {
+    const file = new TFile(path, content.length);
+    sources.set(path, { file, content });
+    return file;
+  };
+  const pdf1 = addFile("法考/刑法总则精讲.pdf", "%PDF-1.4 mock");
+  const doc2 = addFile("法考/民法典物权编笔记.docx", "mock docx");
+  const web1 = addFile("网页摘录/最高法指导案例汇编.html", "<html><body><h1>指导案例</h1><p>内容</p></body></html>");
+  const md1 = addFile("法考/行政法重点梳理.md", "# 行政法\\n\\n核心考点");
+
+  let savedData: any = null;
+  const host = {
+    loadData: async () => savedData,
+    saveData: async (data: any) => { savedData = JSON.parse(JSON.stringify(data)); },
+    app: null as any,
+  };
+  const adapterFiles = new Map<string, string>();
+  const app: any = {
+    vault: {
+      configDir: ".obsidian",
+      getFiles: () => [...sources.values()].map((s) => s.file),
+      getAbstractFileByPath: (path: string) => sources.get(path)?.file ?? null,
+      read: async (file: TFile) => sources.get(file.path)?.content ?? "",
+      readBinary: async (file: TFile) => new TextEncoder().encode(sources.get(file.path)?.content ?? "").buffer,
+      getResourcePath: (file: TFile) => "/" + encodeURIComponent(file.path),
+      on: () => ({}),
+      offref: () => {},
+      adapter: {
+        exists: async (p: string) => adapterFiles.has(p),
+        read: async (p: string) => adapterFiles.get(p) ?? "",
+        write: async (p: string, c: string) => { adapterFiles.set(p, c); },
+        mkdir: async () => {},
+        list: async () => ({ files: [...adapterFiles.keys()], folders: [] }),
+        remove: async (p: string) => { adapterFiles.delete(p); },
+      },
+    },
+    metadataCache: { getFirstLinkpathDest: () => null },
+    workspace: {
+      on: () => ({ off() {} }),
+      offref: () => {},
+      onLayoutReady: (cb: any) => cb(),
+      getLeavesOfType: () => [],
+      getActiveViewOfType: () => null,
+      getMostRecentLeaf: () => null,
+      requestSaveLayout: () => {},
+      getLeaf: () => ({ setViewState: async () => {} }),
+      openPopoutLeaf: () => ({ openFile: async () => {} }),
+      openLinkText: async () => {},
+      activeLeaf: null,
+      centerLeaf: null,
+      rootSplit: {},
+      setActiveLeaf() {},
+      revealLeaf: async () => {},
+      leftSplit: { collapsed: false, collapse() {}, expand() {} },
+      rightSplit: { collapsed: false, collapse() {}, expand() {} },
+    },
+    commands: { executeCommandById: () => true },
+    setting: { open() {}, openTabById() {} },
+  };
+  host.app = app;
+  const store = new Store(host as any);
+  await store.load();
+  store.registerDocument(web1.path, "https://court.example.com/cases/101");
+
+  const set1 = store.createStudySet("刑法总则精读", [pdf1.path, web1.path]);
+  store.updateStudySet(set1.id, { pinned: true, category: "核心法考" });
+  const c1 = store.canvases.find((c) => c.studySetId === set1.id);
+  if (c1) {
+    store.addNode({ id: "node-1", canvasId: c1.id, parentId: null, title: "犯罪构成四要件与阶层论", x: 100, y: 100, collapsed: false });
+  }
+  const set2 = store.createStudySet("民法典物权编", [doc2.path, md1.path]);
+  store.updateStudySet(set2.id, { category: "民商法" });
+  const set3 = store.createStudySet("行政法专题训练", [md1.path]);
+  store.updateStudySet(set3.id, { category: "公法" });
+
+  store.setActiveStudySet(set1.id);
+
+  // Add review cards so today due > 0 and multiple decks exist
+  const dueDeck = store.reviewDeckForStudySet(set1.id) ?? store.createReviewDeck("刑法总则复习卡组", set1.id);
+  const extraDeck = store.createReviewDeck("刑法错题本");
+  for (let i = 1; i <= 5; i++) {
+    const cardId = "home-card-" + i;
+    store.addCard({
+      id: cardId,
+      docPath: pdf1.path,
+      type: "excerpt",
+      front: "考点 " + i + "：正当防卫的限度条件",
+      back: "未明显超过必要限度造成重大损害",
+      color: "#5399eb",
+      tags: ["刑法"],
+      links: [],
+      createdAt: "2026-11-28T08:00:00Z",
+    });
+    store.enqueueReviewInDeck([cardId], dueDeck.id);
+    if (i <= 2) store.enqueueReviewInDeck([cardId], extraDeck.id);
+  }
+
+  const plugin: any = {
+    app,
+    store,
+    viewEvents: {},
+    sidebar: null,
+    activeReader: null,
+    studyWorkspace: null,
+    settings: store.settings,
+    refreshMindmap() { view?.refresh(); },
+    refreshSidebar() { view?.refresh(); },
+    ensureSplitLayout: async () => {},
+    openDocument: async (file: TFile) => view.openFile(file),
+    openStudyWorkspace: async () => view,
+  };
+
+  const leafEl = document.createElement("div");
+  leafEl.className = "workspace-leaf mod-active";
+  fixturesHost.append(leafEl);
+  const leaf: any = { app, containerEl: leafEl, view: null, updateHeader() {}, getRoot() { return {}; } };
+  const view = new StudyWorkspaceView(leaf, plugin);
+  leafEl.append(view.containerEl);
+  view.containerEl.firstElementChild?.classList.add("view-header-title");
+  leaf.view = view;
+  plugin.studyWorkspace = view;
+  view.load();
+  await view.onOpen();
+  await view.setState({ activePath: pdf1.path, tabs: [{ path: pdf1.path }], homeOpen: true });
+  view.showStudyHome();
+  await frame();
+
+  activeHarness = { app, store, plugin, view, root: view.contentEl, set1, set2, set3, pdf1, doc2, web1, md1, dueDeck, extraDeck };
+  return activeHarness;
+}
+
+(window as any).setupVisualScene = async (presetName: string, section: "学习集" | "卡组" | "资料库" = "学习集") => {
+  const h = await createHomeHarness();
+  applyObsidianTheme(presetName, h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen");
+  if (home && section !== "学习集") {
+    const btn = home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${section}"]\`);
+    btn?.click();
+    await frame();
+  }
+  await wait(40);
+  return { ok: !!home };
+};
+
+(window as any).runA2Runtime = async () => {
+  const h = await createHomeHarness();
+  applyObsidianTheme("light-default", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const sectionsText: Record<string, string> = {};
+  for (const sec of ["学习集", "卡组", "资料库"] as const) {
+    home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${sec}"]\`)?.click();
+    await frame();
+    sectionsText[sec] = home.textContent ?? "";
+  }
+  const combined = Object.values(sectionsText).join("\\n");
+  const emojiMatches = [...combined.matchAll(/\\p{Extended_Pictographic}/gu)].map((m) => m[0]);
+  const starMatches = [...combined.matchAll(/[☆★]/gu)].map((m) => m[0]);
+  const pinButtons = [...home.querySelectorAll<HTMLElement>(".ms-study-home-pin")];
+  const pinHasSvg = pinButtons.length > 0 && pinButtons.every((b) => !!b.querySelector("svg"));
+  return { emojiMatches, starMatches, pinCount: pinButtons.length, pinHasSvg };
+};
+
+(window as any).runA3Themes = async () => {
+  const h = await createHomeHarness();
+  const themeReports: any[] = [];
+  const screenBgByTheme: Record<string, string> = {};
+  const createBgByTheme: Record<string, string> = {};
+
+  for (const presetName of ["light-default", "light-custom", "dark-default", "dark-custom"]) {
+    applyObsidianTheme(presetName, h.plugin);
+    h.view.showStudyHome();
+    await frame();
+    const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+    const checks: any[] = [];
+
+    const measure = (label: string, el: Element | null, minRatio: number) => {
+      if (!el) { checks.push({ label, ok: false, reason: "missing" }); return; }
+      const cs = getComputedStyle(el);
+      const fg = parseColor(cs.color);
+      const bg = effectiveBackground(el);
+      const ratio = fg ? contrastRatio(fg, bg) : 0;
+      checks.push({ label, ok: ratio >= minRatio, ratio: Number(ratio.toFixed(2)), minRatio, fg: cs.color, bg: bg.raw });
+    };
+
+    // Section 1: 学习集
+    measure("nav-item", home.querySelector('[data-home-section-button="学习集"]'), 4.5);
+    measure("nav-item-inactive", home.querySelector('[data-home-section-button="卡组"]'), 4.5);
+    measure("heading", home.querySelector(".ms-native-popover-head strong"), 3.0);
+    measure("group-title", home.querySelector('[data-home-group="全部学习集"] > h4'), 4.5);
+    measure("card-title", home.querySelector(".ms-study-home-card .ms-native-menu-row"), 4.5);
+    measure("cover-strong", home.querySelector(".ms-study-home-cover strong"), 4.5);
+    measure("cover-meta", home.querySelector(".ms-study-home-cover span"), 4.5);
+    measure("create-btn", home.querySelector(".ms-study-home-create"), 4.5);
+
+    screenBgByTheme[presetName] = getComputedStyle(home).backgroundColor;
+    const createBtn = home.querySelector<HTMLElement>(".ms-study-home-create");
+    createBgByTheme[presetName] = createBtn ? getComputedStyle(createBtn).backgroundColor : "";
+
+    // Section 2: 卡组
+    home.querySelector<HTMLButtonElement>('[data-home-section-button="卡组"]')?.click();
+    await frame();
+    const deckSec = home.querySelector('[data-home-section="卡组"]')!;
+    measure("deck-summary-text", deckSec.querySelector(".ms-study-home-review-hero strong, .ms-study-home-review-hero .ms-study-home-review-count, button"), 4.5);
+    measure("deck-item", deckSec.querySelector(".ms-study-home-deck-item, [aria-label^='打开卡组：']"), 4.5);
+
+    // Section 3: 资料库
+    home.querySelector<HTMLButtonElement>('[data-home-section-button="资料库"]')?.click();
+    await frame();
+    const libSec = home.querySelector('[data-home-section="资料库"]')!;
+    measure("library-group-title", libSec.querySelector("h4"), 4.5);
+    measure("library-row", libSec.querySelector('button[aria-label^="打开资料："]:not(:disabled)'), 4.5);
+
+    // Dark opacity check
+    let darkSurfaces: any[] = [];
+    if (THEME_PRESETS[presetName].dark) {
+      home.querySelector<HTMLButtonElement>('[data-home-section-button="学习集"]')?.click();
+      await frame();
+      for (const sel of [".ms-study-home-screen", ".ms-study-home-navigation", ".ms-study-home-card", ".ms-study-home-cover"]) {
+        const node = sel === ".ms-study-home-screen" ? home : home.querySelector(sel);
+        const bg = node ? getComputedStyle(node).backgroundColor : "";
+        const res = isOpaqueDark(bg);
+        darkSurfaces.push({ selector: sel, ok: res.ok, bg });
+      }
+    }
+
+    themeReports.push({ presetName, checks, darkSurfaces });
+  }
+
+  // Also check synthetic dark mode WITHOUT Obsidian CSS variables (mirrors workspace/acceptance-fixture.txt:857)
+  applyObsidianTheme(null, h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const homeNoVars = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const syntheticDarkSurfaces = [];
+  for (const sel of [".ms-study-home-screen", ".ms-study-home-navigation", ".ms-study-home-card", ".ms-study-home-cover"]) {
+    const node = sel === ".ms-study-home-screen" ? homeNoVars : homeNoVars.querySelector(sel);
+    const bg = node ? getComputedStyle(node).backgroundColor : "";
+    const res = isOpaqueDark(bg);
+    syntheticDarkSurfaces.push({ selector: sel, ok: res.ok, bg });
+  }
+
+  const varFollow = {
+    lightBgChanged: screenBgByTheme["light-default"] !== screenBgByTheme["light-custom"],
+    lightAccentChanged: createBgByTheme["light-default"] !== createBgByTheme["light-custom"],
+    darkBgChanged: screenBgByTheme["dark-default"] !== screenBgByTheme["dark-custom"],
+    darkAccentChanged: createBgByTheme["dark-default"] !== createBgByTheme["dark-custom"],
+    screenBgByTheme,
+    createBgByTheme,
+  };
+  return { themeReports, syntheticDarkSurfaces, varFollow };
+};
+
+(window as any).runA4ViewportCheck = async (width: number, height: number) => {
+  const h = await createHomeHarness();
+  applyObsidianTheme("light-default", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const tabOverflows: any[] = [];
+  for (const sec of ["学习集", "卡组", "资料库"] as const) {
+    home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${sec}"]\`)?.click();
+    await frame();
+    tabOverflows.push({
+      section: sec,
+      homeScrollWidth: home.scrollWidth,
+      homeClientWidth: home.clientWidth,
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      ok: home.scrollWidth <= home.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1,
+    });
+  }
+  home.querySelector<HTMLButtonElement>('[data-home-section-button="学习集"]')?.click();
+  await frame();
+  const homeRect = home.getBoundingClientRect();
+  const controlSelectors = [
+    '[aria-label="筛选学习集分类"]',
+    '[aria-label="学习集排序"]',
+    '[aria-label="选择学习集"]',
+    '[aria-label="搜索学习集"]',
+    '[aria-label="新建学习集"]',
+    '[aria-label="关闭工具面板"]',
+  ];
+  const controls = controlSelectors.map((sel) => {
+    const el = home.querySelector<HTMLElement>(sel);
+    const r = el?.getBoundingClientRect();
+    const visible = !!el && !!r && r.width > 0 && r.height > 0;
+    const inBounds = !!r && r.left >= homeRect.left - 1 && r.right <= homeRect.right + 1 && r.top >= homeRect.top - 1 && r.bottom <= homeRect.bottom + 1;
+    return { sel, visible, inBounds, rect: r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height } : null };
+  });
+  const overlaps: any[] = [];
+  for (let i = 0; i < controls.length; i++) {
+    for (let j = i + 1; j < controls.length; j++) {
+      const a = controls[i].rect;
+      const b = controls[j].rect;
+      if (!a || !b) continue;
+      const area = intersectArea(a as any, b as any);
+      if (area > 0.5) overlaps.push({ a: controls[i].sel, b: controls[j].sel, area: Number(area.toFixed(1)) });
+    }
+  }
+
+  // Popover mode (openStudyMenu without homeScreen)
+  (h.view as any).dismissPopup();
+  await frame();
+  (h.view as any).openStudyMenu();
+  await frame();
+  const popover = h.root.querySelector<HTMLElement>(".ms-native-popover.ms-study-home:not(.ms-study-home-screen)");
+  const popoverOverflow = popover
+    ? { scrollWidth: popover.scrollWidth, clientWidth: popover.clientWidth, ok: popover.scrollWidth <= popover.clientWidth + 1 }
+    : { ok: false, reason: "popover missing" };
+
+  return { viewport: [width, height], tabOverflows, controls, overlaps, popoverOverflow };
+};
+
+(window as any).runA5HierarchyAndInteractions = async () => {
+  const h = await createHomeHarness();
+  applyObsidianTheme("light-default", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = () => h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+
+  // 1. Structure: Deck section has summary container + deck list container
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="卡组"]')?.click();
+  await frame();
+  const deckSec = home().querySelector<HTMLElement>('[data-home-section="卡组"]')!;
+  const hasDeckSummary = !!deckSec.querySelector("[data-home-deck-summary]");
+  const hasDeckList = !!deckSec.querySelector("[data-home-deck-list]");
+  const deckEntryCount = deckSec.querySelectorAll('[data-home-deck-list] button[aria-label^="打开卡组："]').length;
+
+  // 2. Structure: Library section has local/web groups and every item has SVG icon
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="资料库"]')?.click();
+  await frame();
+  const libSec = home().querySelector<HTMLElement>('[data-home-section="资料库"]')!;
+  const libButtons = [...libSec.querySelectorAll<HTMLButtonElement>('button[aria-label^="打开资料："]')];
+  const everyLibHasSvg = libButtons.length >= 3 && libButtons.every((b) => !!b.querySelector("svg"));
+
+  // 3. Interactions on 学习集
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="学习集"]')?.click();
+  await frame();
+
+  // Pin toggle
+  const set2Before = !!h.store.studySets.find((s: any) => s.id === h.set2.id)?.pinned;
+  const pinBtn = home().querySelector<HTMLButtonElement>(\`[aria-label="置顶学习集：\${h.set2.name}"]\`);
+  pinBtn?.click();
+  await frame();
+  const set2AfterPin = !!h.store.studySets.find((s: any) => s.id === h.set2.id)?.pinned;
+
+  // Category edit
+  const catInput = home().querySelector<HTMLInputElement>(\`[data-home-category-for="\${h.set2.id}"]\`);
+  if (catInput) {
+    catInput.value = "新测试分类";
+    catInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await frame();
+  }
+  const catUpdated = h.store.studySets.find((s: any) => s.id === h.set2.id)?.category === "新测试分类";
+
+  // Filter by category
+  const filterSel = home().querySelector<HTMLSelectElement>('[aria-label="筛选学习集分类"]');
+  if (filterSel) {
+    filterSel.value = "新测试分类";
+    filterSel.dispatchEvent(new Event("change", { bubbles: true }));
+    await frame();
+  }
+  const filteredCardCount = home().querySelectorAll('[data-home-group="全部学习集"] .ms-study-home-card').length;
+  // Reset filter
+  const filterSel2 = home().querySelector<HTMLSelectElement>('[aria-label="筛选学习集分类"]');
+  if (filterSel2) {
+    filterSel2.value = "";
+    filterSel2.dispatchEvent(new Event("change", { bubbles: true }));
+    await frame();
+  }
+
+  // Sort
+  const sortSel = home().querySelector<HTMLSelectElement>('[aria-label="学习集排序"]');
+  if (sortSel) {
+    sortSel.value = "name";
+    sortSel.dispatchEvent(new Event("change", { bubbles: true }));
+    await frame();
+  }
+  const sortUpdated = h.store.settings.studyHomeSort === "name";
+
+  // Search
+  home().querySelector<HTMLButtonElement>('[aria-label="搜索学习集"]')?.click();
+  await frame();
+  const searchInput = home().querySelector<HTMLInputElement>(".ms-study-home-search");
+  let searchFilteredCount = -1;
+  if (searchInput) {
+    searchInput.value = "行政法";
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+    searchFilteredCount = [...home().querySelectorAll<HTMLElement>('[data-home-group="全部学习集"] .ms-study-home-card')].filter((c) => !c.hidden).length;
+    home().querySelector<HTMLButtonElement>('[aria-label="搜索学习集"]')?.click();
+    await frame();
+  }
+
+  // Create new study set modal
+  home().querySelector<HTMLButtonElement>('[aria-label="新建学习集"]')?.click();
+  await frame();
+  const createDialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="新建学习集"]');
+  const createDialogOpened = !!createDialog;
+  createDialog?.querySelector<HTMLButtonElement>("button.ms-btn:not(.primary)")?.click();
+  await frame();
+
+  // Open deck
+  h.view.showStudyHome();
+  await frame();
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="卡组"]')?.click();
+  await frame();
+  const openDeckBtn = home().querySelector<HTMLButtonElement>('[aria-label^="打开卡组："]');
+  openDeckBtn?.click();
+  await frame();
+  const deckModalOpened = !!document.querySelector(".ms-modal");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await frame();
+
+  // Open library doc
+  h.view.showStudyHome();
+  await frame();
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="资料库"]')?.click();
+  await frame();
+  const openDocBtn = home().querySelector<HTMLButtonElement>(\`[aria-label="打开资料：\${h.md1.path}"]\`);
+  openDocBtn?.click();
+  await frame();
+  const libraryOpenedDismissedHome = !h.root.querySelector(".ms-study-home-screen");
+
+  // Select study set
+  h.view.showStudyHome();
+  await frame();
+  home().querySelector<HTMLButtonElement>('[data-home-section-button="学习集"]')?.click();
+  await frame();
+  const set3Btn = [...home().querySelectorAll<HTMLButtonElement>(".ms-study-home-card .ms-native-menu-row")].find((b) => b.textContent?.trim() === h.set3.name);
+  set3Btn?.click();
+  await frame();
+  const selectedSetEnteredWorkspace = !h.root.querySelector(".ms-study-home-screen") && h.store.activeStudySetId === h.set3.id;
+
+  return {
+    structure: { hasDeckSummary, hasDeckList, deckEntryCount, libCount: libButtons.length, everyLibHasSvg },
+    interactions: {
+      pinToggled: !set2Before && set2AfterPin,
+      catUpdated,
+      filteredCardCount,
+      sortUpdated,
+      searchFilteredCount,
+      createDialogOpened,
+      deckModalOpened,
+      libraryOpenedDismissedHome,
+      selectedSetEnteredWorkspace,
+    },
+  };
+};
+
+(window as any).ready = true;
+`;
+
+try {
+  await writeFile(join(temporary, "obsidian-fixture.ts"), (await readFile(join(workspaceDir, "obsidian-fixture.txt"), "utf8")).replaceAll("__PROJECT__", project));
+  await writeFile(join(temporary, "home-visual-fixture.ts"), fixtureSource);
+  for (const name of ["fakePdf", "fakeMammoth"]) {
+    await writeFile(join(temporary, name + ".ts"), await readFile(join(project, "src/documents/acceptance-fixtures", name + ".txt"), "utf8"));
+  }
+  await writeFile(join(temporary, "fakePdf.ts"), (await readFile(join(temporary, "fakePdf.ts"), "utf8")) + "\nexport async function initPdfWorker() {}\n");
+  const hashes = Object.fromEntries(["法考/刑法总则精讲.pdf", "法考/民法典物权编笔记.docx", "网页摘录/最高法指导案例汇编.html", "法考/行政法重点梳理.md"].map((p) => [p, createHash("sha256").update(p).digest("hex")]));
+  await writeFile(join(temporary, "crypto.ts"), `const hashes=${JSON.stringify(hashes)};export function createHash(){let input;return{update(v){input=v;return this;},digest(){return hashes[input]??"0".repeat(64);}}}export function randomBytes(n){return{toString(){return "0".repeat(n*2);}};}`);
+  await writeFile(join(temporary, "unused-network.ts"), "export function request(){throw new Error('network unused');}export function createServer(){throw new Error('server unused');}");
+
+  const styles = await Promise.all([
+    "src/styles/styles-base.css",
+    "src/styles/styles-reader.css",
+    "src/styles/styles-mindmap.css",
+    "src/styles/styles-organize.css",
+    "src/styles/styles-workspace.css",
+  ].map((name) => readFile(join(project, name), "utf8")));
+  await writeFile(join(temporary, "styles.css"), styles.join("\n"));
+  await writeFile(
+    join(temporary, "index.html"),
+    '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-UI-HOME-01 acceptance</title><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;height:100%}#fixtures{height:100vh;width:100vw}.workspace-leaf{height:100%;width:100%}.test-item-view{height:100%;width:100%;display:flex;flex-direction:column}.test-item-view>.view-content{height:100%;width:100%;overflow:hidden}</style><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
+  );
+
+  await build({
+    entryPoints: [join(temporary, "home-visual-fixture.ts")],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    target: "chrome120",
+    outfile: join(temporary, "fixture.js"),
+    plugins: [{
+      name: "public-synthetic-host-adapters",
+      setup(builder) {
+        builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: join(temporary, "obsidian-fixture.ts") }));
+        builder.onResolve({ filter: /^crypto$/ }, () => ({ path: join(temporary, "crypto.ts") }));
+        builder.onResolve({ filter: /^(?:http|https)$/ }, () => ({ path: join(temporary, "unused-network.ts") }));
+        builder.onResolve({ filter: /^mammoth$/ }, () => ({ path: join(temporary, "fakeMammoth.ts") }));
+        builder.onResolve({ filter: /\/pdfjs$/ }, () => ({ path: join(temporary, "fakePdf.ts") }));
+      },
+    }],
+  });
+
+  const allowed = new Set(["index.html", "fixture.js", "styles.css"]);
+  const server = createServer(async (req, res) => {
+    const name = new URL(req.url, "http://127.0.0.1").pathname.slice(1) || "index.html";
+    if (!allowed.has(name)) { res.statusCode = 404; res.end(); return; }
+    res.setHeader("Content-Type", name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html; charset=utf-8");
+    res.end(await readFile(join(temporary, name)));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const session = `marginstudy-home-visual-${process.pid}`;
+  const browser = (...args) => runBrowser(session, ...args);
+
+  try {
+    await browser("open", "about:blank");
+    await browser("set", "viewport", "1510", "962");
+    await browser("open", `http://127.0.0.1:${server.address().port}`);
+    await browser("wait", "--fn", "window.ready === true");
+
+    // Capture screenshots if requested
+    const capturedScreenshots = [];
+    if (screenshotDir) {
+      await mkdir(screenshotDir, { recursive: true });
+      const shots = [
+        { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集" },
+        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集" },
+        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集" },
+      ];
+      for (const shot of shots) {
+        await browser("set", "viewport", shot.w, shot.h, shot.dpr);
+        await browser("eval", `window.setupVisualScene(${JSON.stringify(shot.theme)}, ${JSON.stringify(shot.section)})`);
+        const filePath = join(screenshotDir, shot.name);
+        await browser("screenshot", filePath);
+        capturedScreenshots.push(filePath);
+      }
+      await browser("set", "viewport", "1510", "962", "1");
+    }
+
+    const a2Runtime = JSON.parse((await browser("eval", "window.runA2Runtime()")).stdout);
+    const a3Result = JSON.parse((await browser("eval", "window.runA3Themes()")).stdout);
+
+    const a4Viewports = [];
+    for (const [w, h] of [[1510, 962], [1280, 800], [900, 700], [380, 700]]) {
+      await browser("set", "viewport", String(w), String(h), "1");
+      const vpRes = JSON.parse((await browser("eval", `window.runA4ViewportCheck(${w}, ${h})`)).stdout);
+      a4Viewports.push(vpRes);
+    }
+
+    await browser("set", "viewport", "1510", "962", "1");
+    const a5Result = JSON.parse((await browser("eval", "window.runA5HierarchyAndInteractions()")).stdout);
+
+    // Evaluate A1..A5 binary pass/fail
+    const a1Passed = a1Static.violations.length === 0 && a1Static.shadowedVars.length === 0;
+    const a2Passed =
+      a2Static.emojiMatches.length === 0 &&
+      a2Static.starMatches.length === 0 &&
+      a2Runtime.emojiMatches.length === 0 &&
+      a2Runtime.starMatches.length === 0 &&
+      a2Runtime.pinHasSvg;
+
+    const a3ContrastFailures = a3Result.themeReports.flatMap((t) =>
+      t.checks.filter((c) => !c.ok).map((c) => ({ theme: t.presetName, ...c }))
+    );
+    const a3DarkFailures = [
+      ...a3Result.themeReports.flatMap((t) => t.darkSurfaces.filter((s) => !s.ok).map((s) => ({ theme: t.presetName, ...s }))),
+      ...a3Result.syntheticDarkSurfaces.filter((s) => !s.ok).map((s) => ({ theme: "synthetic-dark", ...s })),
+    ];
+    const a3Passed =
+      a3ContrastFailures.length === 0 &&
+      a3DarkFailures.length === 0 &&
+      a3Result.varFollow.lightBgChanged &&
+      a3Result.varFollow.lightAccentChanged &&
+      a3Result.varFollow.darkBgChanged &&
+      a3Result.varFollow.darkAccentChanged;
+
+    const a4Failures = [];
+    for (const vp of a4Viewports) {
+      for (const tab of vp.tabOverflows) {
+        if (!tab.ok) a4Failures.push({ viewport: vp.viewport, type: "tab-overflow", ...tab });
+      }
+      for (const ctrl of vp.controls) {
+        if (!ctrl.visible || !ctrl.inBounds) a4Failures.push({ viewport: vp.viewport, type: "control-bounds", ...ctrl });
+      }
+      if (vp.overlaps.length > 0) a4Failures.push({ viewport: vp.viewport, type: "control-overlap", overlaps: vp.overlaps });
+      if (!vp.popoverOverflow.ok) a4Failures.push({ viewport: vp.viewport, type: "popover-overflow", ...vp.popoverOverflow });
+    }
+    const a4Passed = a4Failures.length === 0;
+
+    const a5Passed =
+      a5Result.structure.hasDeckSummary &&
+      a5Result.structure.hasDeckList &&
+      a5Result.structure.deckEntryCount >= 2 &&
+      a5Result.structure.everyLibHasSvg &&
+      a5Result.interactions.pinToggled &&
+      a5Result.interactions.catUpdated &&
+      a5Result.interactions.filteredCardCount === 1 &&
+      a5Result.interactions.sortUpdated &&
+      a5Result.interactions.searchFilteredCount === 1 &&
+      a5Result.interactions.createDialogOpened &&
+      a5Result.interactions.deckModalOpened &&
+      a5Result.interactions.libraryOpenedDismissedHome &&
+      a5Result.interactions.selectedSetEnteredWorkspace;
+
+    const results = [
+      {
+        id: "A1",
+        name: "主页 CSS 0 硬编码颜色与顶层变量解耦",
+        passed: a1Passed,
+        details: {
+          hardcodedColorCount: a1Static.violations.length,
+          shadowedObsidianVarCount: a1Static.shadowedVars.length,
+          sampleViolations: a1Static.violations.slice(0, 8),
+          shadowedVars: a1Static.shadowedVars,
+        },
+      },
+      {
+        id: "A2",
+        name: "主页 0 emoji 且星标为 Lucide SVG",
+        passed: a2Passed,
+        details: { static: a2Static, runtime: a2Runtime },
+      },
+      {
+        id: "A3",
+        name: "亮暗双主题 WCAG AA 对比度 + 变量实时跟随 + 暗色不透明",
+        passed: a3Passed,
+        details: {
+          varFollow: a3Result.varFollow,
+          contrastFailures: a3ContrastFailures,
+          darkSurfaceFailures: a3DarkFailures,
+        },
+      },
+      {
+        id: "A4",
+        name: "四视口零横向溢出与顶栏零重叠",
+        passed: a4Passed,
+        details: {
+          viewportsChecked: a4Viewports.map((v) => v.viewport),
+          failures: a4Failures,
+        },
+      },
+      {
+        id: "A5",
+        name: "结构化层次（卡组摘要/列表、资料库 SVG）与完整交互",
+        passed: a5Passed,
+        details: a5Result,
+      },
+    ];
+
+    const report = {
+      passed: results.every((r) => r.passed),
+      passedCount: results.filter((r) => r.passed).length,
+      totalCount: results.length,
+      capturedScreenshots,
+      results,
+    };
+
+    if (outPath) {
+      await mkdir(dirname(outPath), { recursive: true });
+      await writeFile(outPath, JSON.stringify(report, null, 2) + "\n");
+    }
+
+    for (const item of results) {
+      console.log(`${item.passed ? "PASS" : "FAIL"} ${item.id} ${item.name}: ${JSON.stringify(item.details)}`);
+    }
+    if (!report.passed) {
+      console.error(`FAIL study-home-visual: ${report.passedCount}/${report.totalCount} passed`);
+      process.exitCode = 1;
+    } else {
+      console.log(`PASS study-home-visual: ${report.passedCount}/${report.totalCount} passed`);
+    }
+  } finally {
+    await browser("close").catch(() => {});
+    await new Promise((done) => server.close(done));
+  }
+} finally {
+  await rm(temporary, { recursive: true, force: true }).catch(() => {});
+}

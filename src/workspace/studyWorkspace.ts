@@ -2062,6 +2062,30 @@ export class StudyWorkspaceView extends ItemView {
     const backup=el("button",{class:"ms-native-menu-row",text:"立即备份"});backup.addEventListener("click",()=>{this.dismissPopup();void commands.executeCommandById("margin-study:backup-data");});pane.append(backup);
     const restore=el("button",{class:"ms-native-menu-row",text:"从备份恢复选定对象"});restore.addEventListener("click",()=>{this.dismissPopup();void commands.executeCommandById("margin-study:restore-backup");});pane.append(restore);
   }
+  private formatHomeRelativeTime(iso?: string): string {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    const diffMin = Math.floor((Date.now() - ts) / 60000);
+    if (diffMin < 1) return "刚刚";
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    const diffHour = Math.floor(diffMin / 60);
+    if (diffHour < 24) return `${diffHour} 小时前`;
+    const diffDay = Math.floor(diffHour / 24);
+    if (diffDay === 1) return "昨天";
+    if (diffDay < 30) return `${diffDay} 天前`;
+    return iso.slice(0, 10);
+  }
+  private libraryFileMeta(path: string, isWeb: boolean): { icon: string; badge: string } {
+    if (isWeb) return { icon: "globe", badge: "网页" };
+    const lower = path.toLowerCase();
+    if (lower.endsWith(".pdf")) return { icon: "file-text", badge: "PDF" };
+    if (lower.endsWith(".docx") || lower.endsWith(".doc")) return { icon: "file-text", badge: "Word" };
+    if (lower.endsWith(".epub")) return { icon: "book-open", badge: "EPUB" };
+    if (lower.endsWith(".md")) return { icon: "file-code", badge: "MD" };
+    if (lower.endsWith(".html") || lower.endsWith(".htm")) return { icon: "globe", badge: "HTML" };
+    return { icon: "file", badge: "文档" };
+  }
   private openStudyMenu(): void {
     const homeScreen=!!this.popup?.classList.contains("ms-study-home-screen");
     const pane=this.popover("学习集");
@@ -2084,7 +2108,8 @@ export class StudyWorkspaceView extends ItemView {
     const matches=(set:typeof store.studySets[number])=>(!store.settings.studyHomeCategory||set.category===store.settings.studyHomeCategory)&&(!this.homeSearchQuery||set.name.toLocaleLowerCase("zh-CN").includes(this.homeSearchQuery.toLocaleLowerCase("zh-CN")));
     const sorted=[...store.studySets].sort((a,b)=>store.settings.studyHomeSort==="name"?a.name.localeCompare(b.name,"zh-CN"):b.createdAt.localeCompare(a.createdAt));
     const drawSet=(set:typeof store.studySets[number],target:HTMLElement)=>{
-      const card=el("article",{class:"ms-study-home-card","data-study-cover":set.id});
+      const isActiveSet=set.id===store.activeStudySetId;
+      const card=el("article",{class:"ms-study-home-card"+(isActiveSet?" is-active":""),"data-study-cover":set.id});
       card.addEventListener("dragover",event=>{if(event.dataTransfer?.types.includes(studyDocumentDragType)){event.preventDefault();event.dataTransfer.dropEffect="copy";}});
       card.addEventListener("drop",event=>{
         if(!event.dataTransfer?.types.includes(studyDocumentDragType))return;
@@ -2099,41 +2124,158 @@ export class StudyWorkspaceView extends ItemView {
       const cover=el("div",{class:"ms-study-home-cover"});
       const docCount=new Set(set.docPaths).size;
       const docs=el("div",{class:"ms-study-home-cover-doc","data-cover-documents":"true","data-document-count":String(docCount)});
-      docs.append(el("span",{text:"文档"}),el("strong",{text:String(docCount)}));
+      const docsHead=el("div",{class:"ms-study-home-cover-head"});
+      const docsIcon=el("span",{class:"ms-study-home-cover-icon","aria-hidden":"true"});setNativeIcon(docsIcon,"file-text");
+      docsHead.append(docsIcon,el("span",{text:"文档"}),el("strong",{text:String(docCount)}));
+      docs.append(docsHead);
       if(set.docPaths[0])docs.append(el("span",{class:"ms-study-home-preview",text:set.docPaths[0].split('/').pop()??set.docPaths[0]}));
       const webCount=new Set(set.docPaths.filter(path=>!!store.documents.find(doc=>doc.path===path)?.sourceUrl)).size;
-      docs.append(el("span",{"data-source-group":"local",text:`本地 ${docCount-webCount}`}),el("span",{"data-source-group":"web",text:`网页 ${webCount}`}));
+      const docChips=el("div",{class:"ms-study-home-cover-chips"});
+      docChips.append(el("span",{class:"ms-study-home-chip","data-source-group":"local",text:`本地 ${docCount-webCount}`}),el("span",{class:"ms-study-home-chip","data-source-group":"web",text:`网页 ${webCount}`}));
+      docs.append(docChips);
       const canvas=store.canvases.find(item=>item.studySetId===set.id&&item.kind!=="review");
-      const map=el("div",{class:"ms-study-home-cover-map","data-cover-mindmap":"true"});map.append(el("span",{text:"脑图"}),el("strong",{text:canvas?.name??"暂无脑图"}));
-      const firstNode=canvas&&store.nodes.find(node=>node.canvasId===canvas.id&&!node.hidden);if(firstNode)map.append(el("span",{class:"ms-study-home-preview",text:firstNode.title}));
+      const map=el("div",{class:"ms-study-home-cover-map","data-cover-mindmap":"true"});
+      const mapHead=el("div",{class:"ms-study-home-cover-head"});
+      const mapIcon=el("span",{class:"ms-study-home-cover-icon","aria-hidden":"true"});setNativeIcon(mapIcon,"brain");
+      mapHead.append(mapIcon,el("span",{text:"脑图"}));
+      map.append(mapHead,el("strong",{text:canvas?.name??"暂无脑图"}));
+      const canvasNodes=canvas?store.nodes.filter(node=>node.canvasId===canvas.id&&!node.hidden):[];
+      const firstNode=canvasNodes[0];
+      if(firstNode)map.append(el("span",{class:"ms-study-home-preview",text:firstNode.title}));
+      const mapChips=el("div",{class:"ms-study-home-cover-chips"});
+      mapChips.append(el("span",{class:"ms-study-home-chip",text:`节点 ${canvasNodes.length}`}));
+      map.append(mapChips);
       cover.append(docs,map);card.append(cover);
-      const group=el("div",{class:"ms-study-home-item"});
-      const row=el("button",{class:"ms-native-menu-row"+(set.id===store.activeStudySetId?" is-active":""),text:set.name});
+      const itemGroup=el("div",{class:"ms-study-home-item"});
+      const row=el("button",{class:"ms-native-menu-row"+(isActiveSet?" is-active":""),text:set.name});
       row.addEventListener("click",()=>{
         const current=store.canvases.find(canvas=>canvas.id===store.activeCanvasId&&canvas.studySetId===set.id&&canvas.kind!=="review");
         if(set.id!==store.activeStudySetId||!current)store.setActiveStudySet(set.id);
         this.dismissPopup();this.refresh(true);this.saveLayout();
-      });group.append(row);
+      });itemGroup.append(row);
       row.addEventListener("contextmenu",event=>{event.preventDefault();event.stopPropagation();openConfirm("移除学习集",`移除「${set.name}」及其脑图？关联卡片内容会保留。`,()=>{store.removeStudySet(set.id);this.dismissPopup();this.refresh(true);this.saveLayout();},"移除学习集");});
-      const pin=el("button",{type:"button",class:"ms-study-home-pin","aria-label":`${set.pinned?"取消置顶":"置顶"}学习集：${set.name}`,"aria-pressed":String(!!set.pinned),text:set.pinned?"★":"☆"}) as HTMLButtonElement;
-      pin.addEventListener("click",()=>{store.updateStudySet(set.id,{pinned:!set.pinned});this.openStudyMenu();});group.append(pin);
+      const pin=el("button",{type:"button",class:"ms-study-home-pin"+(set.pinned?" is-pinned":""),"aria-label":`${set.pinned?"取消置顶":"置顶"}学习集：${set.name}`,"aria-pressed":String(!!set.pinned)}) as HTMLButtonElement;
+      setNativeIcon(pin,"star");
+      pin.addEventListener("click",()=>{store.updateStudySet(set.id,{pinned:!set.pinned});this.openStudyMenu();});itemGroup.append(pin);
       const members=el("button",{type:"button",class:"ms-study-home-members",draggable:"true","aria-label":`管理文档：${set.name}`,title:"点击管理文档；拖到其他学习集复用全部文档",text:"文档"});members.addEventListener("click",()=>{this.dismissPopup();editDocuments(this.plugin,set.id,()=>this.refresh(true),()=>this.importFiles(set.id));});
-      members.addEventListener("dragstart",event=>{if(!event.dataTransfer||!set.docPaths.length){event.preventDefault();return;}event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData(studyDocumentDragType,JSON.stringify({setId:set.id,paths:set.docPaths}));});group.append(members);
-      const category=el("input",{type:"text",class:"ms-study-home-category","data-home-category-for":set.id,"aria-label":`学习集分类：${set.name}`,placeholder:"分类"}) as HTMLInputElement;category.value=set.category??"";
-      category.addEventListener("change",()=>{const old=set.category;store.updateStudySet(set.id,{category:category.value.trim()||undefined});if(old&&store.settings.studyHomeCategory===old&&!store.studySets.some(item=>item.category===old)){store.settings.studyHomeCategory="";store.save();}this.openStudyMenu();});group.append(category);card.append(group);target.append(card);
+      members.addEventListener("dragstart",event=>{if(!event.dataTransfer||!set.docPaths.length){event.preventDefault();return;}event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData(studyDocumentDragType,JSON.stringify({setId:set.id,paths:set.docPaths}));});itemGroup.append(members);
+      const metaRow=el("div",{class:"ms-study-home-meta-row"});
+      const category=el("input",{type:"text",class:"ms-study-home-category","data-home-category-for":set.id,"aria-label":`学习集分类：${set.name}`,placeholder:"添加分类"}) as HTMLInputElement;category.value=set.category??"";
+      category.addEventListener("change",()=>{const old=set.category;store.updateStudySet(set.id,{category:category.value.trim()||undefined});if(old&&store.settings.studyHomeCategory===old&&!store.studySets.some(item=>item.category===old)){store.settings.studyHomeCategory="";store.save();}this.openStudyMenu();});
+      const stampText=this.formatHomeRelativeTime((set as {updatedAt?:string}).updatedAt??set.createdAt);
+      metaRow.append(category);
+      if(stampText)metaRow.append(el("span",{class:"ms-study-home-time",text:stampText}));
+      itemGroup.append(metaRow);card.append(itemGroup);target.append(card);
     };
-    for(const set of sorted.filter(set=>set.pinned&&matches(set)))drawSet(set,pinned);
-    for(const set of sorted.filter(matches))drawSet(set,all);
+    const matchedSets=sorted.filter(matches);
+    for(const set of matchedSets.filter(set=>set.pinned))drawSet(set,pinned);
+    for(const set of matchedSets)drawSet(set,all);
+    if(!matchedSets.length){
+      const empty=el("div",{class:"ms-study-home-empty"});
+      const emptyIcon=el("span",{class:"ms-study-home-empty-icon","aria-hidden":"true"});setNativeIcon(emptyIcon,"folder-open");
+      const emptyText=el("p",{class:"ms-study-home-empty-text",text:store.studySets.length?"没有匹配当前筛选条件的学习集":"还没有学习集，创建一个开始阅读与整理"});
+      const emptyBtn=el("button",{type:"button",class:"ms-study-home-empty-action is-primary",text:"新建学习集"});
+      emptyBtn.addEventListener("click",()=>this.openNewStudySet());
+      empty.append(emptyIcon,emptyText,emptyBtn);
+      all.append(empty);
+    }
+
+    // 复习卡组区：今日待复习强调卡 + 卡组列表网格
+    const activeStudySet=store.studySets.find(set=>set.id===store.activeStudySetId);
     const due=store.reviewDeckForStudySet();const count=due?store.reviewDeckSummary(due.id).due:0;
-    const reviewButton=el("button",{class:"ms-native-menu-row",text:`当前学习集今日待复习 ${count}`,"aria-label":"打开今日复习"});reviewButton.addEventListener("click",()=>{this.dismissPopup();this.selectAuxiliary("review");});review.append(reviewButton);
-    for(const deck of store.reviewDecks){const dueCount=store.reviewDeckSummary(deck.id).due;const entry=el("button",{class:"ms-native-menu-row",text:`${deck.name}（待复习 ${dueCount}）`,"aria-label":`打开卡组：${deck.name}`});entry.addEventListener("click",()=>{this.dismissPopup();openReviewDeckBrowser(this.plugin,deck.id);});review.append(entry);}
-    const decks=el("button",{class:"ms-native-menu-row",text:`管理卡组（${store.reviewDecks.length}）`,"aria-label":"管理首页卡组"});decks.addEventListener("click",()=>{this.dismissPopup();openReviewDecks(this.plugin);});review.append(decks);
+    const reviewHero=el("div",{class:"ms-study-home-review-hero","data-home-deck-summary":"true"});
+    const reviewHeroInfo=el("div",{class:"ms-study-home-review-info"});
+    reviewHeroInfo.append(
+      el("span",{class:"ms-study-home-review-eyebrow",text:activeStudySet?`${activeStudySet.name} · 今日待复习`:"当前学习集 · 今日待复习"}),
+      el("div",{class:"ms-study-home-review-metric"})
+    );
+    const metricEl=reviewHeroInfo.lastElementChild!;
+    metricEl.append(el("strong",{class:"ms-study-home-review-count",text:String(count)}),el("span",{class:"ms-study-home-review-unit",text:"张待复习卡片"}));
+    const reviewHeroActions=el("div",{class:"ms-study-home-review-actions"});
+    const reviewButton=el("button",{type:"button",class:"ms-study-home-review-cta","aria-label":"打开今日复习"});
+    const reviewIcon=el("span",{class:"ms-study-home-btn-icon","aria-hidden":"true"});setNativeIcon(reviewIcon,"play");
+    reviewButton.append(reviewIcon,el("span",{text:count>0?"开始复习":"进入复习"}));
+    reviewButton.addEventListener("click",()=>{this.dismissPopup();this.selectAuxiliary("review");});
+    const decks=el("button",{type:"button",class:"ms-study-home-review-secondary",text:`管理卡组（${store.reviewDecks.length}）`,"aria-label":"管理首页卡组"});
+    decks.addEventListener("click",()=>{this.dismissPopup();openReviewDecks(this.plugin);});
+    reviewHeroActions.append(reviewButton,decks);
+    reviewHero.append(reviewHeroInfo,reviewHeroActions);
+    review.append(reviewHero);
+
+    const deckListWrap=el("div",{class:"ms-study-home-deck-list-wrap"});
+    deckListWrap.append(el("h4",{text:`全部复习卡组（${store.reviewDecks.length}）`}));
+    const deckList=el("div",{class:"ms-study-home-deck-list","data-home-deck-list":"true"});
+    for(const deck of store.reviewDecks){
+      const dueCount=store.reviewDeckSummary(deck.id).due;
+      const entry=el("button",{type:"button",class:"ms-study-home-deck-item","aria-label":`打开卡组：${deck.name}`});
+      const deckIcon=el("span",{class:"ms-study-home-deck-icon","aria-hidden":"true"});setNativeIcon(deckIcon,"layers");
+      const deckName=el("span",{class:"ms-study-home-deck-name",text:deck.name});
+      const deckBadge=el("span",{class:"ms-study-home-deck-badge"+(dueCount>0?" has-due":""),text:dueCount>0?`待复习 ${dueCount}`:"已清空"});
+      entry.append(deckIcon,deckName,deckBadge);
+      entry.addEventListener("click",()=>{this.dismissPopup();openReviewDeckBrowser(this.plugin,deck.id);});
+      deckList.append(entry);
+    }
+    if(!store.reviewDecks.length){
+      const emptyDecks=el("div",{class:"ms-study-home-empty is-compact"});
+      const emptyDeckIcon=el("span",{class:"ms-study-home-empty-icon","aria-hidden":"true"});setNativeIcon(emptyDeckIcon,"layers");
+      emptyDecks.append(emptyDeckIcon,el("p",{class:"ms-study-home-empty-text",text:"暂无复习卡组，摘录卡片后可自动加入复习队列"}));
+      deckList.append(emptyDecks);
+    }
+    deckListWrap.append(deckList);
+    review.append(deckListWrap);
+
+    // 资料库区：按本地文档/网页来源分组，每行带 Lucide 文件图标 + 类型标签
     const libraryPaths=[...new Set([...this.app.vault.getFiles().filter(file=>supported(file)&&!file.path.startsWith("MarginStudyBackups/")).map(file=>file.path),...store.documents.map(doc=>doc.path)])].sort((a,b)=>a.localeCompare(b,"zh-CN"));
-    for(const [kind,title] of [["local","本地文档"],["web","网页来源"]] as const){const paths=libraryPaths.filter(path=>!!store.documents.find(doc=>doc.path===path)?.sourceUrl===(kind==="web"));const node=el("div",{"data-library-source":kind,class:"ms-study-home-library"});node.append(el("h4",{text:`${title}（${paths.length}）`}));for(const path of paths){const file=this.app.vault.getAbstractFileByPath(path),item=el("button",{class:"ms-native-menu-row",text:path.split('/').pop()??path,"aria-label":`打开资料：${path}`}) as HTMLButtonElement;item.disabled=!(file instanceof TFile);item.addEventListener("click",()=>{if(file instanceof TFile){this.dismissPopup();void this.openFile(file);}});node.append(item);}library.append(node);}
-    const create=el("button",{class:"ms-native-menu-row",text:"＋ 新建学习集"});
-    create.addEventListener("click",()=>this.openNewStudySet());
-    const open=el("button",{class:"ms-native-menu-row",text:"打开文档…"});open.addEventListener("click",()=>{this.dismissPopup();this.chooseDocument();});
-    const notebook=el("button",{class:"ms-native-menu-row",text:"新建空白笔记本…"});notebook.addEventListener("click",()=>{this.dismissPopup();openNewNotebook(this.plugin);});
+    const libraryGrid=el("div",{class:"ms-study-home-library-grid"});
+    for(const [kind,title] of [["local","本地文档"],["web","网页来源"]] as const){
+      const paths=libraryPaths.filter(path=>!!store.documents.find(doc=>doc.path===path)?.sourceUrl===(kind==="web"));
+      const node=el("div",{"data-library-source":kind,class:"ms-study-home-library"});
+      node.append(el("h4",{text:`${title}（${paths.length}）`}));
+      const listEl=el("div",{class:"ms-study-home-library-list"});
+      for(const path of paths){
+        const file=this.app.vault.getAbstractFileByPath(path);
+        const meta=this.libraryFileMeta(path,kind==="web");
+        const parts=path.split("/");
+        const fileName=parts.pop()??path;
+        const folderPath=parts.join("/");
+        const item=el("button",{type:"button",class:"ms-native-menu-row ms-study-home-library-row","aria-label":`打开资料：${path}`}) as HTMLButtonElement;
+        item.disabled=!(file instanceof TFile);
+        const iconEl=el("span",{class:"ms-study-home-library-icon","aria-hidden":"true"});setNativeIcon(iconEl,meta.icon);
+        const textWrap=el("span",{class:"ms-study-home-library-meta"});
+        textWrap.append(el("span",{class:"ms-study-home-library-name",text:fileName}));
+        if(folderPath)textWrap.append(el("span",{class:"ms-study-home-library-path",text:folderPath}));
+        const badge=el("span",{class:"ms-study-home-library-badge",text:meta.badge});
+        item.append(iconEl,textWrap,badge);
+        item.addEventListener("click",()=>{if(file instanceof TFile){this.dismissPopup();void this.openFile(file);}});
+        listEl.append(item);
+      }
+      if(!paths.length){
+        const emptyLib=el("div",{class:"ms-study-home-empty is-compact"});
+        const emptyLibIcon=el("span",{class:"ms-study-home-empty-icon","aria-hidden":"true"});setNativeIcon(emptyLibIcon,kind==="web"?"globe":"file-plus");
+        const emptyLibText=el("p",{class:"ms-study-home-empty-text",text:kind==="web"?"暂无网页摘录来源":"暂无本地文档，拖拽文件或点击打开导入"});
+        emptyLib.append(emptyLibIcon,emptyLibText);
+        if(kind==="local"){
+          const openBtn=el("button",{type:"button",class:"ms-study-home-empty-action",text:"打开文档…"});
+          openBtn.addEventListener("click",()=>{this.dismissPopup();this.chooseDocument();});
+          emptyLib.append(openBtn);
+        }
+        listEl.append(emptyLib);
+      }
+      node.append(listEl);
+      libraryGrid.append(node);
+    }
+    library.append(libraryGrid);
+
+    const quickAction=(iconName:string,label:string,onClick:()=>void,ariaLabel?:string)=>{
+      const btn=el("button",{type:"button",class:"ms-native-menu-row ms-study-home-quick-action",...(ariaLabel?{"aria-label":ariaLabel}:{})});
+      const iconEl=el("span",{class:"ms-study-home-btn-icon","aria-hidden":"true"});setNativeIcon(iconEl,iconName);
+      btn.append(iconEl,el("span",{text:label}));
+      btn.addEventListener("click",onClick);
+      return btn;
+    };
+    const create=quickAction("plus","新建学习集",()=>this.openNewStudySet(),"＋ 新建学习集");
+    const open=quickAction("folder-open","打开文档…",()=>{this.dismissPopup();this.chooseDocument();});
+    const notebook=quickAction("file-plus","新建空白笔记本…",()=>{this.dismissPopup();openNewNotebook(this.plugin);});
     const createOptions=el("div",{class:"ms-study-home-create-options"});
     createOptions.append(create,open,notebook);pane.append(createOptions);
     const sourceUrl=store.documents.find(doc=>doc.path===this.state.activePath)?.sourceUrl;
