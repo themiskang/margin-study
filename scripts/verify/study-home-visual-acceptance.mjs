@@ -370,6 +370,69 @@ const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Re
       "--shadow-s": "0 2px 12px rgba(0, 0, 0, 0.45)",
     },
   },
+  "obsidian-default-light": {
+    bodyClass: "theme-light",
+    dark: false,
+    vars: {
+      "--background-primary": "#ffffff",
+      "--background-primary-alt": "#fafafa",
+      "--background-secondary": "#f6f6f6",
+      "--background-secondary-alt": "#ececec",
+      "--text-normal": "#222222",
+      "--text-muted": "#5c5c5c",
+      "--text-faint": "#757575",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#8a5cf5",
+      "--interactive-accent-hover": "#7b4ae6",
+      "--background-modifier-border": "#e0e0e0",
+      "--background-modifier-hover": "#ededed",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 8px rgba(0, 0, 0, 0.08)",
+    },
+  },
+  "obsidian-default-dark": {
+    bodyClass: "theme-dark",
+    dark: true,
+    vars: {
+      "--background-primary": "#1e1e1e",
+      "--background-primary-alt": "#242424",
+      "--background-secondary": "#262626",
+      "--background-secondary-alt": "#2e2e2e",
+      "--text-normal": "#dcddde",
+      "--text-muted": "#9fa4ad",
+      "--text-faint": "#878c96",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#7f6df2",
+      "--interactive-accent-hover": "#8875ff",
+      "--background-modifier-border": "#3a3d42",
+      "--background-modifier-hover": "#32353b",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 10px rgba(0, 0, 0, 0.35)",
+    },
+  },
+  "community-dark": {
+    bodyClass: "theme-dark",
+    dark: true,
+    vars: {
+      "--background-primary": "#18181b",
+      "--background-primary-alt": "#202026",
+      "--background-secondary": "#222228",
+      "--background-secondary-alt": "#2a2a32",
+      "--text-normal": "#f4f4f5",
+      "--text-muted": "#a1a1aa",
+      "--text-faint": "#8b8b94",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#4c8bf5",
+      "--interactive-accent-hover": "#3b7ae0",
+      "--background-modifier-border": "#34343d",
+      "--background-modifier-hover": "#2c2c35",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 12px rgba(0, 0, 0, 0.45)",
+    },
+  },
 };
 
 function applyObsidianTheme(presetName: string | null, plugin: any) {
@@ -532,15 +595,26 @@ async function createHomeHarness() {
   return activeHarness;
 }
 
-(window as any).setupVisualScene = async (presetName: string, section: "学习集" | "卡组" | "资料库" = "学习集") => {
+(window as any).setupVisualScene = async (
+  presetName: string,
+  section: "学习集" | "卡组" | "资料库" = "学习集",
+  opts: { openSearch?: boolean; readingTheme?: string } = {},
+) => {
   const h = await createHomeHarness();
   applyObsidianTheme(presetName, h.plugin);
+  if (opts.readingTheme) {
+    h.root.dataset.readingTheme = opts.readingTheme;
+  }
   h.view.showStudyHome();
   await frame();
   const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen");
   if (home && section !== "学习集") {
     const btn = home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${section}"]\`);
     btn?.click();
+    await frame();
+  }
+  if (home && opts.openSearch) {
+    home.querySelector<HTMLButtonElement>('[aria-label="搜索学习集"]')?.click();
     await frame();
   }
   await wait(40);
@@ -789,6 +863,104 @@ async function createHomeHarness() {
   };
 };
 
+(window as any).runA3bPrimaryContrastAndReadingIsolation = async () => {
+  const h = await createHomeHarness();
+  const themes = ["obsidian-default-light", "obsidian-default-dark", "community-dark"];
+  const measurements: any[] = [];
+  for (const presetName of themes) {
+    applyObsidianTheme(presetName, h.plugin);
+    h.view.showStudyHome();
+    await frame();
+    const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+    const createBtn = home.querySelector<HTMLElement>(".ms-study-home-create")!;
+    const cCs = getComputedStyle(createBtn);
+    const cRatio = contrastRatio(parseColor(cCs.color)!, effectiveBackground(createBtn));
+    measurements.push({ theme: presetName, button: "create", ratio: Number(cRatio.toFixed(2)), fg: cCs.color, bg: effectiveBackground(createBtn).raw });
+
+    home.querySelector<HTMLButtonElement>('[data-home-section-button="卡组"]')?.click();
+    await frame();
+    const ctaBtn = home.querySelector<HTMLElement>(".ms-study-home-review-cta")!;
+    const rCs = getComputedStyle(ctaBtn);
+    const rRatio = contrastRatio(parseColor(rCs.color)!, effectiveBackground(ctaBtn));
+    measurements.push({ theme: presetName, button: "review-cta", ratio: Number(rRatio.toFixed(2)), fg: rCs.color, bg: effectiveBackground(ctaBtn).raw });
+  }
+  const worstRatio = Math.min(...measurements.map((m) => m.ratio));
+
+  // Verify sepia reading theme does NOT hijack study home background
+  const sepiaChecks: any[] = [];
+  for (const [presetName, expectedRgb] of [["obsidian-default-light", "rgb(255, 255, 255)"], ["obsidian-default-dark", "rgb(30, 30, 30)"]]) {
+    applyObsidianTheme(presetName, h.plugin);
+    h.root.dataset.readingTheme = "sepia";
+    h.view.showStudyHome();
+    await frame();
+    const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+    const bg = getComputedStyle(home).backgroundColor;
+    sepiaChecks.push({ theme: presetName, readingTheme: "sepia", bg, expectedRgb, ok: bg === expectedRgb });
+  }
+  h.root.dataset.readingTheme = "white";
+
+  return {
+    worstRatio,
+    allPass45: measurements.every((m) => m.ratio >= 4.5),
+    measurements,
+    sepiaChecks,
+    sepiaIsolated: sepiaChecks.every((s) => s.ok),
+  };
+};
+
+(window as any).runA4cSearchAndNarrowSelects = async (width: number, height: number) => {
+  const h = await createHomeHarness();
+  applyObsidianTheme("light-default", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const searchBtn = home.querySelector<HTMLButtonElement>('[aria-label="搜索学习集"]')!;
+  searchBtn.click();
+  await frame();
+
+  const searchInput = home.querySelector<HTMLInputElement>(".ms-study-home-search");
+  const createBtn = home.querySelector<HTMLButtonElement>('[aria-label="新建学习集"]');
+  const homeRect = home.getBoundingClientRect();
+  const sRect = searchInput?.getBoundingClientRect();
+  const cRect = createBtn?.getBoundingClientRect();
+
+  const overflowPx = Math.max(0, home.scrollWidth - home.clientWidth, document.documentElement.scrollWidth - window.innerWidth);
+  const overlapWithCreate = sRect && cRect ? Number(intersectArea(sRect, cRect).toFixed(1)) : -1;
+  const inBounds = !!sRect && sRect.left >= homeRect.left - 1 && sRect.right <= homeRect.right + 1;
+
+  // Check select label clipping on narrow viewports (<= 700)
+  const selectChecks: any[] = [];
+  if (width <= 700) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    for (const sel of [...home.querySelectorAll<HTMLSelectElement>("select.ms-study-home-filter")]) {
+      const cs = getComputedStyle(sel);
+      ctx.font = \`\${cs.fontWeight} \${cs.fontSize} \${cs.fontFamily}\`;
+      const label = sel.selectedOptions[0]?.textContent?.trim() ?? "";
+      const textWidth = ctx.measureText(label).width;
+      const clientW = sel.clientWidth;
+      // clientWidth must fit full text + minimal padding/arrow (>= textWidth + 12)
+      selectChecks.push({
+        aria: sel.getAttribute("aria-label"),
+        label,
+        textWidth: Number(textWidth.toFixed(1)),
+        clientWidth: clientW,
+        unclipped: clientW >= textWidth + 12,
+      });
+    }
+  }
+
+  return {
+    viewport: [width, height],
+    searchOpen: !!searchInput,
+    overflowPx,
+    overlapWithCreate,
+    inBounds,
+    selectChecks,
+    ok: !!searchInput && overflowPx <= 1 && overlapWithCreate === 0 && inBounds && selectChecks.every((s) => s.unclipped),
+  };
+};
+
 (window as any).runA5HierarchyAndInteractions = async () => {
   const h = await createHomeHarness();
   applyObsidianTheme("light-default", h.plugin);
@@ -994,14 +1166,17 @@ try {
     if (screenshotDir) {
       await mkdir(screenshotDir, { recursive: true });
       const shots = [
-        { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集" },
-        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集" },
-        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集" },
-        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集" },
+        { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
+        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集", opts: {} },
+        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
+        { name: `${screenshotPrefix}-380x700-dark.png`, w: "380", h: "700", dpr: "2", theme: "dark-default", section: "学习集", opts: {} },
+        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
+        { name: `${screenshotPrefix}-1280x800-search-open.png`, w: "1280", h: "800", dpr: "2", theme: "light-default", section: "学习集", opts: { openSearch: true } },
+        { name: `${screenshotPrefix}-1510x962-sepia-reading-light.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: { readingTheme: "sepia" } },
       ];
       for (const shot of shots) {
         await browser("set", "viewport", shot.w, shot.h, shot.dpr);
-        await browser("eval", `window.setupVisualScene(${JSON.stringify(shot.theme)}, ${JSON.stringify(shot.section)})`);
+        await browser("eval", `window.setupVisualScene(${JSON.stringify(shot.theme)}, ${JSON.stringify(shot.section)}, ${JSON.stringify(shot.opts)})`);
         const filePath = join(screenshotDir, shot.name);
         await browser("screenshot", filePath);
         capturedScreenshots.push(filePath);
@@ -1011,6 +1186,7 @@ try {
 
     const a2Runtime = JSON.parse((await browser("eval", "window.runA2Runtime()")).stdout);
     const a3Result = JSON.parse((await browser("eval", "window.runA3Themes()")).stdout);
+    const a3bResult = JSON.parse((await browser("eval", "window.runA3bPrimaryContrastAndReadingIsolation()")).stdout);
 
     const a4Viewports = [];
     for (const [w, h] of [[1510, 962], [1280, 800], [900, 700], [380, 700]]) {
@@ -1024,6 +1200,13 @@ try {
       await browser("set", "viewport", String(w), String(h), "1");
       const vpRes = JSON.parse((await browser("eval", `window.runA4bNarrowVerticalCheck(${w}, ${h})`)).stdout);
       a4bViewports.push(vpRes);
+    }
+
+    const a4cViewports = [];
+    for (const [w, h] of [[1510, 962], [1280, 800], [900, 700], [380, 700], [320, 568]]) {
+      await browser("set", "viewport", String(w), String(h), "1");
+      const vpRes = JSON.parse((await browser("eval", `window.runA4cSearchAndNarrowSelects(${w}, ${h})`)).stdout);
+      a4cViewports.push(vpRes);
     }
 
     await browser("set", "viewport", "1510", "962", "1");
@@ -1066,8 +1249,10 @@ try {
     }
     const a4Passed = a4Failures.length === 0;
 
+    const a3bPassed = a3bResult.allPass45 && a3bResult.sepiaIsolated;
     const a4bPassed = a4bViewports.every((v) => v.stackedCount === 0) &&
       (a4bViewports.find((v) => v.viewport[0] === 380)?.scrollHeights["学习集"] ?? Infinity) <= Math.round(700 * 1.2);
+    const a4cPassed = a4cViewports.every((v) => v.ok);
 
     const a5Passed =
       a5Result.structure.hasDeckSummary &&
@@ -1113,6 +1298,12 @@ try {
         },
       },
       {
+        id: "A3b",
+        name: "三套主题主按钮对比度 >=4.5:1 + 棕褐阅读配色隔离",
+        passed: a3bPassed,
+        details: a3bResult,
+      },
+      {
         id: "A4",
         name: "四视口零横向溢出与顶栏零重叠",
         passed: a4Passed,
@@ -1126,6 +1317,12 @@ try {
         name: "窄屏文本不竖排（380x700 / 320x568）与纵向高度受控",
         passed: a4bPassed,
         details: { viewports: a4bViewports },
+      },
+      {
+        id: "A4c",
+        name: "1280 与全视口展开搜索零溢出零重叠 + 320/380 下拉不截字",
+        passed: a4cPassed,
+        details: { viewports: a4cViewports },
       },
       {
         id: "A5",
