@@ -137,6 +137,7 @@ const automatedSuites=[
   ["workspace-annot-undo-e2e","scripts/verify/workspace-annot-undo-e2e-acceptance.mjs"],
   ["select-vs-highlight","scripts/verify/select-vs-highlight-acceptance.mjs"],
   ["reader-swipe-guard","scripts/verify/reader-swipe-guard-acceptance.mjs"],
+  ["reader-goto-race","scripts/verify/reader-goto-race-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],

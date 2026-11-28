@@ -163,7 +163,19 @@ export class ReaderView extends ItemView {
   private navigationRevision = 0;
   private navigationPage: number | null = null;
   private notebookSyncPending: Promise<void> = Promise.resolve();
-  private smoothNavigation: { page: number; targetTop: number; expiresAt: number } | null = null;
+  private smoothNavigation: {
+    revision: number;
+    page: number;
+    rects?: PdfRect[];
+    coordinateSpace?: Annotation["pdfCoordinateSpace"];
+    location?: PdfReadingLocation;
+    targetTop: number;
+    targetLeft: number;
+    width: number;
+    height: number;
+    expiresAt: number;
+  } | null = null;
+  private smoothSettleTimer: number | null = null;
   private pageVisibility = new Map<number, number>();
   // A restored last page can be visible below an earlier page when scrolling is
   // clamped at the document end. Keep its identity until the viewport moves.
@@ -886,12 +898,20 @@ export class ReaderView extends ItemView {
     this.thumbPanel = el("div", { class: "ms-thumb-panel" });
     root.append(this.thumbPanel, this.toolbarEl, this.scrollEl);
     this.positionObserver = new ResizeObserver(() => {
+      const nav = this.smoothNavigation;
       const anchor = this.locationAnchor;
       const resized = anchor && (anchor.width !== this.scrollEl.clientWidth || anchor.height !== this.scrollEl.clientHeight);
       this.updateExtendScrollSpace();
-      if (this.canMeasureLocation()) {
-        const location = this.pendingLocation ?? (resized ? anchor.location : null);
-        if (location && !this.fitPending && this.navigationPage===null) void this.restoreHistoryLocation(location, false);
+      if (this.canMeasureLocation() && !this.fitPending && this.navigationPage === null) {
+        if (nav) {
+          const navResized = nav.width !== this.scrollEl.clientWidth || nav.height !== this.scrollEl.clientHeight;
+          const resolved = this.computeNavigationTarget(nav);
+          const targetShifted = resolved && (Math.abs(resolved.targetTop - nav.targetTop) >= 1 || Math.abs(resolved.targetLeft - nav.targetLeft) >= 1);
+          if (navResized || targetShifted) this.settleSmoothNavigation(true);
+        } else {
+          const location = this.pendingLocation ?? (resized ? anchor.location : null);
+          if (location) void this.restoreHistoryLocation(location, false);
+        }
       }
       this.enqueueEligibleVisibleUpgrades(80, true);
     });
@@ -901,11 +921,23 @@ export class ReaderView extends ItemView {
     this.register(this.annController.subscribeHandwritingModeChange(() => this.extendNotes.syncHandwriting()));
     this.speech = new ReadingSpeechControls({ owner: `pdf-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.scrollEl, documentSource: () => this.speechSource(), ready: () => !!this.doc });
-    this.scrollEl.addEventListener("pointerdown", () => { this.plugin.activeReader = this; this.locationAnchor = null; this.smoothNavigation = null; });
-    this.scrollEl.addEventListener("wheel", () => { this.locationAnchor = null; this.smoothNavigation = null; }, { passive: true });
+    this.scrollEl.addEventListener("pointerdown", () => { this.plugin.activeReader = this; this.clearNavigationAnchors(); });
+    this.scrollEl.addEventListener("wheel", () => { this.clearNavigationAnchors(); }, { passive: true });
     this.scrollEl.addEventListener("scroll", () => {
-      if (this.smoothNavigation && Math.abs(this.scrollEl.scrollTop - this.smoothNavigation.targetTop) < 2) this.smoothNavigation = null;
+      if (this.smoothNavigation && Math.abs(this.scrollEl.scrollTop - this.smoothNavigation.targetTop) < 2) {
+        this.settleSmoothNavigation(false);
+      }
       this.enqueueEligibleVisibleUpgrades(100, true);
+    }, { passive: true });
+    this.scrollEl.addEventListener("scrollend", () => {
+      const nav = this.smoothNavigation;
+      if (!nav) return;
+      const rec = this.pages.get(nav.page);
+      const scrollTop = this.scrollEl.getBoundingClientRect().top;
+      const bounds = rec?.wrapper.getBoundingClientRect();
+      const insideTargetPage = !!bounds && bounds.top <= scrollTop + 2 && bounds.bottom > scrollTop + 2;
+      const alignIfShort = !(insideTargetPage && !nav.location && !nav.rects?.length);
+      this.settleSmoothNavigation(alignIfShort);
     }, { passive: true });
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.scrollEl.addEventListener("focusin", () => { this.plugin.activeReader = this; });
@@ -932,7 +964,7 @@ export class ReaderView extends ItemView {
           }
         }
         if (this.smoothNavigation && (Date.now() > this.smoothNavigation.expiresAt || Math.abs(this.scrollEl.scrollTop - this.smoothNavigation.targetTop) < 2)) {
-          this.smoothNavigation = null;
+          this.settleSmoothNavigation(Date.now() > this.smoothNavigation.expiresAt);
         }
         if (topMost && this.continuous && this.navigationPage === null && !this.smoothNavigation && !this.hasLocationAnchor()) {
           let best = topMost;
@@ -983,6 +1015,7 @@ export class ReaderView extends ItemView {
     this.readingStateListeners.clear();
     this.stopCropSync?.(); this.stopCropSync = null;
     this.speech?.dispose(); this.speech = null;
+    this.clearNavigationAnchors();
     if (this.savePositionTimer !== null) window.clearTimeout(this.savePositionTimer);
     this.savePositionTimer = null;
     if (this.idleUpgradeTimer !== null) window.clearTimeout(this.idleUpgradeTimer);
@@ -1409,6 +1442,7 @@ export class ReaderView extends ItemView {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !this.doc) return;
     const target = event.target as HTMLElement;
     if (target.closest("input,textarea,select,button,[contenteditable=true]") || window.getSelection()?.toString()) return;
+    if (["ArrowUp", "ArrowDown", " "].includes(event.key)) { this.clearNavigationAnchors(); return; }
     if (["ArrowLeft", "PageUp"].includes(event.key)) { event.preventDefault(); this.stepPage(-1); }
     else if (["ArrowRight", "PageDown"].includes(event.key)) { event.preventDefault(); this.stepPage(1); }
     else if (event.key === "Home") { event.preventDefault(); this.gotoPage(1); }
@@ -1450,7 +1484,12 @@ export class ReaderView extends ItemView {
   setScale(scale: number): void {
     if (!Number.isFinite(scale)) return;
     const previous = this.scale;
-    const location = this.doc ? this.captureLocation() : null;
+    const nav = this.smoothNavigation;
+    const location = this.doc
+      ? (nav
+          ? (nav.location ? { ...nav.location } : { page: nav.page, pageOffset: 0, left: nav.targetLeft })
+          : this.captureLocation())
+      : null;
     this.applyScale(scale,true);
     if (location) void this.restoreHistoryLocation({ ...location, left: location.left * this.scale / previous }, false);
   }
@@ -1460,6 +1499,7 @@ export class ReaderView extends ItemView {
     this.navigationRevision++;
     this.navigationPage = null;
     this.pendingLocation = null;
+    this.clearNavigationAnchors();
     this.scale = Math.max(0.3, Math.min(4, Number(scale.toFixed(3))));
     if (saveDefault) { this.plugin.store.settings.scale = this.scale; this.plugin.store.save(); this.app.workspace.requestSaveLayout(); }
     if (this.scaleEl) this.scaleEl.textContent = Math.round(this.scale * 100) + "%";
@@ -1489,8 +1529,7 @@ export class ReaderView extends ItemView {
 
   setScaleAtPoint(scale: number, anchorPage: number, anchorU: number, anchorV: number, clientX: number, clientY: number): void {
     if (!Number.isFinite(scale) || !this.doc) return;
-    this.locationAnchor = null;
-    this.smoothNavigation = null;
+    this.clearNavigationAnchors();
     const clamped = Math.max(0.3, Math.min(4, Number(scale.toFixed(3))));
     const anchorRec = this.pages.get(anchorPage);
     if (anchorRec && this.isPageShown(anchorPage) && !this.folded.has(anchorPage)) {
@@ -1633,8 +1672,7 @@ export class ReaderView extends ItemView {
       const rect = row.getBoundingClientRect();
       rows.push({ el: row, left: rect.left, top: rect.top });
     }
-    this.locationAnchor = null;
-    this.smoothNavigation = null;
+    this.clearNavigationAnchors();
     this.pinchState = {
       startDistance: Math.max(1, dist),
       startCenter: { x: cx, y: cy },
@@ -1699,7 +1737,7 @@ export class ReaderView extends ItemView {
   isFittedToWidth(): boolean {
     if (!this.doc || !this.scrollEl.clientWidth) return false;
     if (this.widthFitted) return true;
-    const pages = this.unitPages(this.captureLocation().page);
+    const pages = this.unitPages(this.smoothNavigation?.page ?? this.captureLocation().page);
     const style = getComputedStyle(this.scrollEl);
     const gap = Math.max(0, parseFloat(style.getPropertyValue("--ms-page-gap")) || 0);
     const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
@@ -1712,7 +1750,7 @@ export class ReaderView extends ItemView {
     const doc = this.doc;
     const revision = this.loadRevision;
     const fitRevision=++this.fitRevision,navigationRevision=this.navigationRevision;this.fitPending=fitRevision;
-    const pages = this.unitPages(this.captureLocation().page);
+    const pages = this.unitPages(this.smoothNavigation?.page ?? this.captureLocation().page);
     return Promise.all(pages.map((page) => doc.getPage(page))).then((loaded: any[]) => {
       if (revision !== this.loadRevision || fitRevision !== this.fitRevision || navigationRevision !== this.navigationRevision || this.destroyed) return;
       const width = loaded.reduce((sum, page) => sum + this.getPageViewport(page, 1).width * (this.getMarginCommentArea() ? 1.4 : 1), 0);
@@ -1772,7 +1810,7 @@ export class ReaderView extends ItemView {
     this.pendingLocation = null;
     const revision = ++this.navigationRevision;
     this.navigationHistory.record(this.captureLocation());
-    this.locationAnchor = null;
+    this.clearNavigationAnchors();
     this.updateHistoryButtons();
     this.navigationPage = page;
     try {
@@ -1780,23 +1818,17 @@ export class ReaderView extends ItemView {
       if (this.folded.has(page)) this.toggleFold(page);
       await this.renderPageUnit(page);
       if (this.destroyed || loadRevision !== this.loadRevision || revision !== this.navigationRevision || rec.renderedScale !== this.scale) return false;
-      const bounds = this.referenceBounds(page, rects, coordinateSpace);
-      const scroll = this.scrollEl.getBoundingClientRect();
-      const canvas = rec.canvas.getBoundingClientRect();
-      const wrapper = rec.wrapper.getBoundingClientRect();
-      const targetTop = Math.max(0, Math.min(this.scrollEl.scrollHeight - this.scrollEl.clientHeight,
-        this.scrollEl.scrollTop + (bounds ? canvas.top + bounds.top + bounds.height / 2 - scroll.top - this.scrollEl.clientHeight / 2 : wrapper.top - scroll.top)));
-      const targetLeft = bounds && canvas.width > this.scrollEl.clientWidth
-        ? this.scrollEl.scrollLeft + canvas.left + bounds.left + bounds.width / 2 - scroll.left - this.scrollEl.clientWidth / 2 : this.scrollEl.scrollLeft;
-      this.smoothNavigation = smooth ? { page, targetTop, expiresAt: Date.now() + 1200 } : null;
-      this.scrollEl.scrollTo({
-        top: targetTop,
-        left: targetLeft,
-        behavior: smooth ? "smooth" : "instant" as ScrollBehavior,
-      });
-      if(!smooth){
-        const destination=rec.wrapper.getBoundingClientRect();
-        this.locationAnchor={page,top:this.scrollEl.scrollTop,left:this.scrollEl.scrollLeft,width:this.scrollEl.clientWidth,height:this.scrollEl.clientHeight,location:{page,pageOffset:(this.scrollEl.getBoundingClientRect().top-destination.top)/Math.max(1,destination.height),left:this.scrollEl.scrollLeft}};
+      const resolved = this.computeNavigationTarget({ page, rects, coordinateSpace });
+      if (resolved) {
+        this.startScrollNavigation({
+          revision,
+          page,
+          rects,
+          coordinateSpace,
+          targetTop: resolved.targetTop,
+          targetLeft: resolved.targetLeft,
+          smooth,
+        });
       }
       this.setCurrentPage(page);
       this.saveReadingState();
@@ -1857,6 +1889,126 @@ export class ReaderView extends ItemView {
     return !!this.scrollEl?.isConnected && this.scrollEl.clientHeight > 0 && this.scrollEl.clientWidth > 0
       && /^(auto|scroll|overlay)$/.test(getComputedStyle(this.scrollEl).overflowY);
   }
+  private clearSmoothNavigation(): void {
+    this.smoothNavigation = null;
+    if (this.smoothSettleTimer !== null) {
+      window.clearTimeout(this.smoothSettleTimer);
+      this.smoothSettleTimer = null;
+    }
+  }
+  private clearNavigationAnchors(): void {
+    this.locationAnchor = null;
+    this.clearSmoothNavigation();
+  }
+  private computeNavigationTarget(target: {
+    page: number;
+    rects?: PdfRect[];
+    coordinateSpace?: Annotation["pdfCoordinateSpace"];
+    location?: PdfReadingLocation;
+  }): { targetTop: number; targetLeft: number } | null {
+    const rec = this.pages.get(target.page);
+    if (!rec || !this.canMeasureLocation() || !this.isPageShown(target.page)) return null;
+    const scroll = this.scrollEl.getBoundingClientRect();
+    const maxTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
+    if (target.location) {
+      const bounds = rec.wrapper.getBoundingClientRect();
+      const targetTop = Math.max(0, Math.min(maxTop,
+        this.scrollEl.scrollTop + bounds.top - scroll.top + target.location.pageOffset * bounds.height));
+      return { targetTop, targetLeft: target.location.left };
+    }
+    const bounds = this.referenceBounds(target.page, target.rects ?? [], target.coordinateSpace);
+    const canvas = rec.canvas.getBoundingClientRect();
+    const wrapper = rec.wrapper.getBoundingClientRect();
+    const targetTop = Math.max(0, Math.min(maxTop,
+      this.scrollEl.scrollTop + (bounds ? canvas.top + bounds.top + bounds.height / 2 - scroll.top - this.scrollEl.clientHeight / 2 : wrapper.top - scroll.top)));
+    const targetLeft = bounds && canvas.width > this.scrollEl.clientWidth
+      ? this.scrollEl.scrollLeft + canvas.left + bounds.left + bounds.width / 2 - scroll.left - this.scrollEl.clientWidth / 2
+      : this.scrollEl.scrollLeft;
+    return { targetTop, targetLeft };
+  }
+  private establishLocationAnchor(page: number, location?: PdfReadingLocation): void {
+    const rec = this.pages.get(page);
+    if (!rec || !this.scrollEl) return;
+    const destination = rec.wrapper.getBoundingClientRect();
+    const loc: PdfReadingLocation = location
+      ? { ...location }
+      : {
+          page,
+          pageOffset: (this.scrollEl.getBoundingClientRect().top - destination.top) / Math.max(1, destination.height),
+          left: this.scrollEl.scrollLeft,
+        };
+    this.lastLocation = { ...loc };
+    this.locationAnchor = {
+      page,
+      top: this.scrollEl.scrollTop,
+      left: this.scrollEl.scrollLeft,
+      width: this.scrollEl.clientWidth,
+      height: this.scrollEl.clientHeight,
+      location: loc,
+    };
+  }
+  private startScrollNavigation(params: {
+    revision: number;
+    page: number;
+    rects?: PdfRect[];
+    coordinateSpace?: Annotation["pdfCoordinateSpace"];
+    location?: PdfReadingLocation;
+    targetTop: number;
+    targetLeft: number;
+    smooth: boolean;
+  }): void {
+    this.clearSmoothNavigation();
+    const alreadyThere = Math.abs(this.scrollEl.scrollTop - params.targetTop) < 2
+      && Math.abs(this.scrollEl.scrollLeft - params.targetLeft) < 2;
+    if (!params.smooth || alreadyThere) {
+      this.scrollEl.scrollTo({
+        top: params.targetTop,
+        left: params.targetLeft,
+        behavior: "instant" as ScrollBehavior,
+      });
+      this.establishLocationAnchor(params.page, params.location);
+      return;
+    }
+    const revision = params.revision;
+    this.smoothNavigation = {
+      revision,
+      page: params.page,
+      rects: params.rects,
+      coordinateSpace: params.coordinateSpace,
+      location: params.location ? { ...params.location } : undefined,
+      targetTop: params.targetTop,
+      targetLeft: params.targetLeft,
+      width: this.scrollEl.clientWidth,
+      height: this.scrollEl.clientHeight,
+      expiresAt: Date.now() + 1200,
+    };
+    this.smoothSettleTimer = window.setTimeout(() => {
+      if (this.smoothNavigation?.revision === revision) this.settleSmoothNavigation(true);
+    }, 1200);
+    this.scrollEl.scrollTo({
+      top: params.targetTop,
+      left: params.targetLeft,
+      behavior: "smooth",
+    });
+  }
+  private settleSmoothNavigation(alignIfShort: boolean): void {
+    const nav = this.smoothNavigation;
+    if (!nav) return;
+    this.clearSmoothNavigation();
+    if (this.destroyed || nav.revision !== this.navigationRevision) return;
+    const resolved = this.computeNavigationTarget(nav);
+    if (resolved && alignIfShort) {
+      if (Math.abs(this.scrollEl.scrollTop - resolved.targetTop) >= 2 || Math.abs(this.scrollEl.scrollLeft - resolved.targetLeft) >= 2) {
+        this.scrollEl.scrollTo({
+          top: resolved.targetTop,
+          left: resolved.targetLeft,
+          behavior: "instant" as ScrollBehavior,
+        });
+      }
+    }
+    this.establishLocationAnchor(nav.page, nav.location);
+    this.setCurrentPage(nav.page);
+  }
   private hasLocationAnchor(): boolean {
     const anchor = this.locationAnchor;
     if (anchor && this.isPageShown(anchor.page) && Math.abs(this.scrollEl.scrollTop-anchor.top)<1 && Math.abs(this.scrollEl.scrollLeft-anchor.left)<1) return true;
@@ -1889,7 +2041,7 @@ export class ReaderView extends ItemView {
   async goBack(): Promise<void> { const target = this.navigationHistory.back(this.captureLocation()); this.updateHistoryButtons(); if (target) await this.restoreHistoryLocation(target); }
   async goForward(): Promise<void> { const target = this.navigationHistory.forward(this.captureLocation()); this.updateHistoryButtons(); if (target) await this.restoreHistoryLocation(target); }
   private async restoreHistoryLocation(target: PdfReadingLocation, smooth = true): Promise<void> {
-    this.locationAnchor = null;
+    this.clearNavigationAnchors();
     const rec = this.pages.get(target.page);
     if (!rec) return;
     this.pendingLocation = { ...target }; this.lastLocation = { ...target };
@@ -1902,11 +2054,17 @@ export class ReaderView extends ItemView {
       if (this.folded.has(target.page)) this.toggleFold(target.page);
       await this.renderPageUnit(target.page);
       if (this.destroyed || loadRevision !== this.loadRevision || revision !== this.navigationRevision || this.pages.get(target.page) !== rec) return;
-      const bounds = rec.wrapper.getBoundingClientRect();
-      this.scrollEl.scrollTo({ top: this.scrollEl.scrollTop + bounds.top - this.scrollEl.getBoundingClientRect().top + target.pageOffset * bounds.height,
-        left: target.left, behavior: smooth ? "smooth" : "instant" as ScrollBehavior });
-      if (!smooth) this.locationAnchor = {page:target.page,top:this.scrollEl.scrollTop,left:this.scrollEl.scrollLeft,
-        width:this.scrollEl.clientWidth,height:this.scrollEl.clientHeight,location:{...target}};
+      const resolved = this.computeNavigationTarget({ page: target.page, location: target });
+      if (resolved) {
+        this.startScrollNavigation({
+          revision,
+          page: target.page,
+          location: target,
+          targetTop: resolved.targetTop,
+          targetLeft: resolved.targetLeft,
+          smooth,
+        });
+      }
       this.pendingLocation = null;
       this.setCurrentPage(target.page);
     } finally { if (revision === this.navigationRevision) this.navigationPage = null; }
@@ -2003,8 +2161,7 @@ export class ReaderView extends ItemView {
     await this.finishExtendEditing(); this.extendNotes.reset();
     if (!this.applyingPageEdits) { this.closePageEditor?.(); this.closePageEditor = null; }
     this.cropEditorRevision++; this.closeCropEditor?.(); this.closeCropEditor = null;
-    this.locationAnchor = null;
-    this.smoothNavigation = null;
+    this.clearNavigationAnchors();
     this.pageVisibility.clear();
     this.pendingLocation = null; this.lastLocation = { page: 1, pageOffset: 0, left: 0 };
     this.navigationRevision++;
