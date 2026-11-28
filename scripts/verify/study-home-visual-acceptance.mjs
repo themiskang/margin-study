@@ -718,6 +718,77 @@ async function createHomeHarness() {
   return { viewport: [width, height], tabOverflows, controls, overlaps, popoverOverflow };
 };
 
+(window as any).runA4bNarrowVerticalCheck = async (width: number, height: number) => {
+  const h = await createHomeHarness();
+  applyObsidianTheme("light-default", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+
+  const scanVerticalStacking = (container: HTMLElement, contextLabel: string) => {
+    const stacked: any[] = [];
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const text = (node.nodeValue ?? "").trim();
+      if (text.length < 3) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      const cs = getComputedStyle(parent);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const elRect = parent.getBoundingClientRect();
+      if (elRect.width <= 0 || elRect.height <= 0) continue;
+      // Check if hidden by ancestor display:none
+      if (!parent.offsetParent && cs.position !== "fixed" && cs.position !== "sticky") continue;
+      const fontSize = parseFloat(cs.fontSize) || 14;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      const w = Math.min(r.width, elRect.width);
+      const ht = Math.max(r.height, elRect.height);
+      if (w < 3 * fontSize && ht > w * 1.5) {
+        stacked.push({
+          context: contextLabel,
+          text: text.slice(0, 40),
+          chars: text.length,
+          width: Number(w.toFixed(1)),
+          height: Number(ht.toFixed(1)),
+          fontSize: Number(fontSize.toFixed(1)),
+          selector: parent.tagName.toLowerCase() + (parent.className ? "." + String(parent.className).trim().split(/\\s+/).join(".") : ""),
+        });
+      }
+    }
+    return stacked;
+  };
+
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const violations: any[] = [];
+  const scrollHeights: Record<string, number> = {};
+  for (const sec of ["学习集", "卡组", "资料库"] as const) {
+    home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${sec}"]\`)?.click();
+    await frame();
+    scrollHeights[sec] = home.scrollHeight;
+    violations.push(...scanVerticalStacking(home, \`home:\${sec}\`));
+  }
+
+  // Also check popover mode
+  (h.view as any).dismissPopup();
+  await frame();
+  (h.view as any).openStudyMenu();
+  await frame();
+  const popover = h.root.querySelector<HTMLElement>(".ms-native-popover.ms-study-home:not(.ms-study-home-screen)");
+  if (popover) {
+    violations.push(...scanVerticalStacking(popover, "popover"));
+  }
+
+  return {
+    viewport: [width, height],
+    scrollHeights,
+    maxAllowedHeight: Math.round(height * 1.2),
+    stackedCount: violations.length,
+    violations: violations.slice(0, 12),
+  };
+};
+
 (window as any).runA5HierarchyAndInteractions = async () => {
   const h = await createHomeHarness();
   applyObsidianTheme("light-default", h.plugin);
@@ -926,6 +997,7 @@ try {
         { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集" },
         { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集" },
         { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集" },
+        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集" },
       ];
       for (const shot of shots) {
         await browser("set", "viewport", shot.w, shot.h, shot.dpr);
@@ -945,6 +1017,13 @@ try {
       await browser("set", "viewport", String(w), String(h), "1");
       const vpRes = JSON.parse((await browser("eval", `window.runA4ViewportCheck(${w}, ${h})`)).stdout);
       a4Viewports.push(vpRes);
+    }
+
+    const a4bViewports = [];
+    for (const [w, h] of [[380, 700], [320, 568]]) {
+      await browser("set", "viewport", String(w), String(h), "1");
+      const vpRes = JSON.parse((await browser("eval", `window.runA4bNarrowVerticalCheck(${w}, ${h})`)).stdout);
+      a4bViewports.push(vpRes);
     }
 
     await browser("set", "viewport", "1510", "962", "1");
@@ -986,6 +1065,9 @@ try {
       if (!vp.popoverOverflow.ok) a4Failures.push({ viewport: vp.viewport, type: "popover-overflow", ...vp.popoverOverflow });
     }
     const a4Passed = a4Failures.length === 0;
+
+    const a4bPassed = a4bViewports.every((v) => v.stackedCount === 0) &&
+      (a4bViewports.find((v) => v.viewport[0] === 380)?.scrollHeights["学习集"] ?? Infinity) <= Math.round(700 * 1.2);
 
     const a5Passed =
       a5Result.structure.hasDeckSummary &&
@@ -1038,6 +1120,12 @@ try {
           viewportsChecked: a4Viewports.map((v) => v.viewport),
           failures: a4Failures,
         },
+      },
+      {
+        id: "A4b",
+        name: "窄屏文本不竖排（380x700 / 320x568）与纵向高度受控",
+        passed: a4bPassed,
+        details: { viewports: a4bViewports },
       },
       {
         id: "A5",
