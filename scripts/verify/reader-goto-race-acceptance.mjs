@@ -293,6 +293,167 @@ async function runAll() {
     }
   }
 
+  // Helper: sample currentPage across 30 animation frames (~500ms)
+  const sample30Frames = async (reader: ReaderView, scrollEl: HTMLElement) => {
+    const pages: number[] = [];
+    const tops: number[] = [];
+    const start = performance.now();
+    for (let i = 0; i < 30; i++) {
+      await new Promise<void>(r => {
+        const timer = setTimeout(r, 20);
+        requestAnimationFrame(() => { clearTimeout(timer); r(); });
+      });
+      pages.push(reader.getCurrentPage());
+      tops.push(Math.round(scrollEl.scrollTop));
+    }
+    const elapsedMs = Math.round(performance.now() - start);
+    if (elapsedMs < 500) {
+      await wait(500 - elapsedMs);
+      pages.push(reader.getCurrentPage());
+      tops.push(Math.round(scrollEl.scrollTop));
+    }
+    const minPage = Math.min(...pages);
+    const maxPage = Math.max(...pages);
+    return { frames: pages.length, minPage, maxPage, range: maxPage - minPage, maxTop: Math.max(...tops), finalTop: tops[tops.length - 1] };
+  };
+
+  // A2b: Real native smooth scroll gotoPage(2) + wheel up -> <=1 frame currentPage===1, 500ms/30 frames no rebound (range 0)
+  {
+    const ctx = await openFresh();
+    try {
+      ctx.setBlockSmooth(false);
+      ctx.reader.gotoPage(2);
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      ctx.scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      const pageWithin1Frame = ctx.reader.getCurrentPage();
+      const debugAfterWheel = ctx.reader.getNavigationDebugState();
+      const sample = await sample30Frames(ctx.reader, ctx.scrollEl);
+      const passed =
+        pageWithin1Frame === 1 &&
+        sample.minPage === 1 &&
+        sample.maxPage === 1 &&
+        sample.range === 0 &&
+        debugAfterWheel.pendingSettleTimerCount === 0 &&
+        debugAfterWheel.pendingRafCount === 0;
+      results.push({
+        id: "A2b",
+        name: "Wheel up mid-native-smooth gotoPage(2) cancels native smooth scroll, sets currentPage===1 within 1 frame, 30 frames/500ms range===0",
+        passed,
+        details: { pageWithin1Frame, debugAfterWheel, sample },
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // A2c: ArrowUp after gotoPage(2) -> <=1 frame currentPage===1, no rebound
+  {
+    const ctx = await openFresh();
+    try {
+      ctx.setBlockSmooth(false);
+      // 1) Mid-native-smooth gotoPage(2): ArrowUp cancels smooth scroll & updates page within 1 frame
+      ctx.reader.gotoPage(2);
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      ctx.scrollEl.focus();
+      ctx.scrollEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      const pageWithin1FrameMid = ctx.reader.getCurrentPage();
+      const debugMid = ctx.reader.getNavigationDebugState();
+      const sampleMid = await sample30Frames(ctx.reader, ctx.scrollEl);
+
+      // 2) Settled at page 2: ArrowUp + scroll back to page 1 updates page within 1 frame without waiting for IO
+      await ctx.reader.navigateToReference(2, [], undefined, false);
+      await frame();
+      ctx.scrollEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      ctx.scrollEl.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      const pageWithin1FrameSettled = ctx.reader.getCurrentPage();
+      const debugSettled = ctx.reader.getNavigationDebugState();
+
+      const passed =
+        pageWithin1FrameMid === 1 &&
+        sampleMid.minPage === 1 &&
+        sampleMid.maxPage === 1 &&
+        sampleMid.range === 0 &&
+        pageWithin1FrameSettled === 1 &&
+        debugMid.pendingSettleTimerCount === 0 &&
+        debugMid.pendingRafCount === 0 &&
+        debugSettled.pendingSettleTimerCount === 0 &&
+        debugSettled.pendingRafCount === 0;
+      results.push({
+        id: "A2c",
+        name: "ArrowUp after gotoPage(2) releases anchor, sets currentPage===1 within 1 frame, no rebound",
+        passed,
+        details: { pageWithin1FrameMid, sampleMid, pageWithin1FrameSettled, debugMid, debugSettled },
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // A2d: Residual timer/rAF cleanup === 0 after every user input channel (wheel / pointerdown / ArrowUp / PageUp / touch)
+  {
+    const ctx = await openFresh();
+    try {
+      ctx.setBlockSmooth(false);
+      const checks: Record<string, any> = {};
+      const runInput = async (label: string, trigger: () => void) => {
+        ctx.reader.gotoPage(2);
+        await new Promise<void>(r => requestAnimationFrame(() => r()));
+        trigger();
+        checks[label] = ctx.reader.getNavigationDebugState();
+      };
+      await runInput("wheel", () => ctx.scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true })));
+      await runInput("pointerdown", () => ctx.scrollEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+      await runInput("ArrowUp", () => ctx.scrollEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+      await runInput("touchstart", () => ctx.scrollEl.dispatchEvent(new Event("touchstart", { bubbles: true })));
+      const allZero = Object.values(checks).every(
+        (d: any) => d.pendingSettleTimerCount === 0 && d.pendingRafCount === 0 && !d.hasSmoothNavigation && !d.hasLocationAnchor
+      );
+      results.push({
+        id: "A2d",
+        name: "All user inputs leave pendingSettleTimerCount===0 and pendingRafCount===0",
+        passed: allZero,
+        details: checks,
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // A2e: Touch drag (pointerdown + pointermove with pointerType=touch) releases anchor immediately and follows page
+  {
+    const ctx = await openFresh();
+    try {
+      ctx.setBlockSmooth(false);
+      ctx.reader.gotoPage(2);
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      ctx.scrollEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 11, clientY: 300 }));
+      ctx.scrollEl.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "touch", pointerId: 11, buttons: 1, clientY: 420 }));
+      ctx.scrollEl.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      await new Promise<void>(r => requestAnimationFrame(() => r()));
+      const pageWithin1Frame = ctx.reader.getCurrentPage();
+      const debugAfterTouch = ctx.reader.getNavigationDebugState();
+      const sample = await sample30Frames(ctx.reader, ctx.scrollEl);
+      const passed =
+        pageWithin1Frame === 1 &&
+        sample.minPage === 1 &&
+        sample.maxPage === 1 &&
+        sample.range === 0 &&
+        debugAfterTouch.pendingSettleTimerCount === 0 &&
+        debugAfterTouch.pendingRafCount === 0;
+      results.push({
+        id: "A2e",
+        name: "Touch drag (pointerdown + pointermove) immediately releases anchor, sets currentPage===1 within 1 frame, no rebound",
+        passed,
+        details: { pageWithin1Frame, debugAfterTouch, sample },
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+
   // Assertion 3: Rapid consecutive gotoPage(2) -> gotoPage(4) + layout reflow settles at page 4
   {
     const ctx = await openFresh();

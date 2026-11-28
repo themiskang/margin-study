@@ -176,6 +176,7 @@ export class ReaderView extends ItemView {
     expiresAt: number;
   } | null = null;
   private smoothSettleTimer: number | null = null;
+  private smoothSettleRaf: number | null = null;
   private pageVisibility = new Map<number, number>();
   // A restored last page can be visible below an earlier page when scrolling is
   // clamped at the document end. Keep its identity until the viewport moves.
@@ -921,11 +922,22 @@ export class ReaderView extends ItemView {
     this.register(this.annController.subscribeHandwritingModeChange(() => this.extendNotes.syncHandwriting()));
     this.speech = new ReadingSpeechControls({ owner: `pdf-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.scrollEl, documentSource: () => this.speechSource(), ready: () => !!this.doc });
-    this.scrollEl.addEventListener("pointerdown", () => { this.plugin.activeReader = this; this.clearNavigationAnchors(); });
-    this.scrollEl.addEventListener("wheel", () => { this.clearNavigationAnchors(); }, { passive: true });
+    this.scrollEl.addEventListener("pointerdown", () => { this.plugin.activeReader = this; this.releaseNavigationOnUserInput(true); });
+    this.scrollEl.addEventListener("pointermove", (event) => {
+      if ((event.buttons !== 0 || event.pointerType === "touch") && (this.smoothNavigation || this.locationAnchor)) {
+        this.releaseNavigationOnUserInput(true);
+      }
+    }, { passive: true });
+    this.scrollEl.addEventListener("touchstart", () => { this.releaseNavigationOnUserInput(true); }, { passive: true });
+    this.scrollEl.addEventListener("touchmove", () => {
+      if (this.smoothNavigation || this.locationAnchor) this.releaseNavigationOnUserInput(true);
+    }, { passive: true });
+    this.scrollEl.addEventListener("wheel", () => { this.releaseNavigationOnUserInput(true); }, { passive: true });
     this.scrollEl.addEventListener("scroll", () => {
       if (this.smoothNavigation && Math.abs(this.scrollEl.scrollTop - this.smoothNavigation.targetTop) < 2) {
         this.settleSmoothNavigation(false);
+      } else if (!this.smoothNavigation && !this.hasLocationAnchor() && this.navigationPage === null) {
+        this.syncCurrentPageFromScroll();
       }
       this.enqueueEligibleVisibleUpgrades(100, true);
     }, { passive: true });
@@ -1442,11 +1454,11 @@ export class ReaderView extends ItemView {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !this.doc) return;
     const target = event.target as HTMLElement;
     if (target.closest("input,textarea,select,button,[contenteditable=true]") || window.getSelection()?.toString()) return;
-    if (["ArrowUp", "ArrowDown", " "].includes(event.key)) { this.clearNavigationAnchors(); return; }
-    if (["ArrowLeft", "PageUp"].includes(event.key)) { event.preventDefault(); this.stepPage(-1); }
-    else if (["ArrowRight", "PageDown"].includes(event.key)) { event.preventDefault(); this.stepPage(1); }
-    else if (event.key === "Home") { event.preventDefault(); this.gotoPage(1); }
-    else if (event.key === "End") { event.preventDefault(); this.gotoPage(this.doc.numPages); }
+    if (["ArrowUp", "ArrowDown", " "].includes(event.key)) { this.releaseNavigationOnUserInput(true); return; }
+    if (["ArrowLeft", "PageUp"].includes(event.key)) { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.stepPage(-1); }
+    else if (["ArrowRight", "PageDown"].includes(event.key)) { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.stepPage(1); }
+    else if (event.key === "Home") { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.gotoPage(1); }
+    else if (event.key === "End") { event.preventDefault(); this.releaseNavigationOnUserInput(true); this.gotoPage(this.doc.numPages); }
   };
   private saveReadingPosition = (): void => {
     this.captureLocation();
@@ -1895,10 +1907,64 @@ export class ReaderView extends ItemView {
       window.clearTimeout(this.smoothSettleTimer);
       this.smoothSettleTimer = null;
     }
+    if (this.smoothSettleRaf !== null) {
+      window.cancelAnimationFrame(this.smoothSettleRaf);
+      this.smoothSettleRaf = null;
+    }
   }
   private clearNavigationAnchors(): void {
     this.locationAnchor = null;
     this.clearSmoothNavigation();
+  }
+  private releaseNavigationOnUserInput(cancelNativeSmooth = true): void {
+    const hadSmooth = this.smoothNavigation !== null || this.navigationPage !== null;
+    this.navigationRevision++;
+    this.navigationPage = null;
+    this.pendingLocation = null;
+    this.clearNavigationAnchors();
+    if (cancelNativeSmooth && hadSmooth && this.scrollEl) {
+      this.scrollEl.scrollTo({
+        top: this.scrollEl.scrollTop,
+        left: this.scrollEl.scrollLeft,
+        behavior: "instant" as ScrollBehavior,
+      });
+    }
+    this.syncCurrentPageFromScroll();
+  }
+  private syncCurrentPageFromScroll(): void {
+    if (this.destroyed || !this.doc || !this.continuous || this.pinchState || !this.canMeasureLocation()) return;
+    if (this.navigationPage !== null || this.smoothNavigation || this.hasLocationAnchor()) return;
+    const scrollRect = this.scrollEl.getBoundingClientRect();
+    let bestPage: number | null = null;
+    let bestRatio = -1;
+    let currentRatio = -1;
+    for (const [num, rec] of this.pages) {
+      if (!this.isPageShown(num)) continue;
+      const r = rec.wrapper.getBoundingClientRect();
+      const visibleH = Math.max(0, Math.min(r.bottom, scrollRect.bottom) - Math.max(r.top, scrollRect.top));
+      const ratio = visibleH / Math.max(1, r.height);
+      if (num === this.currentPage) currentRatio = ratio;
+      if (visibleH > 0 && ratio > bestRatio) {
+        bestRatio = ratio;
+        bestPage = num;
+      }
+    }
+    if (bestPage !== null && (!this.unitPages(bestPage).includes(this.currentPage) || currentRatio <= 0) && bestRatio > currentRatio + 0.01) {
+      this.setCurrentPage(bestPage);
+    }
+  }
+  getNavigationDebugState(): {
+    hasSmoothNavigation: boolean;
+    hasLocationAnchor: boolean;
+    pendingSettleTimerCount: number;
+    pendingRafCount: number;
+  } {
+    return {
+      hasSmoothNavigation: this.smoothNavigation !== null,
+      hasLocationAnchor: this.locationAnchor !== null,
+      pendingSettleTimerCount: this.smoothSettleTimer !== null ? 1 : 0,
+      pendingRafCount: this.smoothSettleRaf !== null ? 1 : 0,
+    };
   }
   private computeNavigationTarget(target: {
     page: number;
