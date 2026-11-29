@@ -24,7 +24,7 @@ import { openGlobalSearch } from "./search/globalSearch";
 import { openFeatureSearch, installFeatureSearchHotkey } from "./search/featureSearch";
 import { toggleStudyInterface } from "./workspace/scenes";
 import { ReaderLike } from "./types";
-import { initPdfWorker } from "./pdf/pdfjs";
+import * as pdfjs from "./pdf/pdfjs";
 import { applyTheme } from "./theme";
 import { todayStr } from "./srs";
 import { createModal } from "./utils/modal";
@@ -68,6 +68,10 @@ export default class MarginStudyPlugin extends Plugin {
   private pendingRenames: {oldPath:string;newPath:string}[] = [];
   private renamedCollections = new Set<string>();
   private sourceRecovery: Promise<void> = Promise.resolve();
+  private sourceRecoveryLoaded = false;
+  private fingerprintAbort: AbortController | null = null;
+  private deferredReconcileHandle: number | null = null;
+  private deferredReconcileUsesIdle = false;
   private recoveryPrompts = new SourceRecoveryPrompts(async (id, path, changed) => {
     const oldPath = this.store.documents.find(doc => doc.id === id)?.path;
     await this.store.restoreDocumentAtPath(id, path, changed);
@@ -77,7 +81,9 @@ export default class MarginStudyPlugin extends Plugin {
   async onload(): Promise<void> {
     resetPenPerf();
     this.localCliUnloaded = false;
-    await initPdfWorker(this.app);
+    this.sourceRecoveryLoaded = false;
+    this.fingerprintAbort = new AbortController();
+    pdfjs.registerPdfWorkerApp?.(this.app);
     this.store = new Store(this);
     await this.store.load();
     applyTheme(this);
@@ -155,7 +161,6 @@ export default class MarginStudyPlugin extends Plugin {
         // StudyWorkspace subscribes to the store itself and schedules its own refresh.
       }, 50);
     }));
-    void this.reconcileMissingSources();
     this.register(this.store.subscribeNavigation(({canvasId,documentPath}) => {
       this.refreshSidebar(); this.refreshMindmap();
       if (!documentPath) return;
@@ -208,7 +213,7 @@ export default class MarginStudyPlugin extends Plugin {
       if (this.studyWorkspace) this.studyWorkspace.toggleCleanView();
       else new Notice("请先打开 MarginStudy 学习工作区");
     } });
-    this.addCommand({ id: "recover-document-sources", name: "处理待恢复的原文档来源", callback: () => this.recoveryPrompts.openPending() });
+    this.addCommand({ id: "recover-document-sources", name: "处理待恢复的原文档来源", callback: () => this.openPendingSourceRecovery() });
     this.addCommand({ id: "local-sync-status", name: "查看本地状态与保护快照", callback: () => this.showLocalStatus() });
     this.addCommand({ id: "import-web-article", name: "导入网页 / 微信文章", callback: () => openWebImport(this) });
     this.addCommand({id:"open-research-browser",name:"打开研究浏览器",callback:()=>{void this.openResearchBrowser();}});
@@ -374,6 +379,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.addCommand({ id: "redo-library", name: "重做最近一次学习库操作", callback: () => { if (!this.store.redoLibraryChange()) new Notice("没有可重做的操作"); } });
     this.app.workspace.onLayoutReady(() => {
       this.scheduleNativeTakeover();
+      this.scheduleDeferredSourceReconcile();
       const day = todayStr();
       if (this.store.settings.backupEnabled && this.store.settings.lastBackup !== day) {
         void this.store.backupData(true).then(path => { if (path) { this.store.settings.lastBackup = day; this.store.save(); } });
@@ -384,6 +390,9 @@ export default class MarginStudyPlugin extends Plugin {
   onunload(): void {
     resetPenPerf();
     this.localCliUnloaded = true;
+    this.cancelDeferredSourceReconcile();
+    this.fingerprintAbort?.abort();
+    this.fingerprintAbort = null;
     void this.localCli?.stop().catch(() => {});
     this.recoveryPrompts.dispose();
     if (this.layoutTimer !== null) window.clearTimeout(this.layoutTimer);
@@ -548,14 +557,72 @@ export default class MarginStudyPlugin extends Plugin {
     return [...paths].sort((a,b)=>a.localeCompare(b));
   }
 
-  private async reconcileMissingSources(backfill = true): Promise<void> {
-    this.sourceRecovery = this.sourceRecovery.catch(()=>{}).then(async()=>{
-      if(backfill)await this.store.backfillDocumentFingerprints();
+  private scheduleDeferredSourceReconcile(): void {
+    if (this.localCliUnloaded || this.deferredReconcileHandle !== null) return;
+    const run = () => {
+      this.deferredReconcileHandle = null;
+      this.deferredReconcileUsesIdle = false;
+      if (this.localCliUnloaded) return;
+      const signal = this.fingerprintAbort?.signal;
+      if (signal?.aborted) return;
+      void this.reconcileMissingSources(true, signal).catch(() => {});
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback;
+    if (typeof ric === "function") {
+      this.deferredReconcileUsesIdle = true;
+      this.deferredReconcileHandle = ric(run);
+    } else {
+      this.deferredReconcileUsesIdle = false;
+      this.deferredReconcileHandle = window.setTimeout(run, 0);
+    }
+  }
+
+  private cancelDeferredSourceReconcile(): void {
+    if (this.deferredReconcileHandle === null) return;
+    const handle = this.deferredReconcileHandle;
+    const usesIdle = this.deferredReconcileUsesIdle;
+    this.deferredReconcileHandle = null;
+    this.deferredReconcileUsesIdle = false;
+    if (usesIdle) {
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      cic?.(handle);
+    } else {
+      window.clearTimeout(handle);
+    }
+  }
+
+  private openPendingSourceRecovery(): void {
+    if (this.sourceRecoveryLoaded) {
+      this.recoveryPrompts.openPending();
+      return;
+    }
+    void this.reconcileMissingSources(false)
+      .then(() => { if (!this.localCliUnloaded) this.recoveryPrompts.openPending(); })
+      .catch(error => new Notice("来源扫描未完成：" + String(error), 10000));
+  }
+
+  private async runMissingSourceScan(signal?: AbortSignal): Promise<void> {
+    const scan = this.sourceRecovery.catch(() => {}).then(async () => {
+      if (signal?.aborted) return;
       const result = await this.store.recoverMissingDocuments();
-      for (const move of result.recovered) await this.finishRecoveredMove(move.oldPath,move.newPath);
+      if (signal?.aborted) return;
+      for (const move of result.recovered) await this.finishRecoveredMove(move.oldPath, move.newPath);
       this.recoveryPrompts.replaceIssues(result.ambiguous);
+      this.sourceRecoveryLoaded = true;
     });
-    await this.sourceRecovery;
+    this.sourceRecovery = scan;
+    await scan;
+  }
+
+  private async reconcileMissingSources(backfill = true, signal?: AbortSignal): Promise<void> {
+    if (!backfill) {
+      await this.runMissingSourceScan(signal);
+      return;
+    }
+    if (signal?.aborted) return;
+    await this.store.backfillDocumentFingerprints(signal);
+    if (signal?.aborted) return;
+    await this.runMissingSourceScan(signal);
   }
 
   private async recoverMissingSources(_createdPath: string): Promise<void> {

@@ -141,6 +141,7 @@ const automatedSuites=[
   ["startup-behavior","scripts/verify/startup-behavior-acceptance.mjs"],
   ["reader-goto-race","scripts/verify/reader-goto-race-acceptance.mjs"],
   ["study-home-visual","scripts/verify/study-home-visual-acceptance.mjs"],
+  ["startup-lazy-worker","scripts/verify/startup-lazy-worker-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],

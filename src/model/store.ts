@@ -3389,16 +3389,23 @@ export class Store {
       && file.path.split("/").pop()?.toLowerCase().endsWith("." + record.kind.toLowerCase()))
       .map((file: any) => file.path).sort((a,b)=>a.localeCompare(b));
   }
-  async backfillDocumentFingerprints(): Promise<void> {
+  async backfillDocumentFingerprints(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const adapter = this.host.app.vault.adapter;
     const updates = new Map<DocumentRecord, { path: string; fingerprint: ReturnType<typeof documentFingerprint> }>();
-    for (const doc of this.documents) {
+    for (const doc of [...this.documents]) {
+      if (signal?.aborted) return;
       if (doc.missing || hasDocumentFingerprint(doc)) continue;
       const path = doc.path;
       if (!await adapter.exists(path).catch(() => false)) continue;
+      if (signal?.aborted) return;
       const bytes = await adapter.readBinary(path).catch(() => undefined);
+      if (signal?.aborted) return;
       if (bytes) updates.set(doc, { path, fingerprint: documentFingerprint(bytes) });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (signal?.aborted) return;
     }
+    if (signal?.aborted) return;
     const pending = this.documents.filter(doc => !doc.missing && !hasDocumentFingerprint(doc) && updates.get(doc)?.path === doc.path);
     if (pending.length) this.mutate("更新来源指纹", () => {
       for (const doc of pending) Object.assign(doc, updates.get(doc)!.fingerprint);
