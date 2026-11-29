@@ -5,9 +5,10 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {spawn} from "node:child_process";
-import {appendFile,mkdir,readFile,rm,writeFile} from "node:fs/promises";
+import {existsSync,realpathSync,rmSync} from "node:fs";
+import {appendFile,mkdir,readFile,writeFile} from "node:fs/promises";
 import {fileURLToPath,pathToFileURL} from "node:url";
-import {join,resolve,relative,sep} from "node:path";
+import {dirname,isAbsolute,join,resolve,relative,sep} from "node:path";
 import {availableParallelism,tmpdir} from "node:os";
 import {missingPrivateFixture,missingPrivateFixtureExitCode,privateFixture,requirePrivateFixture} from "./verify/fixtures.mjs";
 const root=fileURLToPath(new URL("../",import.meta.url));
@@ -249,11 +250,56 @@ const strict=options.includes("--strict")||process.env.VERIFY_STRICT==="1";
 const replay=options.includes("--replay");
 const publicRun=options.includes("--public")&&!replay;
 const serial=options.includes("--serial");
-const selected=options.filter(option=>!["--strict","--public","--replay","--serial"].includes(option));
+const allowPartial=options.includes("--allow-partial");
+const selected=options.filter(option=>!["--strict","--public","--replay","--serial","--allow-partial"].includes(option));
 const allSuites=replay?replaySuites:automatedSuites;
 if(selected.some(name=>!allSuites.some(suite=>suite[0]===name)))throw new Error("Unknown suite: "+selected.filter(name=>!allSuites.some(suite=>suite[0]===name)).join(", "));
 const suites=selected.length?allSuites.filter(suite=>selected.includes(suite[0])):allSuites;
 const mode=replay?(strict?"replay-strict":"replay"):strict?"strict":publicRun?"public":"default";
+
+let publicBaselineMinimum=null;
+if(publicRun&&!selected.length){
+  const baseline=JSON.parse(await readFile(new URL("./verify/public-baseline.json",import.meta.url),"utf8"));
+  publicBaselineMinimum=baseline.minimumPassed;
+  if(!allowPartial&&publicBaselineMinimum!==automatedSuites.length){
+    console.error(`FAIL public suite floor: public-baseline.json minimumPassed (${publicBaselineMinimum}) !== registered automatedSuites (${automatedSuites.length}); refusing to run with mismatched or lowered floor (pass --allow-partial to override explicitly)`);
+    process.exit(1);
+  }
+  if(allowPartial&&publicBaselineMinimum!==automatedSuites.length){
+    console.warn(`WARN --allow-partial enabled: bypassing public-baseline.json strict equality (minimumPassed=${publicBaselineMinimum}, registered=${automatedSuites.length})`);
+  }
+}
+
+function resolveCanonicalPath(target){
+  const absolute=resolve(target);
+  let cursor=absolute;
+  while(!existsSync(cursor)){
+    const parent=dirname(cursor);
+    if(parent===cursor)return absolute;
+    cursor=parent;
+  }
+  return join(realpathSync(cursor),relative(cursor,absolute));
+}
+
+function isStrictlyInside(target,base){
+  const rel=relative(base,target);
+  return Boolean(rel)&&!rel.startsWith("..")&&!isAbsolute(rel);
+}
+
+function resolveManagedBuildCacheDir(){
+  if(replay)return null;
+  const defaultCacheDir=join(outDir,".esbuild-cache");
+  const rawOverride=process.env.MARGINSTUDY_VERIFY_BUILD_CACHE?.trim();
+  if(!rawOverride)return defaultCacheDir;
+  const candidate=resolveCanonicalPath(resolve(root,rawOverride));
+  const managedRoots=[resolveCanonicalPath(outDir),resolveCanonicalPath(tmpdir())];
+  if(existsSync("/tmp"))managedRoots.push(resolveCanonicalPath("/tmp"));
+  if(!managedRoots.some(base=>isStrictlyInside(candidate,base))){
+    throw new Error(`拒绝使用受管临时根之外的 MARGINSTUDY_VERIFY_BUILD_CACHE：${rawOverride}（解析为 ${candidate}）`);
+  }
+  return candidate;
+}
+
 const defaultNodeConcurrency=Math.max(1,availableParallelism()-1);
 const nodeConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
@@ -272,11 +318,56 @@ const result={
   suites:[],
 };
 const executable=replay?"python3":process.execPath;
-const buildCacheDir=replay?null:join(outDir,".esbuild-cache");
+const buildCacheDir=resolveManagedBuildCacheDir();
 if(buildCacheDir)await mkdir(buildCacheDir,{recursive:true});
 const env=replay
   ?{...process.env,MARGINSTUDY_EVIDENCE_DIR:privateFixture(""),MARGINSTUDY_REPLAY_REPORT_DIR:outDir}
-  :{...process.env,MARGINSTUDY_VERIFY_BUILD_CACHE:process.env.MARGINSTUDY_VERIFY_BUILD_CACHE||buildCacheDir};
+  :{...process.env,MARGINSTUDY_VERIFY_BUILD_CACHE:buildCacheDir};
+
+const activeChildren=new Set();
+let terminating=false;
+
+function cleanupBuildCacheSync(){
+  if(!buildCacheDir)return;
+  try { rmSync(buildCacheDir,{recursive:true,force:true}); } catch {}
+}
+
+process.on("exit",cleanupBuildCacheSync);
+
+async function handleTerminationSignal(signal,exitCode){
+  if(terminating)return;
+  terminating=true;
+  for(const child of activeChildren){
+    try { child.kill("SIGTERM"); } catch {}
+  }
+  if(activeChildren.size){
+    await Promise.race([
+      Promise.all([...activeChildren].map(child=>new Promise(done=>{
+        if(child.exitCode!==null||child.signalCode!==null)return done();
+        child.once("close",done);
+        child.once("error",done);
+      }))),
+      new Promise(done=>setTimeout(done,1500)),
+    ]);
+    for(const child of activeChildren){
+      try { child.kill("SIGKILL"); } catch {}
+    }
+    await Promise.race([
+      Promise.all([...activeChildren].map(child=>new Promise(done=>{
+        if(child.exitCode!==null||child.signalCode!==null)return done();
+        child.once("close",done);
+        child.once("error",done);
+      }))),
+      new Promise(done=>setTimeout(done,500)),
+    ]);
+  }
+  cleanupBuildCacheSync();
+  process.exit(exitCode);
+}
+
+for(const [signal,exitCode] of [["SIGINT",130],["SIGTERM",143],["SIGHUP",129]]){
+  process.on(signal,()=>{void handleTerminationSignal(signal,exitCode);});
+}
 
 const completedByName=new Map();
 let nextPrintIndex=0;
@@ -299,15 +390,22 @@ function flushOrderedOutput(){
 }
 
 async function runSuite([name,...suiteArgs]){
+  if(terminating)return null;
   const args=replay?["-B","scripts/verify/replay_support.py",...suiteArgs]:suiteArgs;
   const start=Date.now();let stdout="",stderr="";
   const code=await new Promise(done=>{
     const child=spawn(executable,args,{cwd:root,env});
+    activeChildren.add(child);
+    const finish=exitCode=>{
+      activeChildren.delete(child);
+      done(exitCode);
+    };
     child.stdout.on("data",chunk=>stdout+=chunk);
     child.stderr.on("data",chunk=>stderr+=chunk);
-    child.once("error",error=>{stderr+=String(error);done(1);});
-    child.once("close",done);
+    child.once("error",error=>{stderr+=String(error);finish(1);});
+    child.once("close",finish);
   });
+  if(terminating)return null;
   let status=code===0?"passed":"failed";
   let missingPath;
   if(replay&&code===missingPrivateFixtureExitCode){
@@ -341,11 +439,11 @@ async function runSuite([name,...suiteArgs]){
 }
 
 async function runPool(items,concurrency){
-  if(!items.length)return;
+  if(!items.length||terminating)return;
   const limit=Math.max(1,Math.min(concurrency,items.length));
   let cursor=0;
   const workers=Array.from({length:limit},async()=>{
-    while(cursor<items.length){
+    while(!terminating&&cursor<items.length){
       const current=items[cursor++];
       await runSuite(current);
     }
@@ -370,7 +468,7 @@ try {
   }
   flushOrderedOutput();
 } finally {
-  if(buildCacheDir)await rm(buildCacheDir,{recursive:true,force:true}).catch(()=>{});
+  cleanupBuildCacheSync();
 }
 
 for(const [name] of suites){
@@ -383,9 +481,13 @@ const counts={passed:0,skipped:0,failed:0,total:result.suites.length};
 for(const suite of result.suites)counts[suite.status]++;
 let publicFloorMet=true;
 if(publicRun&&!selected.length){
-  const {minimumPassed}=JSON.parse(await readFile(new URL("./verify/public-baseline.json",import.meta.url),"utf8"));
-  publicFloorMet=counts.passed>=minimumPassed;
-  if(!publicFloorMet)console.error(`FAIL public suite floor: ${counts.passed} passed, expected at least ${minimumPassed}`);
+  const expectedCount=automatedSuites.length;
+  if(allowPartial){
+    console.warn(`WARN --allow-partial enabled: bypassing strict public suite floor (passed=${counts.passed}, registered=${expectedCount}, baseline=${publicBaselineMinimum})`);
+  } else {
+    publicFloorMet=publicBaselineMinimum===expectedCount&&counts.passed===expectedCount&&counts.skipped===0;
+    if(!publicFloorMet)console.error(`FAIL public suite floor: passed=${counts.passed}, skipped=${counts.skipped}, registered=${expectedCount}, baseline=${publicBaselineMinimum}`);
+  }
 }
 result.counts=counts;
 result.completedAt=new Date().toISOString();
