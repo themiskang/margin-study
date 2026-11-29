@@ -4,14 +4,60 @@
  * [POS]: 常驻公开验收套件 study-home-visual，防止学习集主页与弹窗视觉及主题融合回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, realpath, mkdir, rm, readdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "./ego-harness.mjs";
+
+async function loadRealObsidianAppCss() {
+  const readAsarEntry = async (asarPath, target) => {
+    const buf = await readFile(asarPath);
+    const headerSize = buf.readUInt32LE(4);
+    const jsonLen = buf.readUInt32LE(12);
+    const header = JSON.parse(buf.subarray(16, 16 + jsonLen).toString("utf8"));
+    const entry = header?.files?.[target];
+    if (!entry) return null;
+    const off = 8 + headerSize + Number(entry.offset);
+    return buf.subarray(off, off + entry.size).toString("utf8");
+  };
+
+  const candidates = [];
+  const userObsidianDir = join(homedir(), "Library/Application Support/obsidian");
+  if (existsSync(userObsidianDir)) {
+    try {
+      const files = (await readdir(userObsidianDir))
+        .filter((f) => /^obsidian-.*\.asar$/i.test(f))
+        .sort()
+        .reverse();
+      for (const f of files) candidates.push({ kind: "asar", path: join(userObsidianDir, f) });
+    } catch {}
+  }
+  candidates.push({ kind: "asar", path: "/Applications/Obsidian.app/Contents/Resources/obsidian.asar" });
+  candidates.push({ kind: "file", path: "/Applications/Obsidian.app/Contents/Resources/app.css" });
+
+  for (const c of candidates) {
+    if (!existsSync(c.path)) continue;
+    try {
+      const css = c.kind === "file" ? await readFile(c.path, "utf8") : await readAsarEntry(c.path, "app.css");
+      if (css && css.length > 10000) {
+        return { css, source: c.path, real: true };
+      }
+    } catch {}
+  }
+  // Pure git-clone / CI fallback when Obsidian.app is not installed on host
+  const fallbackCss = `
+    body.theme-light { --background-primary:#ffffff; --background-secondary:#f6f6f6; --text-normal:#222222; --text-muted:#5c5c5c; --text-on-accent:#ffffff; --interactive-accent:#8a5cf5; --interactive-accent-hover:#9973f7; --background-modifier-border:#e0e0e0; --background-modifier-hover:#ededed; --interactive-normal:#ffffff; --interactive-hover:#fafafa; }
+    body.theme-dark { --background-primary:#1e1e1e; --background-secondary:#262626; --text-normal:#dcddde; --text-muted:#999999; --text-on-accent:#ffffff; --interactive-accent:#7f6df2; --interactive-accent-hover:#8875ff; --background-modifier-border:#363636; --background-modifier-hover:#323232; --interactive-normal:#363636; --interactive-hover:#3f3f3f; }
+    button:not(.clickable-icon) { background-color: var(--interactive-normal); color: var(--text-normal); }
+    button:not(.clickable-icon):hover { background-color: var(--interactive-hover); }
+  `;
+  return { css: fallbackCss, source: "synthetic-fallback (Obsidian.app not installed)", real: false };
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const project = await realpath(resolve(here, "../.."));
@@ -383,7 +429,7 @@ const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Re
       "--text-faint": "#757575",
       "--text-on-accent": "#ffffff",
       "--interactive-accent": "#8a5cf5",
-      "--interactive-accent-hover": "#7b4ae6",
+      "--interactive-accent-hover": "#9973f7",
       "--background-modifier-border": "#e0e0e0",
       "--background-modifier-hover": "#ededed",
       "--radius-s": "4px",
@@ -425,9 +471,30 @@ const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Re
       "--text-faint": "#8b8b94",
       "--text-on-accent": "#ffffff",
       "--interactive-accent": "#4c8bf5",
-      "--interactive-accent-hover": "#3b7ae0",
+      "--interactive-accent-hover": "#5e9bff",
       "--background-modifier-border": "#34343d",
       "--background-modifier-hover": "#2c2c35",
+      "--radius-s": "4px",
+      "--radius-m": "8px",
+      "--shadow-s": "0 2px 12px rgba(0, 0, 0, 0.45)",
+    },
+  },
+  "low-contrast-community-dark": {
+    bodyClass: "theme-dark",
+    dark: true,
+    vars: {
+      "--background-primary": "#1e2026",
+      "--background-primary-alt": "#23262e",
+      "--background-secondary": "#252830",
+      "--background-secondary-alt": "#2d313b",
+      "--text-normal": "#e2e6ef",
+      "--text-muted": "#767d8c",
+      "--text-faint": "#646b7a",
+      "--text-on-accent": "#ffffff",
+      "--interactive-accent": "#4c8bf5",
+      "--interactive-accent-hover": "#5e9bff",
+      "--background-modifier-border": "#353945",
+      "--background-modifier-hover": "#2f3340",
       "--radius-s": "4px",
       "--radius-m": "8px",
       "--shadow-s": "0 2px 12px rgba(0, 0, 0, 0.45)",
@@ -436,20 +503,25 @@ const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Re
 };
 
 function applyObsidianTheme(presetName: string | null, plugin: any) {
-  const rootEl = document.documentElement;
+  const hostLink = document.getElementById("obsidian-host-css") as HTMLLinkElement | null;
+  const targetEl = document.body;
   for (const key of Object.keys(THEME_PRESETS["light-default"].vars)) {
-    rootEl.style.removeProperty(key);
+    targetEl.style.removeProperty(key);
+    document.documentElement.style.removeProperty(key);
   }
   document.body.classList.remove("theme-light", "theme-dark", "ms-theme-dark");
   if (!presetName) {
+    // Synthetic host without Obsidian app.css (mirrors workspace/acceptance-fixture.txt:857)
+    if (hostLink) hostLink.disabled = true;
     plugin.store.settings.theme = "dark";
     applyTheme(plugin);
     return;
   }
+  if (hostLink) hostLink.disabled = false;
   const preset = THEME_PRESETS[presetName];
   document.body.classList.add(preset.bodyClass);
   for (const [k, v] of Object.entries(preset.vars)) {
-    rootEl.style.setProperty(k, v);
+    targetEl.style.setProperty(k, v);
   }
   plugin.store.settings.theme = preset.dark ? "dark" : "light";
   applyTheme(plugin);
@@ -527,6 +599,8 @@ async function createHomeHarness() {
   const store = new Store(host as any);
   await store.load();
   store.registerDocument(web1.path, "https://court.example.com/cases/101");
+  // Also register a missing/unavailable local file to verify disabled-row exemption in A3b
+  store.registerDocument("法考/已移走的参考书.pdf");
 
   const set1 = store.createStudySet("刑法总则精读", [pdf1.path, web1.path]);
   store.updateStudySet(set1.id, { pinned: true, category: "核心法考" });
@@ -863,30 +937,101 @@ async function createHomeHarness() {
   };
 };
 
-(window as any).runA3bPrimaryContrastAndReadingIsolation = async () => {
+(window as any).setHostAppCssEnabled = (enabled: boolean) => {
+  const link = document.getElementById("obsidian-host-css") as HTMLLinkElement | null;
+  if (link) link.disabled = !enabled;
+  return { enabled: link ? !link.disabled : false };
+};
+
+(window as any).measureButtonContrast = async (selector: string) => {
+  await wait(220); // Wait past 120ms CSS transition
+  const el = document.querySelector<HTMLElement>(selector);
+  if (!el) return { missing: true, selector };
+  const cs = getComputedStyle(el);
+  const fg = parseColor(cs.color)!;
+  const bg = effectiveBackground(el);
+  const ratio = contrastRatio(fg, bg);
+  return {
+    selector,
+    hovered: el.matches(":hover"),
+    ratio: Number(ratio.toFixed(2)),
+    fg: cs.color,
+    bg: bg.raw,
+    computedBg: cs.backgroundColor,
+  };
+};
+
+(window as any).runLowContrastDarkTextAudit = async () => {
   const h = await createHomeHarness();
-  const themes = ["obsidian-default-light", "obsidian-default-dark", "community-dark"];
-  const measurements: any[] = [];
-  for (const presetName of themes) {
-    applyObsidianTheme(presetName, h.plugin);
-    h.view.showStudyHome();
-    await frame();
-    const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
-    const createBtn = home.querySelector<HTMLElement>(".ms-study-home-create")!;
-    const cCs = getComputedStyle(createBtn);
-    const cRatio = contrastRatio(parseColor(cCs.color)!, effectiveBackground(createBtn));
-    measurements.push({ theme: presetName, button: "create", ratio: Number(cRatio.toFixed(2)), fg: cCs.color, bg: effectiveBackground(createBtn).raw });
+  applyObsidianTheme("low-contrast-community-dark", h.plugin);
+  h.view.showStudyHome();
+  await frame();
+  const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
+  const enabledChecks: any[] = [];
+  const exemptDisabledRows: any[] = [];
 
-    home.querySelector<HTMLButtonElement>('[data-home-section-button="卡组"]')?.click();
-    await frame();
-    const ctaBtn = home.querySelector<HTMLElement>(".ms-study-home-review-cta")!;
-    const rCs = getComputedStyle(ctaBtn);
-    const rRatio = contrastRatio(parseColor(rCs.color)!, effectiveBackground(ctaBtn));
-    measurements.push({ theme: presetName, button: "review-cta", ratio: Number(rRatio.toFixed(2)), fg: rCs.color, bg: effectiveBackground(ctaBtn).raw });
+  const checkSelectors: Array<{ section: "学习集" | "卡组" | "资料库"; label: string; selector: string }> = [
+    { section: "学习集", label: "group-title", selector: '[data-home-group="全部学习集"] > h4' },
+    { section: "学习集", label: "recent-label", selector: ".ms-study-home-recent-label" },
+    { section: "学习集", label: "cover-head", selector: ".ms-study-home-cover-head" },
+    { section: "学习集", label: "cover-strong", selector: ".ms-study-home-cover strong" },
+    { section: "学习集", label: "cover-preview", selector: ".ms-study-home-preview" },
+    { section: "学习集", label: "cover-chip", selector: ".ms-study-home-chip" },
+    { section: "学习集", label: "card-time", selector: ".ms-study-home-time" },
+    { section: "学习集", label: "card-title", selector: ".ms-study-home-card .ms-native-menu-row" },
+    { section: "卡组", label: "review-eyebrow", selector: ".ms-study-home-review-eyebrow" },
+    { section: "卡组", label: "review-count", selector: ".ms-study-home-review-count" },
+    { section: "卡组", label: "review-unit", selector: ".ms-study-home-review-unit" },
+    { section: "卡组", label: "deck-name", selector: ".ms-study-home-deck-name" },
+    { section: "卡组", label: "deck-badge", selector: ".ms-study-home-deck-badge" },
+    { section: "资料库", label: "library-group-title", selector: ".ms-study-home-library > h4" },
+    { section: "资料库", label: "library-name", selector: ".ms-study-home-library-row:not(:disabled) .ms-study-home-library-name" },
+    { section: "资料库", label: "library-path", selector: ".ms-study-home-library-row:not(:disabled) .ms-study-home-library-path" },
+    { section: "资料库", label: "library-badge", selector: ".ms-study-home-library-row:not(:disabled) .ms-study-home-library-badge" },
+  ];
+
+  let currentSec = "学习集";
+  for (const item of checkSelectors) {
+    if (item.section !== currentSec) {
+      home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${item.section}"]\`)?.click();
+      await frame();
+      currentSec = item.section;
+    }
+    const el = home.querySelector<HTMLElement>(item.selector);
+    if (!el) { enabledChecks.push({ ...item, ok: false, reason: "missing" }); continue; }
+    const cs = getComputedStyle(el);
+    const fg = parseColor(cs.color)!;
+    const bg = effectiveBackground(el);
+    const ratio = contrastRatio(fg, bg);
+    enabledChecks.push({ label: item.label, section: item.section, ratio: Number(ratio.toFixed(2)), ok: ratio >= 4.5, fg: cs.color, bg: bg.raw });
   }
-  const worstRatio = Math.min(...measurements.map((m) => m.ratio));
 
-  // Verify sepia reading theme does NOT hijack study home background
+  // Explicitly audit and exempt disabled unavailable library rows
+  for (const disabledRow of [...home.querySelectorAll<HTMLButtonElement>(".ms-study-home-library-row:disabled")]) {
+    const nameEl = disabledRow.querySelector<HTMLElement>(".ms-study-home-library-name") ?? disabledRow;
+    const cs = getComputedStyle(nameEl);
+    const fg = parseColor(cs.color)!;
+    const bg = effectiveBackground(nameEl);
+    const ratio = contrastRatio(fg, bg);
+    exemptDisabledRows.push({
+      aria: disabledRow.getAttribute("aria-label"),
+      opacity: getComputedStyle(disabledRow).opacity,
+      ratio: Number(ratio.toFixed(2)),
+      exemptReason: "disabled-unavailable-file",
+    });
+  }
+
+  const worstEnabledRatio = Math.min(...enabledChecks.map((c) => c.ratio ?? 0));
+  return {
+    allEnabledPass45: enabledChecks.every((c) => c.ok),
+    worstEnabledRatio,
+    enabledChecks,
+    exemptDisabledRows,
+  };
+};
+
+(window as any).runSepiaIsolationCheck = async () => {
+  const h = await createHomeHarness();
   const sepiaChecks: any[] = [];
   for (const [presetName, expectedRgb] of [["obsidian-default-light", "rgb(255, 255, 255)"], ["obsidian-default-dark", "rgb(30, 30, 30)"]]) {
     applyObsidianTheme(presetName, h.plugin);
@@ -898,14 +1043,7 @@ async function createHomeHarness() {
     sepiaChecks.push({ theme: presetName, readingTheme: "sepia", bg, expectedRgb, ok: bg === expectedRgb });
   }
   h.root.dataset.readingTheme = "white";
-
-  return {
-    worstRatio,
-    allPass45: measurements.every((m) => m.ratio >= 4.5),
-    measurements,
-    sepiaChecks,
-    sepiaIsolated: sepiaChecks.every((s) => s.ok),
-  };
+  return { sepiaChecks, sepiaIsolated: sepiaChecks.every((s) => s.ok) };
 };
 
 (window as any).runA4cSearchAndNarrowSelects = async (width: number, height: number) => {
@@ -1112,6 +1250,9 @@ try {
   await writeFile(join(temporary, "crypto.ts"), `const hashes=${JSON.stringify(hashes)};export function createHash(){let input;return{update(v){input=v;return this;},digest(){return hashes[input]??"0".repeat(64);}}}export function randomBytes(n){return{toString(){return "0".repeat(n*2);}};}`);
   await writeFile(join(temporary, "unused-network.ts"), "export function request(){throw new Error('network unused');}export function createServer(){throw new Error('server unused');}");
 
+  const realObsidianHost = await loadRealObsidianAppCss();
+  await writeFile(join(temporary, "obsidian-app.css"), realObsidianHost.css);
+
   const styles = await Promise.all([
     "src/styles/styles-base.css",
     "src/styles/styles-reader.css",
@@ -1122,7 +1263,7 @@ try {
   await writeFile(join(temporary, "styles.css"), styles.join("\n"));
   await writeFile(
     join(temporary, "index.html"),
-    '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-UI-HOME-01 acceptance</title><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;height:100%}#fixtures{height:100vh;width:100vw}.workspace-leaf{height:100%;width:100%}.test-item-view{height:100%;width:100%;display:flex;flex-direction:column}.test-item-view>.view-content{height:100%;width:100%;overflow:hidden}</style><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
+    '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-UI-HOME-01 acceptance</title><link id="obsidian-host-css" rel="stylesheet" href="/obsidian-app.css"><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;height:100%}#fixtures{height:100vh;width:100vw}.workspace-leaf{height:100%;width:100%}.test-item-view{height:100%;width:100%;display:flex;flex-direction:column}.test-item-view>.view-content{height:100%;width:100%;overflow:hidden}</style><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
   );
 
   await build({
@@ -1144,7 +1285,7 @@ try {
     }],
   });
 
-  const allowed = new Set(["index.html", "fixture.js", "styles.css"]);
+  const allowed = new Set(["index.html", "fixture.js", "styles.css", "obsidian-app.css"]);
   const server = createServer(async (req, res) => {
     const name = new URL(req.url, "http://127.0.0.1").pathname.slice(1) || "index.html";
     if (!allowed.has(name)) { res.statusCode = 404; res.end(); return; }
@@ -1161,22 +1302,29 @@ try {
     await browser("open", `http://127.0.0.1:${server.address().port}`);
     await browser("wait", "--fn", "window.ready === true");
 
-    // Capture screenshots if requested
+    // Capture screenshots if requested (with real Obsidian app.css enabled!)
     const capturedScreenshots = [];
     if (screenshotDir) {
       await mkdir(screenshotDir, { recursive: true });
       const shots = [
-        { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
-        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集", opts: {} },
-        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
-        { name: `${screenshotPrefix}-380x700-dark.png`, w: "380", h: "700", dpr: "2", theme: "dark-default", section: "学习集", opts: {} },
-        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集", opts: {} },
-        { name: `${screenshotPrefix}-1280x800-search-open.png`, w: "1280", h: "800", dpr: "2", theme: "light-default", section: "学习集", opts: { openSearch: true } },
-        { name: `${screenshotPrefix}-1510x962-sepia-reading-light.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: { readingTheme: "sepia" } },
+        { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-380x700-dark.png`, w: "380", h: "700", dpr: "2", theme: "dark-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-1280x800-search-open.png`, w: "1280", h: "800", dpr: "2", theme: "light-default", section: "学习集", opts: { openSearch: true }, hover: null },
+        { name: `${screenshotPrefix}-1510x962-sepia-reading-light.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: { readingTheme: "sepia" }, hover: null },
+        { name: `${screenshotPrefix}-r4-light-purple-hover.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: {}, hover: ".ms-study-home-create" },
+        { name: `${screenshotPrefix}-r4-low-contrast-dark.png`, w: "1510", h: "962", dpr: "2", theme: "low-contrast-community-dark", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-r4-dark-blue.png`, w: "1510", h: "962", dpr: "2", theme: "community-dark", section: "卡组", opts: {}, hover: ".ms-study-home-review-cta" },
       ];
       for (const shot of shots) {
         await browser("set", "viewport", shot.w, shot.h, shot.dpr);
         await browser("eval", `window.setupVisualScene(${JSON.stringify(shot.theme)}, ${JSON.stringify(shot.section)}, ${JSON.stringify(shot.opts)})`);
+        if (shot.hover) {
+          await browser("hover", shot.hover);
+          await browser("eval", "new Promise(r => setTimeout(r, 220))");
+        }
         const filePath = join(screenshotDir, shot.name);
         await browser("screenshot", filePath);
         capturedScreenshots.push(filePath);
@@ -1186,7 +1334,45 @@ try {
 
     const a2Runtime = JSON.parse((await browser("eval", "window.runA2Runtime()")).stdout);
     const a3Result = JSON.parse((await browser("eval", "window.runA3Themes()")).stdout);
-    const a3bResult = JSON.parse((await browser("eval", "window.runA3bPrimaryContrastAndReadingIsolation()")).stdout);
+
+    // A3b: Real Obsidian app.css + real :hover (12 values = 3 themes x 2 buttons x normal/hover) + low-contrast dark text audit + sepia isolation
+    const a3bPrimaryMeasurements = [];
+    const a3bThemes = ["obsidian-default-light", "obsidian-default-dark", "community-dark"];
+    for (const presetName of a3bThemes) {
+      for (const [section, btnLabel, selector] of [
+        ["学习集", "create", ".ms-study-home-create"],
+        ["卡组", "review-cta", ".ms-study-home-review-cta"],
+      ]) {
+        await browser("eval", `window.setupVisualScene(${JSON.stringify(presetName)}, ${JSON.stringify(section)}, {})`);
+        // Move pointer away for clean normal state
+        await browser("hover", ".ms-study-home-brand");
+        const normal = JSON.parse((await browser("eval", `window.measureButtonContrast(${JSON.stringify(selector)})`)).stdout);
+        a3bPrimaryMeasurements.push({ theme: presetName, button: btnLabel, state: "normal", ...normal });
+        // Real Chromium :hover state
+        await browser("hover", selector);
+        const hovered = JSON.parse((await browser("eval", `window.measureButtonContrast(${JSON.stringify(selector)})`)).stdout);
+        a3bPrimaryMeasurements.push({ theme: presetName, button: btnLabel, state: "hover", ...hovered });
+      }
+    }
+    const lowContrastDarkAudit = JSON.parse((await browser("eval", "window.runLowContrastDarkTextAudit()")).stdout);
+    const sepiaAudit = JSON.parse((await browser("eval", "window.runSepiaIsolationCheck()")).stdout);
+    const reviewCtaNormalBgs = a3bPrimaryMeasurements
+      .filter((m) => m.button === "review-cta" && m.state === "normal")
+      .map((m) => ({ theme: m.theme, bg: m.bg, computedBg: m.computedBg }));
+    const reviewCtaFollowsAccent = new Set(reviewCtaNormalBgs.map((x) => x.bg)).size === 3;
+    const worstPrimary12Ratio = Math.min(...a3bPrimaryMeasurements.map((m) => m.ratio ?? 0));
+    const allHoveredMatched = a3bPrimaryMeasurements.filter((m) => m.state === "hover").every((m) => m.hovered === true);
+    const a3bResult = {
+      obsidianAppCss: { real: realObsidianHost.real, source: realObsidianHost.source, bytes: realObsidianHost.css.length },
+      all12Pass45: a3bPrimaryMeasurements.length === 12 && a3bPrimaryMeasurements.every((m) => m.ratio >= 4.5),
+      allHoveredMatched,
+      worstPrimary12Ratio,
+      reviewCtaFollowsAccent,
+      reviewCtaNormalBgs,
+      measurements12: a3bPrimaryMeasurements,
+      lowContrastDarkAudit,
+      sepiaAudit,
+    };
 
     const a4Viewports = [];
     for (const [w, h] of [[1510, 962], [1280, 800], [900, 700], [380, 700]]) {
@@ -1249,7 +1435,13 @@ try {
     }
     const a4Passed = a4Failures.length === 0;
 
-    const a3bPassed = a3bResult.allPass45 && a3bResult.sepiaIsolated;
+    const a3bPassed =
+      a3bResult.all12Pass45 &&
+      a3bResult.allHoveredMatched &&
+      a3bResult.reviewCtaFollowsAccent &&
+      a3bResult.lowContrastDarkAudit.allEnabledPass45 &&
+      a3bResult.lowContrastDarkAudit.exemptDisabledRows.length >= 1 &&
+      a3bResult.sepiaAudit.sepiaIsolated;
     const a4bPassed = a4bViewports.every((v) => v.stackedCount === 0) &&
       (a4bViewports.find((v) => v.viewport[0] === 380)?.scrollHeights["学习集"] ?? Infinity) <= Math.round(700 * 1.2);
     const a4cPassed = a4cViewports.every((v) => v.ok);
