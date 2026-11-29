@@ -56,6 +56,7 @@ interface PageRecord {
   annLayer: HTMLElement;
   handlesLayer: HTMLElement;
   imageRects?: import("../types").PdfRect[];
+  textLayoutKey?: string;
   renderedScale: number;
   renderTask: any | null;
   textTask: any | null;
@@ -83,6 +84,7 @@ const MAX_PAGE_PIXELS = DESKTOP_MAX_PAGE_PIXELS;
 const MIN_DEGRADED_DPR = 0.25;
 const MIN_DOUBLE_BUFFER_DPR = 0.05; // 仅作放弃双缓冲阈值，绝不强制抬高突破硬预算
 const PLACEHOLDER_SHRINK_THRESHOLD_PIXELS = 262_144; // 1 MB 以上旧画布在极端压力下可同步降采样占位
+const MAX_TEXT_CONTENT_CACHE_PAGES = 16; // 页级 TextContent LRU 缓存上限，防止超大 PDF 无限增长
 
 export class ReaderView extends ItemView {
   plugin: MarginStudyPlugin;
@@ -150,6 +152,7 @@ export class ReaderView extends ItemView {
   private visiblePages = new Set<number>();
   // 文档内搜索（体验增强 N）
   private pageTextCache = new Map<number, string>();
+  private pageTextContentCache = new Map<number, any>();
   private recognizedPages = new Map<number, OcrWord[]>();
   private ocrRequest = 0;
   private searchTerm = "";
@@ -1305,8 +1308,12 @@ export class ReaderView extends ItemView {
     const cached = this.pageTextCache.get(pageNum);
     if (cached !== undefined) return cached;
     if (!doc) return "";
-    const page = await doc.getPage(pageNum);
-    const tc = await page.getTextContent();
+    let tc = doc === this.doc && revision === this.loadRevision ? this.getCachedTextContent(pageNum) : undefined;
+    if (tc === undefined) {
+      const page = await doc.getPage(pageNum);
+      tc = await page.getTextContent();
+      if (revision === this.loadRevision && doc === this.doc) this.setCachedTextContent(pageNum, tc);
+    }
     const text = (tc.items as Array<{ str: string }>).map((it) => it.str).join(" ");
     if (revision === this.loadRevision && doc === this.doc) this.pageTextCache.set(pageNum, text);
     return text;
@@ -2206,6 +2213,9 @@ export class ReaderView extends ItemView {
     for (const [num, rec] of this.pages) this.releasePage(num, rec);
     this.clearPinchState();
     this.pages.clear();
+    this.pageTextContentCache.clear();
+    this.pageTextCache.clear();
+    this.recognizedPages.clear();
     this.pageRows.clear();
     this.visiblePages.clear();
     this.pageSizes.clear();
@@ -2323,7 +2333,7 @@ export class ReaderView extends ItemView {
   refreshOcr(clearRecognized = false):void {
     if(clearRecognized){this.ocrRequest++;this.recognizedPages.clear();}
     this.pageTextCache.clear();
-    for(const rec of this.pages.values()){this.cancelPage(rec);rec.renderingScale=null;rec.renderedScale=-1;}
+    for(const rec of this.pages.values()){this.cancelPage(rec);rec.renderingScale=null;rec.renderedScale=-1;rec.textLayoutKey=undefined;}
     for(const page of new Set([...this.visiblePages,...this.unitPages(this.currentPage)]))void this.renderPage(page);
   }
   async recognizeCurrentPage():Promise<void> {
@@ -2378,7 +2388,24 @@ export class ReaderView extends ItemView {
         const original = (page.marginStudySourcePage ?? page).getViewport({ scale: 1 });
         this.originalPageSizes.set(pageNum, { w: original.width, h: original.height });
         const baseViewport = this.getPageViewport(page, scale);
-        const viewport = extendProjection(baseViewport, this.extendNotes.gaps(pageNum, baseViewport, scale), regionFoldBands(this,pageNum,baseViewport));
+        const extendGaps = this.extendNotes.gaps(pageNum, baseViewport, scale);
+        const foldBands = regionFoldBands(this, pageNum, baseViewport);
+        const viewport = extendProjection(baseViewport, extendGaps, foldBands);
+        const ocrWords = this.recognizedPages.get(pageNum);
+        const textLayoutKey = [
+          scale,
+          Math.round(baseViewport.width * 100),
+          Math.round(baseViewport.height * 100),
+          baseViewport.rotation ?? 0,
+          Math.round(viewport.width * 100),
+          Math.round(viewport.height * 100),
+          this.cropRevision,
+          this.getPdfPageRotation(pageNum),
+          extendGaps.map(g => `${Math.round(g.y * 100)}:${Math.round(g.height * 100)}`).join(","),
+          foldBands.map(b => `${Math.round(b.top * 100)}:${Math.round(b.bottom * 100)}:${Math.round(b.height * 100)}`).join(","),
+          ocrWords ? `ocr:${ocrWords.length}:${this.ocrRequest}` : "ocr:0",
+        ].join("|");
+        const canReuseTextLayer = rec.textLayoutKey === textLayoutKey && rec.renderedScale === scale && rec.textLayer.isConnected;
         const budget = this.getMemoryBudget();
         const hasComposite = this.extendNotes.hasComposite(pageNum, baseViewport);
         // 统一尺寸口径：DPR 限幅与实际分配使用同一组尺寸（含合成态源+目标瞬时总面积）
@@ -2471,39 +2498,58 @@ export class ReaderView extends ItemView {
         const context = alloc.ctx;
         this.registerOffscreenCanvas(pageNum, bufferCanvas);
 
-        const bufferTextLayer = el("div", { class: "ms-text-layer" });
-        bufferTextLayer.style.width = `${Math.floor(viewport.width)}px`;
-        bufferTextLayer.style.height = `${Math.floor(viewport.height)}px`;
-        bufferTextLayer.style.setProperty("--scale-factor", String(viewport.scale));
+        let bufferTextLayer: HTMLElement | null = null;
+        if (!canReuseTextLayer) {
+          bufferTextLayer = el("div", { class: "ms-text-layer" });
+          bufferTextLayer.style.width = `${Math.floor(viewport.width)}px`;
+          bufferTextLayer.style.height = `${Math.floor(viewport.height)}px`;
+          bufferTextLayer.style.setProperty("--scale-factor", String(viewport.scale));
+        }
         const task = page.render({ canvasContext: context, viewport: baseViewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
         rec.renderTask = task;
         await task.promise;
         if (!current()) return;
         rec.renderTask = null;
-        try {
-          const text = await page.getTextContent();
-          if (!current()) return;
-          rec.textTask = pdfjsLib.renderTextLayer({ textContentSource: text, container: bufferTextLayer, viewport: baseViewport });
-          await rec.textTask.promise;
-          const words=this.recognizedPages.get(pageNum);
-          if(current()&&!bufferTextLayer.querySelector('span')&&words){
-            bufferTextLayer.removeAttribute("data-main-rotation");
-            for(const word of words){
-              const width=word.w*viewport.width,height=word.h*baseViewport.height;
-              if(!word.text.trim()||width<=0||height<=0)continue;
-              const span=el("span",{text:word.text}),fontSize=height;
-              span.style.cssText=`left:${word.x*viewport.width}px;top:${(1-word.y-word.h)*baseViewport.height}px;font-family:Helvetica,sans-serif;font-size:${fontSize}px;line-height:1;height:${height}px;transform-origin:0 0;`;
-              context.font=`${fontSize}px Helvetica`;const measured=context.measureText(word.text).width;
-              if(measured)span.style.transform=`scaleX(${width/measured})`;
-              bufferTextLayer.append(span,document.createElement("br"));
+        if (bufferTextLayer) {
+          try {
+            let text = this.getCachedTextContent(pageNum);
+            if (text === undefined) {
+              text = await page.getTextContent();
+              if (!current()) return;
+              this.setCachedTextContent(pageNum, text);
             }
-            if(words.length)this.pageTextCache.set(pageNum,mergeOcrWords(words));
+            rec.textTask = pdfjsLib.renderTextLayer({ textContentSource: text, container: bufferTextLayer, viewport: baseViewport });
+            await rec.textTask.promise;
+            const words=this.recognizedPages.get(pageNum);
+            if(current()&&!bufferTextLayer.querySelector('span')&&words){
+              bufferTextLayer.removeAttribute("data-main-rotation");
+              for(const word of words){
+                const width=word.w*viewport.width,height=word.h*baseViewport.height;
+                if(!word.text.trim()||width<=0||height<=0)continue;
+                const span=el("span",{text:word.text}),fontSize=height;
+                span.style.cssText=`left:${word.x*viewport.width}px;top:${(1-word.y-word.h)*baseViewport.height}px;font-family:Helvetica,sans-serif;font-size:${fontSize}px;line-height:1;height:${height}px;transform-origin:0 0;`;
+                context.font=`${fontSize}px Helvetica`;const measured=context.measureText(word.text).width;
+                if(measured)span.style.transform=`scaleX(${width/measured})`;
+                bufferTextLayer.append(span,document.createElement("br"));
+              }
+              if(words.length)this.pageTextCache.set(pageNum,mergeOcrWords(words));
+            }
+          } catch { /* 没有文字层的扫描 PDF 仍可阅读及区域摘录。 */ }
+          if (!current()) return;
+        }
+        let imageRects: import("../types").PdfRect[];
+        if (rec.imageRects !== undefined) {
+          imageRects = rec.imageRects;
+        } else {
+          try {
+            imageRects = await pdfImageRegions(page);
+            if (!current()) return;
+            rec.imageRects = imageRects;
+          } catch {
+            imageRects = [];
           }
-        } catch { /* 没有文字层的扫描 PDF 仍可阅读及区域摘录。 */ }
-        if (!current()) return;
-        let imageRects: import("../types").PdfRect[] = [];
-        try { imageRects = await pdfImageRegions(page); } catch { imageRects = []; }
+        }
         if (!current()) return;
 
         // 离屏完成折叠/留白合成（零中间拷贝），合成前校验硬预算、失败保留旧位图
@@ -2586,15 +2632,20 @@ export class ReaderView extends ItemView {
         rec.handlesLayer.style.width = `${Math.floor(viewport.width)}px`;
         rec.handlesLayer.style.height = `${Math.floor(viewport.height)}px`;
         prevCanvas.replaceWith(finalCanvas);
-        prevTextLayer.replaceWith(bufferTextLayer);
+        if (bufferTextLayer) {
+          prevTextLayer.replaceWith(bufferTextLayer);
+          rec.textLayer = bufferTextLayer;
+          rec.textLayoutKey = textLayoutKey;
+        }
         rec.canvas = finalCanvas;
-        rec.textLayer = bufferTextLayer;
         prevCanvas.width = prevCanvas.height = 0;
         // finalCanvas 已转入在屏 rec.canvas，从离屏登记表移除（不归零）
         this.unregisterOffscreenCanvas(pageNum, finalCanvas);
         this.recordPeakPixels();
         bufferCommitted = true;
-        try { orderTextColumns(rec.textLayer, baseViewport); } catch { /* noop */ }
+        if (bufferTextLayer) {
+          try { orderTextColumns(rec.textLayer, baseViewport); } catch { /* noop */ }
+        }
         this.extendNotes.paint(pageNum, baseViewport);
         this.extendNotes.render(pageNum);
         renderRegionFolds(this, pageNum);
@@ -2932,6 +2983,38 @@ export class ReaderView extends ItemView {
     };
   }
 
+  private getCachedTextContent(pageNum: number): any | undefined {
+    const cached = this.pageTextContentCache.get(pageNum);
+    if (cached === undefined) return undefined;
+    // LRU touch：命中移至队尾
+    this.pageTextContentCache.delete(pageNum);
+    this.pageTextContentCache.set(pageNum, cached);
+    return cached;
+  }
+
+  private setCachedTextContent(pageNum: number, textContent: any): void {
+    if (this.pageTextContentCache.has(pageNum)) {
+      this.pageTextContentCache.delete(pageNum);
+    }
+    this.pageTextContentCache.set(pageNum, textContent);
+    while (this.pageTextContentCache.size > MAX_TEXT_CONTENT_CACHE_PAGES) {
+      const oldest = this.pageTextContentCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.pageTextContentCache.delete(oldest);
+    }
+  }
+
+  getRenderCacheStats(): { textContentCacheSize: number; imageRectsCachedPages: number } {
+    let imageRectsCachedPages = 0;
+    for (const rec of this.pages.values()) {
+      if (rec.imageRects !== undefined) imageRectsCachedPages++;
+    }
+    return {
+      textContentCacheSize: this.pageTextContentCache.size,
+      imageRectsCachedPages,
+    };
+  }
+
   private cancelPage(rec: PageRecord): void {
     rec.revision++;
     try { rec.renderTask?.cancel(); } catch { /* noop */ }
@@ -2950,6 +3033,7 @@ export class ReaderView extends ItemView {
     this.releaseAllOffscreenCanvases(pageNum);
     this.pendingUpgradePages.delete(pageNum);
     rec.renderedScale = -1;
+    rec.textLayoutKey = undefined;
     rec.viewport = null; rec.baseViewport = null;
     rec.wrapper.querySelectorAll(":scope > .ms-extend-layer, :scope > .ms-region-fold").forEach(node => node.remove());
     rec.renderingScale = null;
