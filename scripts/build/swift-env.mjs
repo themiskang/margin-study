@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 node:child_process、node:fs、node:path 与宿主环境变量。
- * [OUTPUT]: 导出 hasNonAscii、prepareSwiftBuildEnv、runSwiftc 与 runCodesign，隔离非 ASCII TMPDIR 与合法 Swift/Clang 模块缓存并确保受管临时目录必删。
+ * [OUTPUT]: 导出 hasNonAscii、prepareSwiftBuildEnv、runSwiftc 与 runCodesign，仅在 TMPDIR 不可用或含非 ASCII 时提供受管纯 ASCII 临时目录并确保必删。
  * [POS]: scripts/build/ 下三个 build-native-*.mjs 与 scripts/verify/build-determinism-acceptance.mjs 的公共 Swift 编译环境守卫。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -62,7 +62,6 @@ function formatSpawnFailure(label, res, context = {}) {
     res.status !== null ? `status=${res.status}` : null,
     res.error ? `error=${res.error.message}` : null,
     context.tmpDir ? `TMPDIR=${context.tmpDir}` : null,
-    context.moduleCachePath ? `moduleCache=${context.moduleCachePath}` : null,
     res.stderr ? `stderr=${res.stderr.trim().slice(0, 400)}` : null,
     res.stdout ? `stdout=${res.stdout.trim().slice(0, 200)}` : null,
   ].filter(Boolean);
@@ -70,12 +69,11 @@ function formatSpawnFailure(label, res, context = {}) {
 }
 
 /**
- * 为 macOS `xcrun swiftc` 准备安全的纯 ASCII `TMPDIR` 与合法模块缓存路径。
- * - 仅当调用方提供的模块缓存路径为已存在且纯 ASCII 的目录时才透传 `-module-cache-path`；
- *   `/dev/null`、普通文件、不存在或含非 ASCII 的值一律忽略（与基线默认行为一致，或在受管临时根内新建合法缓存目录）。
+ * 为 macOS `xcrun swiftc` 准备安全的纯 ASCII `TMPDIR`。
+ * - 仅在 `TMPDIR` 缺失、含非 ASCII 字符或不是可用目录时，在 `/tmp` 下创建受管临时目录并覆写 `env.TMPDIR`；其余情况原样返回 `env`。
  * - 任何受管临时目录均注册进程 exit/信号清理兜底，同时提供幂等 `cleanup()` 供 `finally` 立即释放。
  */
-export function prepareSwiftBuildEnv(baseEnv = process.env, options = {}) {
+export function prepareSwiftBuildEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   const rawTmp = typeof env.TMPDIR === "string" ? env.TMPDIR.trim() : "";
   const needsManagedTmp = !rawTmp || hasNonAscii(rawTmp) || !isUsableDirectory(rawTmp);
@@ -95,11 +93,6 @@ export function prepareSwiftBuildEnv(baseEnv = process.env, options = {}) {
 
   try {
     let tmpDir = rawTmp;
-    const candidateCache =
-      [options.moduleCachePath, env.SWIFT_MODULECACHE_PATH, env.CLANG_MODULE_CACHE_PATH]
-        .find(isUsableDirectory) || null;
-    let moduleCachePath = candidateCache;
-
     if (needsManagedTmp) {
       registerCleanupHooks();
       const asciiBase = resolveAsciiTmpBase();
@@ -108,24 +101,12 @@ export function prepareSwiftBuildEnv(baseEnv = process.env, options = {}) {
       tmpDir = join(managedRoot, "tmp");
       mkdirSync(tmpDir, { recursive: true });
       env.TMPDIR = tmpDir;
-      if (!moduleCachePath) {
-        moduleCachePath = join(managedRoot, "module-cache");
-        mkdirSync(moduleCachePath, { recursive: true });
-      }
-    }
-
-    const swiftcArgs = [];
-    if (moduleCachePath) {
-      env.CLANG_MODULE_CACHE_PATH = moduleCachePath;
-      env.SWIFT_MODULECACHE_PATH = moduleCachePath;
-      swiftcArgs.push("-module-cache-path", moduleCachePath);
     }
 
     return {
       env,
-      swiftcArgs,
+      swiftcArgs: [],
       tmpDir,
-      moduleCachePath,
       managedRoot,
       cleanup,
     };
@@ -137,9 +118,7 @@ export function prepareSwiftBuildEnv(baseEnv = process.env, options = {}) {
 
 export function runSwiftc(args, options = {}) {
   const label = options.label || "xcrun swiftc";
-  const ctx = prepareSwiftBuildEnv(options.env ?? process.env, {
-    moduleCachePath: options.moduleCachePath,
-  });
+  const ctx = prepareSwiftBuildEnv(options.env ?? process.env);
   try {
     const res = spawnSync("/usr/bin/xcrun", ["swiftc", ...ctx.swiftcArgs, ...args], {
       cwd: options.cwd,
