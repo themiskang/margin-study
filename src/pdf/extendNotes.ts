@@ -393,10 +393,19 @@ export class ExtendNotes {
   }
   paint(page: number, base: any): void {
     const rec = this.reader.getPageRecord(page); if (!rec) return;
+    const spans = Array.from(rec.textLayer.querySelectorAll<HTMLElement>("span"));
+    // 复用文本层时先清除上一轮写入的位移/隐藏状态，确保始终基于原始坐标幂等重算
+    for (const span of spans) {
+      if (span.style.translate) span.style.translate = "";
+      if (span.style.display === "none") span.style.display = "";
+    }
     const gaps = this.gaps(page, base), folds = regionFoldBands(this.reader, page, base);
-    if (!gaps.length && !folds.length) return;
+    if (!gaps.length && !folds.length) {
+      rec.textLayer.style.overflow = "";
+      return;
+    }
     const bounds = rec.wrapper.getBoundingClientRect(), rotation = Number(rec.textLayer.dataset.mainRotation ?? 0);
-    for (const span of rec.textLayer.querySelectorAll<HTMLElement>("span")) {
+    for (const span of spans) {
       const box = span.getBoundingClientRect(), top = box.top-bounds.top, bottom = box.bottom-bounds.top, at = (top+bottom)/2;
       if (folds.some(band => top < band.bottom-.01 && bottom > band.top+.01)) { span.style.display = "none"; continue; }
       const shift = (rec.viewport as any).extendDown(at)-at;

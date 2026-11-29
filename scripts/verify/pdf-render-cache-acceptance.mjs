@@ -189,6 +189,7 @@ import { TFile } from "obsidian";
 import { Store } from "${project}/src/model/store";
 import { DEFAULT_SETTINGS } from "${project}/src/types";
 import { ReaderView } from "${project}/src/pdf/readerView";
+import { orderTextColumns } from "${project}/src/pdf/textColumns";
 import { stats as pdfStats, resetStats } from "${project}/src/pdf/pdfjs";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
@@ -600,6 +601,224 @@ async function runAll() {
     } finally {
       await reader.onClose();
     }
+  }
+
+  // ===== A5 & A7: 双留白页连续 3 次 runIdleUpgrade 不漂移 + 与未复用基线完全一致 =====
+  {
+    resetStats();
+    const extendTexts = [
+      { str: "Top Row Before Gap1", x: 60, y: 700, w: 220, h: 16, hasEOL: true },
+      { str: "Middle Row Between Gaps", x: 60, y: 480, w: 240, h: 16, hasEOL: true },
+      { str: "Bottom Row After Gap2", x: 60, y: 150, w: 220, h: 16 },
+    ];
+    const extendImages = [{ x: 60, y: 200, w: 150, h: 100 }];
+    const origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    const setDpr = (val: number) => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: val });
+    setDpr(1);
+    const { reader, store } = await mountReader({
+      "DocExtend.pdf": {
+        name: "DocExtend",
+        pages: 1,
+        imagesByPage: { 1: extendImages },
+        textsByPage: { 1: extendTexts },
+      },
+    });
+    try {
+      store.updateDocMeta("DocExtend.pdf", {
+        pdfExtendMode: "expand",
+        pdfExtendNotes: [
+          {
+            id: "ext-1",
+            pageId: "source:1",
+            anchor: { x: 0.5, y: 0.25 },
+            height: 160,
+            text: "Gap 1",
+            createdAt: "2026-11-29T00:00:00Z",
+          },
+          {
+            id: "ext-2",
+            pageId: "source:1",
+            anchor: { x: 0.5, y: 0.55 },
+            height: 160,
+            text: "Gap 2",
+            createdAt: "2026-11-29T00:00:00Z",
+          },
+        ],
+      });
+      await reader.loadFileByPath("DocExtend.pdf");
+      await frame();
+      const measureSpans = () => {
+        const rec = reader.getPageRecord(1)!;
+        const wrapTop = rec.wrapper.getBoundingClientRect().top;
+        const wrapLeft = rec.wrapper.getBoundingClientRect().left;
+        return Array.from(rec.textLayer.querySelectorAll("span")).map(s => {
+          const r = s.getBoundingClientRect();
+          return {
+            text: s.textContent ?? "",
+            top: Number((r.top - wrapTop).toFixed(4)),
+            left: Number((r.left - wrapLeft).toFixed(4)),
+            viewportTop: Number(r.top.toFixed(4)),
+          };
+        });
+      };
+
+      const initialSpans = measureSpans();
+      const canvasWidths: number[] = [reader.getPageRecord(1)!.canvas.width];
+      const textLayerRef0 = reader.getPageRecord(1)!.textLayer;
+      const upgradeSnapshots: Array<ReturnType<typeof measureSpans>> = [];
+
+      for (const nextDpr of [1.25, 1.5, 2.0]) {
+        setDpr(nextDpr);
+        (reader as any).visiblePages.add(1);
+        (reader as any).queuePageUpgrade(1, nextDpr);
+        await (reader as any).runIdleUpgrade();
+        await frame();
+        canvasWidths.push(reader.getPageRecord(1)!.canvas.width);
+        upgradeSnapshots.push(measureSpans());
+      }
+
+      const midTops = upgradeSnapshots.map(snap => snap[1]?.top ?? -1);
+      const midViewportTops = upgradeSnapshots.map(snap => snap[1]?.viewportTop ?? -1);
+      const allFourSnapshots = [initialSpans, ...upgradeSnapshots];
+      const maxRangeAcrossAll = Math.max(
+        ...initialSpans.map((_, idx) => {
+          const vals = allFourSnapshots.map(snap => snap[idx]?.top ?? NaN);
+          return Math.max(...vals) - Math.min(...vals);
+        }),
+      );
+      const maxRangeAcross3Upgrades = Math.max(
+        ...initialSpans.map((_, idx) => {
+          const vals = upgradeSnapshots.map(snap => snap[idx]?.top ?? NaN);
+          return Math.max(...vals) - Math.min(...vals);
+        }),
+      );
+      const opCalls = pdfStats.getOperatorList["DocExtend:1"] ?? 0;
+      const textCalls = pdfStats.getTextContent["DocExtend:1"] ?? 0;
+      const textLayerCalls = pdfStats.renderTextLayer;
+      const renderCalls = pdfStats.renderPage["DocExtend:1"] ?? 0;
+      const upgradedThrice =
+        canvasWidths.length === 4 &&
+        canvasWidths[0] < canvasWidths[1] &&
+        canvasWidths[1] < canvasWidths[2] &&
+        canvasWidths[2] < canvasWidths[3] &&
+        renderCalls === 4;
+      const reusedDom = reader.getPageRecord(1)!.textLayer === textLayerRef0;
+      const a5Passed =
+        upgradedThrice &&
+        reusedDom &&
+        opCalls === 1 &&
+        textCalls === 1 &&
+        textLayerCalls === 1 &&
+        maxRangeAcross3Upgrades === 0 &&
+        maxRangeAcrossAll === 0;
+
+      results.push({
+        id: "A5",
+        name: "双留白页连续 3 次空闲升级选字层零漂移",
+        passed: a5Passed,
+        details: {
+          canvasWidths,
+          initialMidTop: initialSpans[1]?.top,
+          upgradeMidTops: midTops,
+          upgradeMidViewportTops: midViewportTops,
+          maxRangeAcross3Upgrades,
+          maxRangeAcrossAll,
+          opCalls,
+          textCalls,
+          textLayerCalls,
+          renderCalls,
+          reusedDom,
+        },
+      });
+
+      // A7: 强制走无复用基线路径，与候选连续 3 次升级后坐标完全一致
+      const candidateFinal = upgradeSnapshots[upgradeSnapshots.length - 1];
+      const rec = reader.getPageRecord(1)!;
+      rec.textLayoutKey = undefined;
+      rec.renderedScale = -1;
+      await reader.renderPage(1);
+      await frame();
+      const baselineSpans = measureSpans();
+      const maxDiffVsBaseline = Math.max(
+        ...baselineSpans.map((b, idx) => {
+          const c = candidateFinal[idx];
+          if (!c || c.text !== b.text) return Infinity;
+          return Math.max(Math.abs(c.top - b.top), Math.abs(c.left - b.left));
+        }),
+      );
+      const a7Passed = baselineSpans.length === candidateFinal.length && maxDiffVsBaseline === 0;
+      results.push({
+        id: "A7",
+        name: "双留白页复用升级 3 次后坐标与未复用基线完全一致",
+        passed: a7Passed,
+        details: {
+          baselineSpans,
+          candidateFinal,
+          maxDiffVsBaseline,
+        },
+      });
+    } finally {
+      await reader.onClose();
+      if (origDpr) Object.defineProperty(window, "devicePixelRatio", origDpr);
+      else setDpr(1);
+    }
+  }
+
+  // ===== A6: orderTextColumns 连续调用 3 次幂等 =====
+  {
+    hostRoot.replaceChildren();
+    const layer = document.createElement("div");
+    layer.className = "ms-text-layer";
+    layer.style.cssText = "position:relative;width:600px;height:800px;";
+    hostRoot.appendChild(layer);
+    const rows = [
+      { text: "L1", left: 40, top: 100 },
+      { text: "R1", left: 340, top: 100 },
+      { text: "L2", left: 40, top: 130 },
+      { text: "R2", left: 340, top: 130 },
+      { text: "L3", left: 40, top: 160 },
+      { text: "R3", left: 340, top: 160 },
+      { text: "L4", left: 40, top: 190 },
+      { text: "R4", left: 340, top: 190 },
+    ];
+    for (const r of rows) {
+      const span = document.createElement("span");
+      span.textContent = r.text;
+      span.style.cssText = "position:absolute;left:" + r.left + "px;top:" + r.top + "px;width:120px;height:18px;font-size:14px;";
+      layer.append(span, document.createElement("br"));
+    }
+    await frame();
+    const vp = { width: 600, rotation: 0 };
+    const snapLayer = () =>
+      Array.from(layer.querySelectorAll("span")).map(s => {
+        const rect = s.getBoundingClientRect();
+        return {
+          text: s.textContent ?? "",
+          top: Number(rect.top.toFixed(4)),
+          left: Number(rect.left.toFixed(4)),
+        };
+      });
+    const runs: Array<ReturnType<typeof snapLayer>> = [];
+    for (let i = 0; i < 3; i++) {
+      orderTextColumns(layer, vp);
+      runs.push(snapLayer());
+    }
+    const expectedOrder = ["L1", "L2", "L3", "L4", "R1", "R2", "R3", "R4"];
+    const orderMatch = runs.every(run => JSON.stringify(run.map(x => x.text)) === JSON.stringify(expectedOrder));
+    const maxPosRange = Math.max(
+      ...runs[0].map((_, idx) => {
+        const tops = runs.map(run => run[idx].top);
+        const lefts = runs.map(run => run[idx].left);
+        return Math.max(Math.max(...tops) - Math.min(...tops), Math.max(...lefts) - Math.min(...lefts));
+      }),
+    );
+    const a6Passed = orderMatch && maxPosRange === 0;
+    results.push({
+      id: "A6",
+      name: "orderTextColumns 连续调用 3 次位置与顺序完全幂等",
+      passed: a6Passed,
+      details: { orderMatch, maxPosRange, orders: runs.map(r => r.map(x => x.text)) },
+    });
   }
 
   (window as any).cacheResults = results;
