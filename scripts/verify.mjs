@@ -1,14 +1,15 @@
 /**
- * [INPUT]: 验收套件入口、运行模式与公开套件下限。
- * [OUTPUT]: 套件日志、三态验收结果与 CI 摘要。
- * [POS]: 构建门禁与验收套件的统一入口。
+ * [INPUT]: 验收套件入口、运行模式、并发配置与公开套件下限。
+ * [OUTPUT]: 套件日志、按注册表顺序汇总的三态验收结果、慢套件 Top-10 与 CI 摘要。
+ * [POS]: 构建门禁与验收套件的统一分级并发调度入口（Stage 1 串行构建 + Stage 2 纯 Node 并发池 + Stage 3 浏览器受控并发 + 按次独占 esbuild 临时缓存）。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {spawn} from "node:child_process";
-import {appendFile,mkdir,readFile,writeFile} from "node:fs/promises";
+import {rmSync} from "node:fs";
+import {appendFile,mkdir,mkdtemp,readFile,writeFile} from "node:fs/promises";
 import {fileURLToPath,pathToFileURL} from "node:url";
-import {resolve,relative,sep} from "node:path";
-import {tmpdir} from "node:os";
+import {join,resolve,relative,sep} from "node:path";
+import {availableParallelism,tmpdir} from "node:os";
 import {missingPrivateFixture,missingPrivateFixtureExitCode,privateFixture,requirePrivateFixture} from "./verify/fixtures.mjs";
 const root=fileURLToPath(new URL("../",import.meta.url));
 // 证据护栏：默认写到临时目录，禁止默认覆盖 evidence/（2026-11-06 事故：14 个套件日志被覆盖）。
@@ -150,28 +151,238 @@ const replaySuites=[
   ["pen-undo","scripts/verify/compare-pen-undo-evidence.py"],
   ["read-settings","scripts/verify/compare-read-settings-evidence.py"],
 ];
+const STAGE1_SERIAL_SUITES=new Set([
+  "typecheck",
+  "build",
+  "build-determinism",
+]);
+const BROWSER_SUITES=new Set([
+  "ego-harness-parity",
+  "pdf-pinch-zoom",
+  "pdf-render-cache",
+  "pdf-hw-eraser",
+  "word-hw-eraser",
+  "review-a20",
+  "review-a21",
+  "reference-opacity-guard",
+  "status-a28-ui",
+  "study-ui",
+  "study-observed-ui",
+  "card-ink-ui",
+  "organize-ui",
+  "review-ui",
+  "review-long",
+  "reader",
+  "web-import",
+  "workspace",
+  "workspace-clean-view",
+  "pad-toolbar-layout",
+  "yan-r2-r10-surfaces",
+  "anchor-lifecycle-navigation",
+  "mindmap-a18",
+  "mindmap-a19",
+  "mindmap-ink-export",
+  "card-flow",
+  "ai-ui",
+  "research",
+  "search-features",
+  "search-global",
+  "study-set-export-ui",
+  "lasso-ui-workflow",
+  "merge-document-undo",
+  "annot-threshold",
+  "annot-undo-atomicity",
+  "workspace-annot-undo-e2e",
+  "select-vs-highlight",
+  "reader-swipe-guard",
+  "startup-behavior",
+  "reader-goto-race",
+  "study-home-visual",
+  "startup-lazy-worker",
+]);
+// Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
+const BROWSER_LPT_ORDER=[
+  "pad-toolbar-layout",
+  "reader",
+  "workspace",
+  "pdf-pinch-zoom",
+  "select-vs-highlight",
+  "reader-goto-race",
+  "review-ui",
+  "study-home-visual",
+  "ai-ui",
+  "mindmap-ink-export",
+  "yan-r2-r10-surfaces",
+  "anchor-lifecycle-navigation",
+  "workspace-annot-undo-e2e",
+  "workspace-clean-view",
+  "reader-swipe-guard",
+  "review-a21",
+  "annot-threshold",
+  "lasso-ui-workflow",
+  "ego-harness-parity",
+  "review-long",
+  "review-a20",
+  "card-ink-ui",
+  "merge-document-undo",
+  "startup-behavior",
+];
+const BROWSER_LPT_RANK=new Map(BROWSER_LPT_ORDER.map((name,index)=>[name,index]));
+const NODE_LPT_ORDER=[
+  "refs-b5-23-guard-bypass-forms",
+  "refs-b5-25-guard-controls",
+  "drag-save",
+  "media-migration",
+  "model-schema-migration",
+  "merge-annotation-parity",
+  "recovery-delete-guard",
+];
+const NODE_LPT_RANK=new Map(NODE_LPT_ORDER.map((name,index)=>[name,index]));
+
+function parseConcurrency(raw,fallback){
+  if(raw===undefined||raw==="")return fallback;
+  const parsed=Number.parseInt(raw,10);
+  return Number.isFinite(parsed)&&parsed>=1?parsed:fallback;
+}
+
 const options=process.argv.slice(2);
 const strict=options.includes("--strict")||process.env.VERIFY_STRICT==="1";
 const replay=options.includes("--replay");
 const publicRun=options.includes("--public")&&!replay;
-const selected=options.filter(option=>!["--strict","--public","--replay"].includes(option));
+const serial=options.includes("--serial");
+const allowPartial=options.includes("--allow-partial");
+const selected=options.filter(option=>!["--strict","--public","--replay","--serial","--allow-partial"].includes(option));
 const allSuites=replay?replaySuites:automatedSuites;
 if(selected.some(name=>!allSuites.some(suite=>suite[0]===name)))throw new Error("Unknown suite: "+selected.filter(name=>!allSuites.some(suite=>suite[0]===name)).join(", "));
 const suites=selected.length?allSuites.filter(suite=>selected.includes(suite[0])):allSuites;
 const mode=replay?(strict?"replay-strict":"replay"):strict?"strict":publicRun?"public":"default";
-const result={startedAt:new Date().toISOString(),scope:replay?"saved native evidence":"automated acceptance",mode,completeRun:!selected.length,suites:[]};
+
+let publicBaselineMinimum=null;
+if(publicRun&&!selected.length){
+  const baseline=JSON.parse(await readFile(new URL("./verify/public-baseline.json",import.meta.url),"utf8"));
+  publicBaselineMinimum=baseline.minimumPassed;
+  if(!allowPartial&&publicBaselineMinimum!==automatedSuites.length){
+    console.error(`FAIL public suite floor: public-baseline.json minimumPassed (${publicBaselineMinimum}) !== registered automatedSuites (${automatedSuites.length}); refusing to run with mismatched or lowered floor (pass --allow-partial to override explicitly)`);
+    process.exit(1);
+  }
+  if(allowPartial&&publicBaselineMinimum!==automatedSuites.length){
+    console.warn(`WARN --allow-partial enabled: bypassing public-baseline.json strict equality (minimumPassed=${publicBaselineMinimum}, registered=${automatedSuites.length})`);
+  }
+}
+
+const defaultNodeConcurrency=Math.max(1,availableParallelism()-1);
+const nodeConcurrency=serial||replay?1:parseConcurrency(
+  process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
+  defaultNodeConcurrency,
+);
+const browserConcurrency=serial||replay?1:parseConcurrency(
+  process.env.MARGINSTUDY_VERIFY_BROWSER_CONCURRENCY,
+  3,
+);
+const result={
+  startedAt:new Date().toISOString(),
+  scope:replay?"saved native evidence":"automated acceptance",
+  mode,
+  completeRun:!selected.length,
+  scheduling:{serial,nodeConcurrency,browserConcurrency},
+  suites:[],
+};
 const executable=replay?"python3":process.execPath;
-const env=replay?{...process.env,MARGINSTUDY_EVIDENCE_DIR:privateFixture(""),MARGINSTUDY_REPLAY_REPORT_DIR:outDir}:process.env;
-for(const [name,...suiteArgs] of suites) {
+if(process.env.MARGINSTUDY_VERIFY_BUILD_CACHE){
+  console.warn("WARN: 忽略外部 MARGINSTUDY_VERIFY_BUILD_CACHE，改用本次运行独占的临时缓存目录");
+}
+const buildCacheDir=replay?null:await mkdtemp(join(outDir,".esbuild-cache-"));
+const env={...process.env};
+delete env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+if(replay){
+  env.MARGINSTUDY_EVIDENCE_DIR=privateFixture("");
+  env.MARGINSTUDY_REPLAY_REPORT_DIR=outDir;
+} else {
+  env.MARGINSTUDY_VERIFY_BUILD_CACHE=buildCacheDir;
+}
+
+const activeChildren=new Set();
+let terminating=false;
+
+function cleanupBuildCacheSync(){
+  if(!buildCacheDir)return;
+  try { rmSync(buildCacheDir,{recursive:true,force:true}); } catch {}
+}
+
+process.on("exit",cleanupBuildCacheSync);
+
+async function handleTerminationSignal(signal,exitCode){
+  if(terminating)return;
+  terminating=true;
+  for(const child of activeChildren){
+    try { child.kill("SIGTERM"); } catch {}
+  }
+  if(activeChildren.size){
+    await Promise.race([
+      Promise.all([...activeChildren].map(child=>new Promise(done=>{
+        if(child.exitCode!==null||child.signalCode!==null)return done();
+        child.once("close",done);
+        child.once("error",done);
+      }))),
+      new Promise(done=>setTimeout(done,1500)),
+    ]);
+    for(const child of activeChildren){
+      try { child.kill("SIGKILL"); } catch {}
+    }
+    await Promise.race([
+      Promise.all([...activeChildren].map(child=>new Promise(done=>{
+        if(child.exitCode!==null||child.signalCode!==null)return done();
+        child.once("close",done);
+        child.once("error",done);
+      }))),
+      new Promise(done=>setTimeout(done,500)),
+    ]);
+  }
+  cleanupBuildCacheSync();
+  process.exit(exitCode);
+}
+
+for(const [signal,exitCode] of [["SIGINT",130],["SIGTERM",143],["SIGHUP",129]]){
+  process.on(signal,()=>{void handleTerminationSignal(signal,exitCode);});
+}
+
+const completedByName=new Map();
+let nextPrintIndex=0;
+
+function printSuiteRecord(record){
+  if(record.status!=="skipped")console.log(`${record.status==="passed"?"PASS":"FAIL"} ${record.name} (${(record.elapsedMs/1000).toFixed(1)}s)`);
+  const counts=record.stdout.match(/^.*\d+\s*\/\s*\d+.*$/gm);
+  if(counts)console.log(counts.join("\n"));
+  if(record.status==="failed"&&record.stderr)console.error(record.stderr.trimEnd());
+}
+
+function flushOrderedOutput(){
+  while(nextPrintIndex<suites.length){
+    const name=suites[nextPrintIndex][0];
+    const record=completedByName.get(name);
+    if(!record)break;
+    printSuiteRecord(record);
+    nextPrintIndex++;
+  }
+}
+
+async function runSuite([name,...suiteArgs]){
+  if(terminating)return null;
   const args=replay?["-B","scripts/verify/replay_support.py",...suiteArgs]:suiteArgs;
   const start=Date.now();let stdout="",stderr="";
   const code=await new Promise(done=>{
     const child=spawn(executable,args,{cwd:root,env});
+    activeChildren.add(child);
+    const finish=exitCode=>{
+      activeChildren.delete(child);
+      done(exitCode);
+    };
     child.stdout.on("data",chunk=>stdout+=chunk);
     child.stderr.on("data",chunk=>stderr+=chunk);
-    child.once("error",error=>{stderr+=String(error);done(1);});
-    child.once("close",done);
+    child.once("error",error=>{stderr+=String(error);finish(1);});
+    child.once("close",finish);
   });
+  if(terminating)return null;
   let status=code===0?"passed":"failed";
   let missingPath;
   if(replay&&code===missingPrivateFixtureExitCode){
@@ -185,24 +396,83 @@ for(const [name,...suiteArgs] of suites) {
       stderr+=error.message;
     }
   }
+  const elapsedMs=Date.now()-start;
   const logFile=new URL(name+".log",output);
   await writeFile(logFile,stdout+(stderr?"\nSTDERR\n"+stderr+"\n":""));
-  result.suites.push({name,args,status,exitCode:status==="failed"&&missingPath?1:code,elapsedMs:Date.now()-start,log:relative(root,fileURLToPath(logFile)),...(missingPath?{missingPrivateFixture:missingPath}:{})});
-  if(status!=="skipped")console.log(`${status==="passed"?"PASS":"FAIL"} ${name} (${((Date.now()-start)/1000).toFixed(1)}s)`);
-  const counts=stdout.match(/^.*\d+\s*\/\s*\d+.*$/gm);if(counts)console.log(counts.join("\n"));
-  if(status==="failed"&&stderr)console.error(stderr.trimEnd());
+  const record={
+    name,
+    args,
+    status,
+    exitCode:status==="failed"&&missingPath?1:code,
+    elapsedMs,
+    log:relative(root,fileURLToPath(logFile)),
+    ...(missingPath?{missingPrivateFixture:missingPath}:{}),
+    stdout,
+    stderr,
+  };
+  completedByName.set(name,record);
+  flushOrderedOutput();
+  return record;
+}
+
+async function runPool(items,concurrency){
+  if(!items.length||terminating)return;
+  const limit=Math.max(1,Math.min(concurrency,items.length));
+  let cursor=0;
+  const workers=Array.from({length:limit},async()=>{
+    while(!terminating&&cursor<items.length){
+      const current=items[cursor++];
+      await runSuite(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
+try {
+  if(serial||replay){
+    await runPool(suites,1);
+  } else {
+    const stage1=suites.filter(([name])=>STAGE1_SERIAL_SUITES.has(name));
+    const stage2=suites
+      .filter(([name])=>!STAGE1_SERIAL_SUITES.has(name)&&!BROWSER_SUITES.has(name))
+      .sort((a,b)=>(NODE_LPT_RANK.get(a[0])??9999)-(NODE_LPT_RANK.get(b[0])??9999));
+    const stage3=suites
+      .filter(([name])=>BROWSER_SUITES.has(name))
+      .sort((a,b)=>(BROWSER_LPT_RANK.get(a[0])??9999)-(BROWSER_LPT_RANK.get(b[0])??9999));
+    await runPool(stage1,1);
+    await runPool(stage2,nodeConcurrency);
+    await runPool(stage3,browserConcurrency);
+  }
+  flushOrderedOutput();
+} finally {
+  cleanupBuildCacheSync();
+}
+
+for(const [name] of suites){
+  const record=completedByName.get(name);
+  if(!record)throw new Error(`Suite did not produce a result: ${name}`);
+  const {stdout:_stdout,stderr:_stderr,...entry}=record;
+  result.suites.push(entry);
 }
 const counts={passed:0,skipped:0,failed:0,total:result.suites.length};
 for(const suite of result.suites)counts[suite.status]++;
 let publicFloorMet=true;
 if(publicRun&&!selected.length){
-  const {minimumPassed}=JSON.parse(await readFile(new URL("./verify/public-baseline.json",import.meta.url),"utf8"));
-  publicFloorMet=counts.passed>=minimumPassed;
-  if(!publicFloorMet)console.error(`FAIL public suite floor: ${counts.passed} passed, expected at least ${minimumPassed}`);
+  const expectedCount=automatedSuites.length;
+  if(allowPartial){
+    console.warn(`WARN --allow-partial enabled: bypassing strict public suite floor (passed=${counts.passed}, registered=${expectedCount}, baseline=${publicBaselineMinimum})`);
+  } else {
+    publicFloorMet=publicBaselineMinimum===expectedCount&&counts.passed===expectedCount&&counts.skipped===0;
+    if(!publicFloorMet)console.error(`FAIL public suite floor: passed=${counts.passed}, skipped=${counts.skipped}, registered=${expectedCount}, baseline=${publicBaselineMinimum}`);
+  }
 }
 result.counts=counts;
 result.completedAt=new Date().toISOString();
 result.passed=counts.failed===0&&publicFloorMet;
+const slowest=[...result.suites].sort((a,b)=>b.elapsedMs-a.elapsedMs).slice(0,10);
+if(slowest.length>1){
+  console.log("slowest suites: "+slowest.map(s=>`${s.name}=${(s.elapsedMs/1000).toFixed(1)}s`).join(", "));
+}
 console.log(`passed: ${counts.passed} / skipped (missing private fixtures): ${counts.skipped} / failed: ${counts.failed} / total: ${counts.total}`);
 if(!result.passed)process.exitCode=1;
 await writeFile(new URL("results.json",output),JSON.stringify(result,null,2)+"\n");

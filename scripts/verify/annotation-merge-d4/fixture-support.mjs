@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,27 +14,43 @@ export const payload = annotations => JSON.stringify({annotations});
 
 async function loadStore(project) {
   const require = createRequire(join(project, "package.json"));
-  const { build } = require("esbuild");
-  const { outputFiles: [bundle] } = await build({
-    absWorkingDir: project,
-    entryPoints: ["src/model/store.ts"],
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    write: false,
-    plugins: [{
-      name: "mock-obsidian",
-      setup(builder) {
-        builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "mock" }));
-        builder.onLoad({ filter: /.*/, namespace: "mock" }, () => ({
-          contents: `export class Notice { constructor() {} } export const Platform = { isMobile: false }; export class TFile {} export class Component {} export class Modal {} export const MarkdownRenderer = {}; export function setIcon() {}`,
-          loader: "js",
-        }));
-      },
-    }],
-  });
+  const cacheDir = process.env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+  const cacheFile = cacheDir
+    ? join(cacheDir, `merge-d4-${createHash("sha256").update(project).digest("hex").slice(0, 24)}.cjs`)
+    : null;
+  let bundleText = null;
+  if (cacheFile) {
+    try { bundleText = await readFile(cacheFile, "utf8"); } catch { /* cache miss */ }
+  }
+  if (bundleText === null) {
+    const { build } = require("esbuild");
+    const { outputFiles: [bundle] } = await build({
+      absWorkingDir: project,
+      entryPoints: ["src/model/store.ts"],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      write: false,
+      plugins: [{
+        name: "mock-obsidian",
+        setup(builder) {
+          builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "mock" }));
+          builder.onLoad({ filter: /.*/, namespace: "mock" }, () => ({
+            contents: `export class Notice { constructor() {} } export const Platform = { isMobile: false }; export class TFile {} export class Component {} export class Modal {} export const MarkdownRenderer = {}; export function setIcon() {}`,
+            loader: "js",
+          }));
+        },
+      }],
+    });
+    bundleText = bundle.text;
+    if (cacheFile) {
+      await mkdir(cacheDir, { recursive: true }).catch(() => {});
+      const tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      await writeFile(tmp, bundleText).then(() => rename(tmp, cacheFile)).catch(() => unlink(tmp).catch(() => {}));
+    }
+  }
   const module = { exports: {} };
-  const execute = compileFunction(bundle.text, ["module", "exports", "require", "__dirname", "__filename"], {
+  const execute = compileFunction(bundleText, ["module", "exports", "require", "__dirname", "__filename"], {
     filename: "marginstudy-d4-fixture-store.cjs",
   });
   execute(module, module.exports, require, project, join(project, "main.js"));

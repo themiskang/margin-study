@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
@@ -27,16 +28,25 @@ function dependencyLoader(project) {
 
 async function loadStore(project) {
   const require = dependencyLoader(project);
-  const { build } = require("esbuild");
-  const { outputFiles: [bundle] } = await build({
-    absWorkingDir: project, entryPoints: ["src/model/store.ts"], bundle: true,
-    platform: "node", format: "cjs", write: false,
-    plugins: [{
-      name: "fixture-obsidian",
-      setup(build) {
-        build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
-        build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-          contents: `
+  const cacheDir = process.env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+  const cacheFile = cacheDir
+    ? join(cacheDir, `invariant-r-${createHash("sha256").update(project).digest("hex").slice(0, 24)}.cjs`)
+    : null;
+  let bundleText = null;
+  if (cacheFile) {
+    try { bundleText = await readFile(cacheFile, "utf8"); } catch { /* cache miss */ }
+  }
+  if (bundleText === null) {
+    const { build } = require("esbuild");
+    const { outputFiles: [bundle] } = await build({
+      absWorkingDir: project, entryPoints: ["src/model/store.ts"], bundle: true,
+      platform: "node", format: "cjs", write: false,
+      plugins: [{
+        name: "fixture-obsidian",
+        setup(build) {
+          build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
+          build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+            contents: `
             export class Notice { constructor() {} }
             export const Platform = { isMobile:false, isDesktop:true };
             export class TFile {}
@@ -45,14 +55,21 @@ async function loadStore(project) {
             export const MarkdownRenderer = {};
             export function setIcon() {}
           `,
-          loader: "js",
-        }));
-      },
-    }],
-  });
+            loader: "js",
+          }));
+        },
+      }],
+    });
+    bundleText = bundle.text;
+    if (cacheFile) {
+      await mkdir(cacheDir, { recursive: true }).catch(() => {});
+      const tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      await writeFile(tmp, bundleText).then(() => rename(tmp, cacheFile)).catch(() => unlink(tmp).catch(() => {}));
+    }
+  }
   const module = { exports: {} };
   const fixtureConsole = { ...console, error() {}, info() {}, warn() {} };
-  const execute = compileFunction(bundle.text, ["module", "exports", "require", "__dirname", "__filename", "console"],
+  const execute = compileFunction(bundleText, ["module", "exports", "require", "__dirname", "__filename", "console"],
     { filename: "marginstudy-round11-store.cjs" });
   execute(module, module.exports, require, project, join(project, "main.js"), fixtureConsole);
   return module.exports.Store;

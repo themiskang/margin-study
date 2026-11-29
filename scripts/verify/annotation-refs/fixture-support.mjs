@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -100,30 +102,40 @@ function resolveDependencies(project) {
 
 async function loadProduction(project, includePlugin) {
   const require = resolveDependencies(project);
-  const { build } = require("esbuild");
-  const source = [
-    'export { Store } from "./src/model/store";',
-    'export { isInkLayerBound, inkLayerState } from "./src/annot/inkLayers";',
-    'export { Notice, TFile } from "obsidian";',
-    includePlugin ? 'export { default as MarginStudyPlugin } from "./src/main";' : [
-      'export { AnnotationController } from "./src/pdf/annotationLayer";',
-      'export { flattenPdfAnnotations } from "./src/pdf/exportAnnotations";',
-    ].join("\n"),
-  ].join("\n");
-  const { outputFiles: [bundle] } = await build({
-    absWorkingDir: project,
-    stdin: { contents: source, resolveDir: project, sourcefile: "round9-fixture-entry.ts" },
-    bundle: true,
-    platform: "node",
-    packages: "external",
-    format: "cjs",
-    write: false,
-    plugins: [{
-      name: "synthetic-obsidian",
-      setup(builder) {
-        builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
-        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-          contents: `
+  const cacheDir = process.env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+  const variant = includePlugin ? "plugin" : "core";
+  const cacheFile = cacheDir
+    ? join(cacheDir, `refs-${variant}-${createHash("sha256").update(`${project}\0${variant}`).digest("hex").slice(0, 24)}.cjs`)
+    : null;
+  let bundleText = null;
+  if (cacheFile) {
+    try { bundleText = await readFile(cacheFile, "utf8"); } catch { /* cache miss */ }
+  }
+  if (bundleText === null) {
+    const { build } = require("esbuild");
+    const source = [
+      'export { Store } from "./src/model/store";',
+      'export { isInkLayerBound, inkLayerState } from "./src/annot/inkLayers";',
+      'export { Notice, TFile } from "obsidian";',
+      includePlugin ? 'export { default as MarginStudyPlugin } from "./src/main";' : [
+        'export { AnnotationController } from "./src/pdf/annotationLayer";',
+        'export { flattenPdfAnnotations } from "./src/pdf/exportAnnotations";',
+      ].join("\n"),
+    ].join("\n");
+    const { outputFiles: [bundle] } = await build({
+      absWorkingDir: project,
+      stdin: { contents: source, resolveDir: project, sourcefile: "round9-fixture-entry.ts" },
+      bundle: true,
+      platform: "node",
+      packages: "external",
+      format: "cjs",
+      write: false,
+      plugins: [{
+        name: "synthetic-obsidian",
+        setup(builder) {
+          builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
+          builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+            contents: `
             export class Component {}
             export class Plugin {
               constructor(app, manifest) { this.app = app; this.manifest = manifest; }
@@ -165,18 +177,25 @@ async function loadProduction(project, includePlugin) {
             export function sanitizeHTMLToDom() { throw new Error("DOM sanitizing is outside this fixture"); }
             export function requestUrl() { throw new Error("Network is outside this fixture"); }
           `,
-          loader: "js",
-        }));
-      },
-    }],
-  });
+            loader: "js",
+          }));
+        },
+      }],
+    });
+    bundleText = bundle.text;
+    if (cacheFile) {
+      await mkdir(cacheDir, { recursive: true }).catch(() => {});
+      const tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      await writeFile(tmp, bundleText).then(() => rename(tmp, cacheFile)).catch(() => unlink(tmp).catch(() => {}));
+    }
+  }
   const module = { exports: {} };
   const window = Object.assign(new EventTarget(), { devicePixelRatio: 1, setTimeout, clearTimeout });
   const document = Object.assign(new EventTarget(), {
     body: new FixtureElement(),
     createElement: tag => tag === "canvas" ? new ProbeCanvas() : new FixtureElement(),
   });
-  const execute = compileFunction(bundle.text, [
+  const execute = compileFunction(bundleText, [
     "module", "exports", "require", "__dirname", "__filename", "window", "document", "navigator",
   ], { filename: "marginstudy-round9-fixtures.cjs" });
   execute(module, module.exports, require, project, join(project, "main.js"), window, document, { userAgent: "Node fixture" });
