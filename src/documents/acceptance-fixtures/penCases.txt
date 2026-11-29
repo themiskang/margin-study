@@ -18,6 +18,8 @@ import { renderExtendThumbnail } from '__PROJECT__/src/pdf/extendNavigation';
 import { exportExtendCard } from '__PROJECT__/src/pdf/extendExport';
 import { flattenPdfAnnotations } from '__PROJECT__/src/pdf/exportAnnotations';
 
+declare const __VANISH_DELAY_MS__: number;
+
 function pointer(overlay:SVGSVGElement,host:HTMLElement,type:string,x:number,y:number,extra:any={}){
  if(!overlay||!host)throw new Error('pen pointer target missing for '+type);
  const bounds=host.getBoundingClientRect();overlay.dispatchEvent(new PointerEvent(type,{clientX:bounds.left+x*bounds.width,clientY:bounds.top+y*bounds.height,pointerId:1,button:0,isPrimary:true,bubbles:true,...extra}));
@@ -48,6 +50,13 @@ async function waitForPen(check:()=>any,wait:(ms:number)=>Promise<void>,label:st
  const result=check();
  if(!result)throw new Error('Pen condition did not settle: '+label);
  return result;
+}
+async function assertVanishVisibleWithin(host:HTMLElement,wait:(ms:number)=>Promise<void>,maxMs=200):Promise<number>{
+ const start=performance.now();
+ while(temporaryPaths(host).length!==1&&performance.now()-start<=maxMs)await wait(5);
+ const elapsed=performance.now()-start;
+ if(temporaryPaths(host).length!==1||elapsed>maxMs)throw new Error(`vanish stroke is not visible immediately within ${maxMs}ms (elapsed=${Math.round(elapsed)}ms, paths=${temporaryPaths(host).length})`);
+ return elapsed;
 }
 async function openReader(path:string,p:any){const view:any=new RealReaderView({app:p.app} as any,p);await view.onOpen();await view.loadFileByPath(path);await view.renderPage(1);return view;}
 async function drawPermanent(view:any,p:any,points:number[][],wait:any){
@@ -363,12 +372,14 @@ export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlCont
    assert(reopened.id===id&&reopened.strokes?.[0]?.[0]?.x===saved.strokes[0][0].x&&reopened.inkWidth===2.6,'real-PDF reopen lost the permanent annotation or pen width');const at=rendered.getContext('2d')!.getImageData(Math.round(rendered.width*.35),0,1,rendered.height).data;let thickness=0;for(let index=3;index<at.length;index+=4)if(at[index]>128)thickness++;assert(thickness>=2&&thickness<=3,'real-PDF reopen did not render the second pen width: '+thickness);assert(!temporaryPaths(pageHost(view)).length,'reopen invented temporary ink');
   }finally{await view.onClose();view.containerEl.remove();closeHandwritingSettings();}
  });
- await test('[G1-A INK-02] Vanish ink is visible at once, stays out of document data, and expires without removing permanent ink',async()=>{
+ await test('[G1-A INK-02] Vanish ink is visible immediately (<=200ms), stays out of document data, and expires without removing permanent ink',async()=>{
   const path='g1-ink-02-expiry.pdf';add(path,{bytes:await makePdf()});const p=plugin(),view=await openReader(path,p);
+  let controller:any,origRenderTemporary:any;
   try{await drawPermanent(view,p,[[.15,.7],[.55,.7]],wait);const before=JSON.stringify(await p.store.loadAnnotations(path)),host=pageHost(view),{overlay}=openVanishPen(view,assert);assert(!temporaryPaths(host).length,'temporary ink existed before drawing');
-   drag(overlay,host,[[.2,.3],[.55,.3]]);await waitForPen(()=>temporaryPaths(host).length===1,wait,'vanish stroke visible');assert(temporaryPaths(host).length===1,'vanish stroke is not visible immediately');assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke was written as permanent document data');assert(rasterInk(host),'existing permanent ink disappeared when vanish pen was enabled');
+   if(__VANISH_DELAY_MS__>0){controller=view.annController.penControllers.get(1);origRenderTemporary=controller?.renderTemporary?.bind(controller);assert(origRenderTemporary,'vanish pen controller missing renderTemporary for delay injection');controller.renderTemporary=(stroke:any)=>{window.setTimeout(()=>origRenderTemporary(stroke),__VANISH_DELAY_MS__);};}
+   drag(overlay,host,[[.2,.3],[.55,.3]]);const elapsed=await assertVanishVisibleWithin(host,wait,200);(window as any).vanishImmediateElapsedMs=Math.round(elapsed*100)/100;assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke was written as permanent document data');assert(rasterInk(host),'existing permanent ink disappeared when vanish pen was enabled');
    await wait(4200);assert(!temporaryPaths(host).length,'vanish stroke did not clear after about four seconds');assert(rasterInk(host),'temporary expiry removed permanent ink');await p.store.flush();assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke changed document data after expiry');
-  }finally{await view.onClose();view.containerEl.remove();closeHandwritingSettings();}
+  }finally{if(controller&&origRenderTemporary)controller.renderTemporary=origRenderTemporary;await view.onClose();view.containerEl.remove();closeHandwritingSettings();}
  });
  await test('[G1-A INK-03] Multiple vanish strokes keep independent four-second expiry timers',async()=>{
   const path='g1-ink-03-multiple.pdf';add(path,{bytes:await makePdf()});const p=plugin(),view=await openReader(path,p);

@@ -21,6 +21,7 @@ const fixtureRoot = join(here, "acceptance-fixtures");
 const pdfEraser = process.env.MARGINSTUDY_READER_PDF_ERASER === "1";
 const wordEraser = process.env.MARGINSTUDY_READER_WORD_ERASER === "1";
 const onlyPenEraser = process.env.MARGINSTUDY_READER_ONLY_PEN_ERASER === "1";
+const vanishDelayMs = Math.max(0, Number(process.env.MARGINSTUDY_INJECT_VANISH_DELAY_MS || 0) || 0);
 const suiteLabel = onlyPenEraser ? (pdfEraser ? "pdf-hw-eraser" : wordEraser ? "word-hw-eraser" : "pen-eraser") : "reader";
 const minExpectedGroups = onlyPenEraser ? (pdfEraser ? 2 : 1) : 245;
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-reader-")));
@@ -62,7 +63,7 @@ await copyFile(join(project, "src/styles/styles-reader.css"), join(temporary, "s
 await copyFile(join(project, "pdf.worker.js"), join(temporary, "pdf.worker.js"));
 await writeFile(join(temporary,"unused-network.ts"), "export function request(){throw new Error('AI network is outside isolated reader fixture');}");
 await build({ entryPoints: [join(temporary, "harness.ts")], bundle: true, platform: "browser", format: "iife", target: "chrome120",
-  define: { __ONLY_PEN_ERASER__: JSON.stringify(onlyPenEraser), __PDF_ERASER__: JSON.stringify(pdfEraser), __WORD_ERASER__: JSON.stringify(wordEraser) },
+  define: { __ONLY_PEN_ERASER__: JSON.stringify(onlyPenEraser), __PDF_ERASER__: JSON.stringify(pdfEraser), __WORD_ERASER__: JSON.stringify(wordEraser), __VANISH_DELAY_MS__: JSON.stringify(vanishDelayMs) },
   outfile: join(temporary, "harness.js"), external: ["canvas"], plugins: [{ name: "isolated-test-adapters", setup(builder) {
     builder.onResolve({ filter: /^marginstudy-real-reader$/ }, () => ({ path: "real-reader", namespace: "real-reader" }));
     builder.onLoad({ filter: /.*/, namespace: "real-reader" }, async () => ({
@@ -157,7 +158,7 @@ try {
   while (!openError && Date.now() < deadline) {
     attempts++;
     try {
-      const raw = (await browser("eval", "({url:location.href,done:window.done,fatal:window.fatal,results:window.results})")).stdout.trim();
+      const raw = (await browser("eval", "({url:location.href,done:window.done,fatal:window.fatal,results:window.results,vanishImmediateElapsedMs:window.vanishImmediateElapsedMs})")).stdout.trim();
       try { result = JSON.parse(raw); }
       catch (error) {
         result = undefined;
@@ -211,6 +212,7 @@ try {
         console.log(`Synthetic preview: ${previewPath}`);
       }
       console.log(`${report.results.length - failed.length}/${report.results.length} ${suiteLabel} acceptance groups passed`);
+      if (typeof report.vanishImmediateElapsedMs === "number") console.log(`Vanish immediate elapsed: ${report.vanishImmediateElapsedMs}ms (limit <=200ms)`);
       console.log(`Results: ${reportPath}`);
       console.log(`Temporary harness: ${temporary}`);
       if (report.results.length < minExpectedGroups) {

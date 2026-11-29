@@ -14,14 +14,26 @@ async function waitForExtend(check: () => boolean, wait: (ms: number) => Promise
  return check();
 }
 
-async function waitForExtendNode<T>(read: () => T | null | undefined, wait: (ms: number) => Promise<void>, label: string): Promise<T> {
+async function waitForExtendNode<T>(read: () => T | null | undefined, wait: (ms: number) => Promise<void>, label: string, viewport?: Element | null): Promise<T> {
  const deadline = performance.now() + 3000;
- let value = read();
- while (!value && performance.now() < deadline) {
+ const checkNode = (candidate: T | null | undefined) => {
+  if (!candidate) return { ok: false, rect: null as DOMRect | null, vp: null as DOMRect | null };
+  if (candidate instanceof Element) {
+   const rect = candidate.getBoundingClientRect();
+   const hasSize = rect.width > 0 && rect.height > 0;
+   const vp = viewport ? viewport.getBoundingClientRect() : null;
+   const intersects = !vp || (rect.right > vp.left && rect.left < vp.right && rect.bottom > vp.top && rect.top < vp.bottom);
+   return { ok: hasSize && intersects, rect, vp };
+  }
+  return { ok: true, rect: null as DOMRect | null, vp: null as DOMRect | null };
+ };
+ let value = read(), state = checkNode(value);
+ while (!state.ok && performance.now() < deadline) {
   await wait(10);
   value = read();
+  state = checkNode(value);
  }
- if (!value) throw new Error('Extend DOM did not become ready: ' + label);
+ if (!state.ok || !value) throw new Error('Extend DOM did not become ready: ' + label + ' rect=' + JSON.stringify(state.rect ? state.rect.toJSON() : null) + (state.vp ? ' viewport=' + JSON.stringify(state.vp.toJSON()) : ''));
  return value;
 }
 
@@ -387,14 +399,16 @@ export async function runExtendAcceptance({test,assert,wait,plugin,add,app}:any)
   await v1.onOpen();
   try{
    await v1.loadFileByPath(first);
-   let releaseReplace!:()=>void;const origSync=v1.extendNotes.sync.bind(v1.extendNotes);
-   v1.extendNotes.sync=()=>{void origSync();return new Promise<void>(r=>{releaseReplace=r;});};
-   const creating=v1.createExtend(1,{x:.5,y:.4});await wait(5);
+   let releaseReplace:(()=>void)|undefined,syncEntered=false,released=false;const origSync=v1.extendNotes.sync.bind(v1.extendNotes);
+   v1.extendNotes.sync=()=>{syncEntered=true;void origSync();return new Promise<void>(r=>{releaseReplace=()=>{released=true;r();};});};
+   const creating=v1.createExtend(1,{x:.5,y:.4});
+   assert(await waitForExtend(()=>syncEntered&&typeof releaseReplace==='function',wait),'createExtend did not reach suspended sync() barrier');
    const origFinish=v1.extendNotes.finish.bind(v1.extendNotes);let finishCalls=0;
-   v1.extendNotes.finish=async()=>{finishCalls++;await origFinish();if(finishCalls===2)releaseReplace();};
+   v1.extendNotes.finish=async()=>{finishCalls++;await origFinish();if(finishCalls===2)releaseReplace!();};
    await v1.onClose();v1.containerEl.remove();await creating.catch(()=>{});
+   assert(finishCalls>=2&&released,'onClose did not hit disposeDocument finish() -> releaseReplace() race barrier');
    await v2.onOpen();await v2.loadFileByPath(second);await v2.createExtend(1,{x:.5,y:.4});await v2.finishExtendEditing();v2.setHandwritingMode('pen');
-   const input=await waitForExtendNode(()=>v2.getScrollContainer().querySelector('.ms-extend-note .ms-pen-overlay'),wait,'second reader pen overlay'),bounds=input.getBoundingClientRect();
+   const input=await waitForExtendNode(()=>v2.getScrollContainer().querySelector('.ms-extend-note .ms-pen-overlay'),wait,'second reader pen overlay',v2.getScrollContainer()),bounds=input.getBoundingClientRect();
    let downHit=false;input.addEventListener('pointerdown',()=>{downHit=true;},{once:true});
    for(const [i,point] of [[.2,.5],[.4,.5],[.5,.5]].entries())input.dispatchEvent(new PointerEvent(i===0?'pointerdown':i===2?'pointerup':'pointermove',{clientX:bounds.left+point[0]*bounds.width,clientY:bounds.top+point[1]*bounds.height,button:0,pointerId:51,isPrimary:true,bubbles:true,cancelable:true}));
    assert(downHit&&await waitForExtend(()=>v2.getExtendNotes()[0]?.ink?.length===1,wait),'zombie inline editor from closed reader swallowed pointerdown');
@@ -402,13 +416,13 @@ export async function runExtendAcceptance({test,assert,wait,plugin,add,app}:any)
  });
  await test('Extend contains real pointer handwriting with erase, undo, redo and the same strokes after moving, rotating and reopening its sheet',async()=>{
   const path='extend-handwriting.pdf';add(path,{bytes:createNotebookBytes({format:'marginstudy-notebook',version:1,id:'extend-ink',title:'Extend',style:'blank',pageCount:2,width:500,height:700,createdAt:'2026-10-19'})});const p=plugin();let view:any=new RealReaderView({app} as any,p);await view.onOpen();const settle=async(check:any)=>{for(let i=0;i<100&&!check();i++)await wait(10);assert(check(),'Extend ink did not settle');};
-  try{await view.loadFileByPath(path);const id=await view.createExtend(1,{x:.5,y:.4});await view.finishExtendEditing();view.setHandwritingMode('pen');const draw=async(points:number[][])=>{const input=await waitForExtendNode(()=>view.getScrollContainer().querySelector('.ms-extend-note .ms-pen-overlay'),wait,'Extend pen overlay');assert(input,'Extend has no own pen input');const bounds=input.getBoundingClientRect();for(const [i,point]of points.entries())input.dispatchEvent(new PointerEvent(i===0?'pointerdown':i===points.length-1?'pointerup':'pointermove',{clientX:bounds.left+point[0]*bounds.width,clientY:bounds.top+point[1]*bounds.height,button:0,pointerId:50,isPrimary:true,bubbles:true,cancelable:true}));};await draw([[.2,.5],[.4,.5],[.5,.5]]);await settle(()=>view.getExtendNotes()[0].ink?.length===1);assert(!(await p.store.loadAnnotations(path)).some((ann:any)=>ann.type==='pen'),'Extend handwriting leaked into original paper ink');const saved=JSON.stringify(view.getExtendNotes()[0].ink);view.setHandwritingMode('eraser');await draw([[.3,.4],[.3,.6],[.3,.6]]);await settle(()=>!view.getExtendNotes()[0].ink?.length);await view.undoLastEdit();assert(JSON.stringify(view.getExtendNotes()[0].ink)===saved,'erase undo lost note ink');await view.redoLastEdit();assert(!view.getExtendNotes()[0].ink?.length,'erase redo failed');await view.undoLastEdit();view.setHandwritingMode('off');await view.movePdfPage(1,2);await view.rotatePdfPage(2);await view.renderPage(2);assert(view.getPageRecord(2).wrapper.querySelector('.ms-extend-note')&&view.getExtendNotes()[0].id===id,'Extend did not follow its immutable source sheet');const state=view.getState();await view.onClose();view.containerEl.remove();view=new RealReaderView({app} as any,p);await view.setState(state);await view.onOpen();await view.renderPage(2);assert(JSON.stringify(view.getExtendNotes()[0].ink)===saved&&view.getPageRecord(2).wrapper.querySelector('.ms-extend-note .ms-extend-ink path'),'saved note handwriting did not render after reopening');
+  try{await view.loadFileByPath(path);const id=await view.createExtend(1,{x:.5,y:.4});await view.finishExtendEditing();view.setHandwritingMode('pen');const draw=async(points:number[][])=>{const input=await waitForExtendNode(()=>view.getScrollContainer().querySelector('.ms-extend-note .ms-pen-overlay'),wait,'Extend pen overlay',view.getScrollContainer());assert(input,'Extend has no own pen input');const bounds=input.getBoundingClientRect();for(const [i,point]of points.entries())input.dispatchEvent(new PointerEvent(i===0?'pointerdown':i===points.length-1?'pointerup':'pointermove',{clientX:bounds.left+point[0]*bounds.width,clientY:bounds.top+point[1]*bounds.height,button:0,pointerId:50,isPrimary:true,bubbles:true,cancelable:true}));};await draw([[.2,.5],[.4,.5],[.5,.5]]);await settle(()=>view.getExtendNotes()[0].ink?.length===1);assert(!(await p.store.loadAnnotations(path)).some((ann:any)=>ann.type==='pen'),'Extend handwriting leaked into original paper ink');const saved=JSON.stringify(view.getExtendNotes()[0].ink);view.setHandwritingMode('eraser');await draw([[.3,.4],[.3,.6],[.3,.6]]);await settle(()=>!view.getExtendNotes()[0].ink?.length);await view.undoLastEdit();assert(JSON.stringify(view.getExtendNotes()[0].ink)===saved,'erase undo lost note ink');await view.redoLastEdit();assert(!view.getExtendNotes()[0].ink?.length,'erase redo failed');await view.undoLastEdit();view.setHandwritingMode('off');await view.movePdfPage(1,2);await view.rotatePdfPage(2);await view.renderPage(2);assert(view.getPageRecord(2).wrapper.querySelector('.ms-extend-note')&&view.getExtendNotes()[0].id===id,'Extend did not follow its immutable source sheet');const state=view.getState();await view.onClose();view.containerEl.remove();view=new RealReaderView({app} as any,p);await view.setState(state);await view.onOpen();await view.renderPage(2);assert(JSON.stringify(view.getExtendNotes()[0].ink)===saved&&view.getPageRecord(2).wrapper.querySelector('.ms-extend-note .ms-extend-ink path'),'saved note handwriting did not render after reopening');
   }finally{await view.onClose();view.containerEl.remove();}
  });
 
  await test('Real pointer move and height controls persist once, switching documents saves the active draft, and independent readers share notes',async()=>{
   const path='extend-shared.pdf',other='extend-other.pdf',bytes=createNotebookBytes({format:'marginstudy-notebook',version:1,id:'extend-shared',title:'Extend',style:'blank',pageCount:2,width:500,height:700,createdAt:'2026-10-19'});add(path,{bytes});add(other,{bytes});const p=plugin(),a:any=new RealReaderView({app} as any,p),b:any=new RealReaderView({app} as any,p);await a.onOpen();await b.onOpen();const settle=async(check:any)=>{for(let i=0;i<100&&!check();i++)await wait(10);assert(check(),'Extend shared state did not settle');};
-  try{await a.loadFileByPath(path);await b.loadFileByPath(path);const id=await a.createExtend(1,{x:.5,y:.4});await a.finishExtendEditing();await settle(()=>b.getScrollContainer().querySelector('.ms-extend-note'));const drag=async(label:string,dy:number)=>{const node=await waitForExtendNode(()=>a.getScrollContainer().querySelector('[aria-label="'+label+'"]'),wait,'shared extend handle '+label),box=node.getBoundingClientRect();node.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:89,isPrimary:true,bubbles:true,cancelable:true,clientX:box.left+4,clientY:box.top+4}));window.dispatchEvent(new PointerEvent('pointermove',{pointerId:89,clientY:box.top+4+dy}));window.dispatchEvent(new PointerEvent('pointerup',{pointerId:89,clientY:box.top+4+dy}));};
+  try{await a.loadFileByPath(path);await b.loadFileByPath(path);const id=await a.createExtend(1,{x:.5,y:.4});await a.finishExtendEditing();await settle(()=>b.getScrollContainer().querySelector('.ms-extend-note'));const drag=async(label:string,dy:number)=>{const node=await waitForExtendNode(()=>a.getScrollContainer().querySelector('[aria-label="'+label+'"]'),wait,'shared extend handle '+label,a.getScrollContainer()),box=node.getBoundingClientRect();node.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:89,isPrimary:true,bubbles:true,cancelable:true,clientX:box.left+4,clientY:box.top+4}));window.dispatchEvent(new PointerEvent('pointermove',{pointerId:89,clientY:box.top+4+dy}));window.dispatchEvent(new PointerEvent('pointerup',{pointerId:89,clientY:box.top+4+dy}));};
    await drag('调整留白高度',50);await settle(()=>a.getExtendNotes()[0].height===140&&b.getExtendNotes()[0].height===140);await drag('移动留白位置',70);await settle(()=>Math.abs(a.getExtendNotes()[0].anchor.y-.5)<.001);assert(!a.getExtendNotes()[0].collapsed,'dragging the move handle also collapsed the note');
    (await waitForExtendNode(()=>a.getScrollContainer().querySelector('.ms-extend-content'),wait,'shared extend content')).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));const editor=await waitForExtendNode(()=>a.containerEl.querySelector('[aria-label="留白文字"]'),wait,'shared extend text editor');editor.textContent='Saved on document switch';editor.dispatchEvent(new InputEvent('input',{bubbles:true}));await a.loadFileByPath(other);assert(!a.getExtendNotes().length,'previous document note leaked');await a.loadFileByPath(path);await a.renderPage(1);assert(a.getExtendNotes()[0].id===id&&a.getExtendNotes()[0].text==='Saved on document switch'&&b.getExtendNotes()[0].text==='Saved on document switch','switching documents discarded a pending draft');
   }finally{await a.onClose();await b.onClose();a.containerEl.remove();b.containerEl.remove();}
