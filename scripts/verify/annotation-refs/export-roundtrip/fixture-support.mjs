@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
@@ -128,22 +130,31 @@ class Canvas extends Element {
 
 async function loadProduction() {
   const require = dependencies();
-  const { outputFiles: [bundle] } = await require("esbuild").build({
-    absWorkingDir: project,
-    stdin: { resolveDir: project, loader: "ts", contents: [
-      'export { Store } from "./src/model/store";',
-      'export { AnnotationController } from "./src/pdf/annotationLayer";',
-      'export { buildEditedPdf } from "./src/pdf/editedPdfExport";',
-      'export { exportStudySet } from "./src/export/studySetExport";',
-      'export { importStudySetPackage, readStudySetPackage } from "./src/export/studySetImport";',
-      'export { TFile } from "obsidian";',
-    ].join("\n") },
-    bundle: true, platform: "node", format: "cjs", packages: "external", write: false,
-    plugins: [{
-      name: "synthetic-obsidian",
-      setup(builder) {
-        builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
-        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
+  const cacheDir = process.env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+  const cacheFile = cacheDir
+    ? join(cacheDir, `export-roundtrip-${createHash("sha256").update(project).digest("hex").slice(0, 24)}.cjs`)
+    : null;
+  let bundleText = null;
+  if (cacheFile) {
+    try { bundleText = await readFile(cacheFile, "utf8"); } catch { /* cache miss */ }
+  }
+  if (bundleText === null) {
+    const { outputFiles: [bundle] } = await require("esbuild").build({
+      absWorkingDir: project,
+      stdin: { resolveDir: project, loader: "ts", contents: [
+        'export { Store } from "./src/model/store";',
+        'export { AnnotationController } from "./src/pdf/annotationLayer";',
+        'export { buildEditedPdf } from "./src/pdf/editedPdfExport";',
+        'export { exportStudySet } from "./src/export/studySetExport";',
+        'export { importStudySetPackage, readStudySetPackage } from "./src/export/studySetImport";',
+        'export { TFile } from "obsidian";',
+      ].join("\n") },
+      bundle: true, platform: "node", format: "cjs", packages: "external", write: false,
+      plugins: [{
+        name: "synthetic-obsidian",
+        setup(builder) {
+          builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" }));
+          builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
           export class Component {}
           export class App {}
           export class Modal {}
@@ -156,9 +167,16 @@ async function loadProduction() {
           export function setIcon() {}
           export function sanitizeHTMLToDom() { throw new Error("HTML is outside this fixture"); }
         ` }));
-      },
-    }],
-  });
+        },
+      }],
+    });
+    bundleText = bundle.text;
+    if (cacheFile) {
+      await mkdir(cacheDir, { recursive: true }).catch(() => {});
+      const tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      await writeFile(tmp, bundleText).then(() => rename(tmp, cacheFile)).catch(() => unlink(tmp).catch(() => {}));
+    }
+  }
   const window = Object.assign(new EventTarget(), { devicePixelRatio: 1, setTimeout, clearTimeout });
   const document = Object.assign(new EventTarget(), {
     body: new Element("body"),
@@ -172,7 +190,7 @@ async function loadProduction() {
   }
   class XMLSerializer { serializeToString() { return "<div/>"; } }
   const module = { exports: {} };
-  const execute = compileFunction(bundle.text, [
+  const execute = compileFunction(bundleText, [
     "module", "exports", "require", "__dirname", "__filename", "window", "document", "navigator",
     "Image", "XMLSerializer", "getComputedStyle",
   ], { filename: "gap-07b-round16.cjs" });
