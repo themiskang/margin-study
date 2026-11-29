@@ -13,12 +13,21 @@ let swiftAvailable: Promise<boolean> | null = null;
 const buffers=new WeakMap<App,Map<string,OcrWord[]>>();
 export function clearOcrBuffer(app:App):void {buffers.delete(app);}
 
+function safeSwiftEnv(): NodeJS.ProcessEnv | undefined {
+  const env = typeof process !== "undefined" ? process.env : undefined;
+  if (!env) return undefined;
+  if (env.TMPDIR && /[^\x00-\x7F]/.test(env.TMPDIR)) {
+    return { ...env, TMPDIR: "/tmp" };
+  }
+  return env;
+}
+
 function checkSwift(): Promise<boolean> {
   if (swiftAvailable !== null) return swiftAvailable;
   swiftAvailable = new Promise((resolve) => {
     try {
       const cp = (window as any).require("child_process") as typeof import("child_process");
-      cp.execFile("/usr/bin/swift", ["--version"], { timeout: 5000 }, (error) => resolve(!error));
+      cp.execFile("/usr/bin/swift", ["--version"], { timeout: 5000, env: safeSwiftEnv() }, (error) => resolve(!error));
     } catch {
       resolve(false);
     }
@@ -53,7 +62,7 @@ async function recognizeWithSwift(app: App, imageDataUrl: string): Promise<OcrWo
   const tmpPath = pathMod.join(os.tmpdir(), `ms-ocr-${Date.now()}-${Math.floor(Math.random() * 1e6)}.png`);
   await fs.promises.writeFile(tmpPath, bytes);
   return new Promise((resolve, reject) => {
-    cp.execFile("/usr/bin/swift", [scriptPath, tmpPath], { encoding: "utf8", timeout: 90000, maxBuffer: 16 * 1024 * 1024 }, (err: any, stdout: string) => {
+    cp.execFile("/usr/bin/swift", [scriptPath, tmpPath], { encoding: "utf8", timeout: 90000, maxBuffer: 16 * 1024 * 1024, env: safeSwiftEnv() }, (err: any, stdout: string) => {
       void fs.promises.unlink(tmpPath).catch(() => {});
       if (err) {
         reject(err);

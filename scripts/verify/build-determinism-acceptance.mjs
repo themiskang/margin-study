@@ -23,6 +23,7 @@ import {
 import { userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { prepareSwiftBuildEnv } from "../build/swift-env.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -65,7 +66,7 @@ function snapshotGlobalBins() {
 function snapshotTmpBuildEntries() {
   if (!existsSync("/tmp")) return [];
   return readdirSync("/tmp")
-    .filter(name => /GAP-BUILD-01|marginstudy-build-repro/i.test(name))
+    .filter(name => /GAP-BUILD-01|marginstudy-build-repro|marginstudy-swift/i.test(name))
     .sort();
 }
 
@@ -77,21 +78,26 @@ function probeNativeSwiftc(probeDir, isolatedEnv) {
   const src = join(probeDir, "probe.swift");
   const out = join(probeDir, "probe-bin");
   writeFileSync(src, "print(1)\n", "utf8");
-  const res = spawnSync("/usr/bin/xcrun", ["swiftc", "-O", src, "-o", out], {
-    cwd: probeDir,
-    env: isolatedEnv,
-    encoding: "utf8",
-  });
-  if (res.status === 0 && !res.signal && existsSync(out)) {
-    return { available: true, skipped: false, reason: "ok" };
+  const swiftEnv = prepareSwiftBuildEnv(isolatedEnv);
+  try {
+    const res = spawnSync("/usr/bin/xcrun", ["swiftc", ...swiftEnv.swiftcArgs, "-O", src, "-o", out], {
+      cwd: probeDir,
+      env: swiftEnv.env,
+      encoding: "utf8",
+    });
+    if (res.status === 0 && !res.signal && existsSync(out)) {
+      return { available: true, skipped: false, reason: "ok" };
+    }
+    const detail = [
+      res.signal ? `signal=${res.signal}` : null,
+      res.status !== null ? `status=${res.status}` : null,
+      res.error ? `error=${res.error.message}` : null,
+      res.stderr ? `stderr=${res.stderr.trim().slice(0, 160)}` : null,
+    ].filter(Boolean).join(", ");
+    return { available: false, skipped: true, reason: `xcrun swiftc unavailable in isolated mirror (${detail || "unknown"})` };
+  } finally {
+    swiftEnv.cleanup();
   }
-  const detail = [
-    res.signal ? `signal=${res.signal}` : null,
-    res.status !== null ? `status=${res.status}` : null,
-    res.error ? `error=${res.error.message}` : null,
-    res.stderr ? `stderr=${res.stderr.trim().slice(0, 160)}` : null,
-  ].filter(Boolean).join(", ");
-  return { available: false, skipped: true, reason: `xcrun swiftc unavailable in isolated mirror (${detail || "unknown"})` };
 }
 
 let passed = 0;
@@ -183,53 +189,76 @@ await test("In-repo isolated mirror cross-path symlink rebuild matches current a
     mkdirSync(join(workDir, "scripts"), { recursive: true });
     cpSync(join(root, "scripts", "build"), join(workDir, "scripts", "build"), { recursive: true, dereference: false });
 
-    // macOS 原生编译能力探测：不可用时显式 SKIP 并写明原因，绝不静默通过
-    const nativeProbe = probeNativeSwiftc(probeDir, isolatedEnv);
-    if (nativeProbe.available) {
-      mkdirSync(join(workDir, "native"), { recursive: true });
-      cpSync(join(root, "native", "src"), join(workDir, "native", "src"), { recursive: true, dereference: false });
-      console.log("PASS Native cold-build capability probe (xcrun swiftc available)");
-    } else {
-      console.log(`SKIP native-cold-build: ${nativeProbe.reason}`);
-      // 在镜像内真实复制已构建的 native/（含 source-hash.txt），确保构建脚本仅校验镜像内产物而不写回主树
-      if (existsSync(join(root, "native"))) {
-        cpSync(join(root, "native"), join(workDir, "native"), { recursive: true, dereference: false });
+    const swiftBuildEnv = process.platform === "darwin" ? prepareSwiftBuildEnv(isolatedEnv) : null;
+    try {
+      const mirrorEnv = swiftBuildEnv ? swiftBuildEnv.env : isolatedEnv;
+
+      // macOS 原生编译能力探测：不可用时显式 SKIP 并写明原因，绝不静默通过
+      const nativeProbe = probeNativeSwiftc(probeDir, mirrorEnv);
+      if (nativeProbe.available) {
+        mkdirSync(join(workDir, "native"), { recursive: true });
+        cpSync(join(root, "native", "src"), join(workDir, "native", "src"), { recursive: true, dereference: false });
+        console.log("PASS Native cold-build capability probe (xcrun swiftc available)");
+      } else {
+        console.log(`SKIP native-cold-build: ${nativeProbe.reason}`);
+        // 在镜像内真实复制已构建的 native/（含 source-hash.txt），确保构建脚本仅校验镜像内产物而不写回主树
+        if (existsSync(join(root, "native"))) {
+          cpSync(join(root, "native"), join(workDir, "native"), { recursive: true, dereference: false });
+        }
       }
-    }
 
-    // 仅 node_modules 使用符号链接（正是本卡要验证的 worktree 场景）
-    symlinkSync(realpathSync(join(root, "node_modules")), join(workDir, "node_modules"));
-    assert.equal(lstatSync(join(workDir, "node_modules")).isSymbolicLink(), true, "node_modules must be a symlink");
+      // 仅 node_modules 使用符号链接（正是本卡要验证的 worktree 场景）
+      symlinkSync(realpathSync(join(root, "node_modules")), join(workDir, "node_modules"));
+      assert.equal(lstatSync(join(workDir, "node_modules")).isSymbolicLink(), true, "node_modules must be a symlink");
 
-    // 显式 realpath 边界防护：子进程启动前断言所有源码/脚本入口均落在镜像根内
-    const realWorkDir = realpathSync(workDir);
-    const guardEntries = [
-      "esbuild.config.mjs",
-      "src/main.ts",
-      "scripts/build/build-native-photos.mjs",
-      "scripts/build/build-native-camera.mjs",
-      "scripts/build/build-native-recall.mjs",
-      "native/src",
-    ];
-    for (const rel of guardEntries) {
-      const resolved = realpathSync(join(workDir, rel));
-      assert.ok(
-        resolved === realWorkDir || resolved.startsWith(realWorkDir + sep),
-        `Mirror boundary violation: ${rel} resolved outside mirror (${resolved})`
-      );
-    }
+      // 显式 realpath 边界防护：子进程启动前断言所有源码/脚本入口均落在镜像根内
+      const realWorkDir = realpathSync(workDir);
+      const guardEntries = [
+        "esbuild.config.mjs",
+        "src/main.ts",
+        "scripts/build/swift-env.mjs",
+        "scripts/build/build-native-photos.mjs",
+        "scripts/build/build-native-camera.mjs",
+        "scripts/build/build-native-recall.mjs",
+        "native/src",
+      ];
+      for (const rel of guardEntries) {
+        const resolved = realpathSync(join(workDir, rel));
+        assert.ok(
+          resolved === realWorkDir || resolved.startsWith(realWorkDir + sep),
+          `Mirror boundary violation: ${rel} resolved outside mirror (${resolved})`
+        );
+      }
 
-    execFileSync(process.execPath, ["esbuild.config.mjs", "production"], {
-      cwd: workDir,
-      env: isolatedEnv,
-      stdio: "pipe",
-    });
+      const buildStartMs = Date.now();
+      execFileSync(process.execPath, ["esbuild.config.mjs", "production"], {
+        cwd: workDir,
+        env: mirrorEnv,
+        stdio: "pipe",
+      });
+      const buildElapsedMs = Date.now() - buildStartMs;
 
-    for (const artifact of ["main.js", "styles.css", "pdf.worker.js"]) {
-      const current = sha256File(join(root, artifact));
-      const rebuilt = sha256File(join(workDir, artifact));
-      assert.equal(rebuilt.bytes, current.bytes, `${artifact} byte length mismatch: ${rebuilt.bytes} vs ${current.bytes}`);
-      assert.equal(rebuilt.sha256, current.sha256, `${artifact} sha256 mismatch: ${rebuilt.sha256} vs ${current.sha256}`);
+      if (nativeProbe.available) {
+        const nativeTargets = [
+          join(workDir, "native", "MarginStudy Photos.app"),
+          join(workDir, "native", "MarginStudy Camera.app"),
+          join(workDir, "native", "recall", "recall-hint"),
+        ];
+        for (const target of nativeTargets) {
+          assert.equal(existsSync(target), true, `Missing cold-built native target: ${target}`);
+          execFileSync("/usr/bin/codesign", ["--verify", "--strict", target], { stdio: "pipe" });
+        }
+        console.log(`PASS Native cold-build verified (3 targets codesign --verify ok in ${buildElapsedMs}ms)`);
+      }
+
+      for (const artifact of ["main.js", "styles.css", "pdf.worker.js"]) {
+        const current = sha256File(join(root, artifact));
+        const rebuilt = sha256File(join(workDir, artifact));
+        assert.equal(rebuilt.bytes, current.bytes, `${artifact} byte length mismatch: ${rebuilt.bytes} vs ${current.bytes}`);
+        assert.equal(rebuilt.sha256, current.sha256, `${artifact} sha256 mismatch: ${rebuilt.sha256} vs ${current.sha256}`);
+      }
+    } finally {
+      swiftBuildEnv?.cleanup();
     }
   } finally {
     rmSync(runRoot, { recursive: true, force: true });
