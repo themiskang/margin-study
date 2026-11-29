@@ -30,5 +30,6 @@
 - `startup-behavior-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-STARTUP-01 收敛版），验证冷启不抢焦点、已有工作区自然恢复不盖主页、主动入口完整（含右键直开与复用）、非激活态不藏宿主左栏与每日自动备份不回归（A1–A5）。
 - `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-UI-HOME-01），验证学习集主页 0 硬编码颜色与顶层变量解耦、0 emoji/SVG 星标、亮暗双主题 WCAG AA 对比度与变量跟随、四视口零溢出与顶栏零重叠、结构化层次与交互全通（A1–A5）。
+- `startup-lazy-worker-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PERF-01），验证冷启动 0 读取 `pdf.worker.js`（注入 300ms 延迟下 `onloadMs < 150ms`）、首次并发 `loadPdf` 单飞加载、首次读取失败可重试恢复与卸载中止指纹补齐扫描（A1–A4）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

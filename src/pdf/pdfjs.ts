@@ -1,15 +1,52 @@
+/**
+ * [INPUT]: 依赖 pdfjs-dist 与 Obsidian App（通过 vault.adapter 读取 pdf.worker.js）。
+ * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf 与 pdfjsLib。
+ * [POS]: PDF.js Worker 单飞惰性加载与隔离降级边界；冷启动仅登记 App 引用不读盘，首次 loadPdf 时按需读盘，失败后允许重试。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import * as pdfjsLib from "pdfjs-dist";
 import type { App } from "obsidian";
 
+let registeredApp: App | null = null;
 let workerCode: string | null = null;
+let workerLoadPromise: Promise<string> | null = null;
 let workerSupported: boolean | null = null;
 let isolatedHandler: unknown = null;
 
+/** 仅登记宿主 App 引用，同步且零磁盘 I/O；首次 loadPdf 时再按需单飞读取 pdf.worker.js。 */
+export function registerPdfWorkerApp(app: App): void {
+  if (registeredApp === app) return;
+  registeredApp = app;
+  workerCode = null;
+  workerLoadPromise = null;
+}
+
+/** 并发安全的单飞惰性读取：首次调用读盘一次，失败自动清空 Promise 允许后续重试。 */
+async function ensureWorkerCode(app?: App): Promise<string> {
+  if (app) registerPdfWorkerApp(app);
+  if (workerCode) return workerCode;
+  if (!registeredApp) throw new Error("PDF worker 尚未加载，请检查插件安装文件");
+  if (!workerLoadPromise) {
+    const owner = registeredApp;
+    const workerPath = `${owner.vault.configDir}/plugins/margin-study/pdf.worker.js`;
+    const pending = owner.vault.adapter.read(workerPath).then(
+      code => {
+        if (registeredApp === owner) workerCode = code;
+        return code;
+      },
+      error => {
+        if (workerLoadPromise === pending) workerLoadPromise = null;
+        throw error;
+      },
+    );
+    workerLoadPromise = pending;
+  }
+  return workerLoadPromise;
+}
+
 /** 仅读取插件自己的 worker，不在 Obsidian 主窗口注册 pdfjsWorker 或改写 fetch。 */
 export async function initPdfWorker(app: App): Promise<void> {
-  if (workerCode) return;
-  const workerPath = `${app.vault.configDir}/plugins/margin-study/pdf.worker.js`;
-  workerCode = await app.vault.adapter.read(workerPath);
+  await ensureWorkerCode(app);
 }
 
 function abortError(): Error { return new DOMException("文档加载已取消", "AbortError"); }
@@ -80,6 +117,8 @@ function prepareIsolatedFallback(): void {
 }
 
 export async function loadPdf(data: ArrayBuffer, signal?: AbortSignal): Promise<pdfjsLib.PDFDocumentProxy> {
+  if (signal?.aborted) throw abortError();
+  await ensureWorkerCode();
   if (signal?.aborted) throw abortError();
   const nativeWorker = await tryWorker(signal);
   if (signal?.aborted) { nativeWorker?.terminate(); throw abortError(); }

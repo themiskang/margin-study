@@ -24,7 +24,7 @@ import { openGlobalSearch } from "./search/globalSearch";
 import { openFeatureSearch, installFeatureSearchHotkey } from "./search/featureSearch";
 import { toggleStudyInterface } from "./workspace/scenes";
 import { ReaderLike } from "./types";
-import { initPdfWorker } from "./pdf/pdfjs";
+import * as pdfjs from "./pdf/pdfjs";
 import { applyTheme } from "./theme";
 import { todayStr } from "./srs";
 import { createModal } from "./utils/modal";
@@ -68,6 +68,9 @@ export default class MarginStudyPlugin extends Plugin {
   private pendingRenames: {oldPath:string;newPath:string}[] = [];
   private renamedCollections = new Set<string>();
   private sourceRecovery: Promise<void> = Promise.resolve();
+  private fingerprintAbort: AbortController | null = null;
+  private deferredReconcileHandle: number | null = null;
+  private deferredReconcileUsesIdle = false;
   private recoveryPrompts = new SourceRecoveryPrompts(async (id, path, changed) => {
     const oldPath = this.store.documents.find(doc => doc.id === id)?.path;
     await this.store.restoreDocumentAtPath(id, path, changed);
@@ -77,7 +80,8 @@ export default class MarginStudyPlugin extends Plugin {
   async onload(): Promise<void> {
     resetPenPerf();
     this.localCliUnloaded = false;
-    await initPdfWorker(this.app);
+    this.fingerprintAbort = new AbortController();
+    pdfjs.registerPdfWorkerApp?.(this.app);
     this.store = new Store(this);
     await this.store.load();
     applyTheme(this);
@@ -155,7 +159,6 @@ export default class MarginStudyPlugin extends Plugin {
         // StudyWorkspace subscribes to the store itself and schedules its own refresh.
       }, 50);
     }));
-    void this.reconcileMissingSources();
     this.register(this.store.subscribeNavigation(({canvasId,documentPath}) => {
       this.refreshSidebar(); this.refreshMindmap();
       if (!documentPath) return;
@@ -374,6 +377,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.addCommand({ id: "redo-library", name: "重做最近一次学习库操作", callback: () => { if (!this.store.redoLibraryChange()) new Notice("没有可重做的操作"); } });
     this.app.workspace.onLayoutReady(() => {
       this.scheduleNativeTakeover();
+      this.scheduleDeferredSourceReconcile();
       const day = todayStr();
       if (this.store.settings.backupEnabled && this.store.settings.lastBackup !== day) {
         void this.store.backupData(true).then(path => { if (path) { this.store.settings.lastBackup = day; this.store.save(); } });
@@ -384,6 +388,9 @@ export default class MarginStudyPlugin extends Plugin {
   onunload(): void {
     resetPenPerf();
     this.localCliUnloaded = true;
+    this.cancelDeferredSourceReconcile();
+    this.fingerprintAbort?.abort();
+    this.fingerprintAbort = null;
     void this.localCli?.stop().catch(() => {});
     this.recoveryPrompts.dispose();
     if (this.layoutTimer !== null) window.clearTimeout(this.layoutTimer);
@@ -548,10 +555,47 @@ export default class MarginStudyPlugin extends Plugin {
     return [...paths].sort((a,b)=>a.localeCompare(b));
   }
 
-  private async reconcileMissingSources(backfill = true): Promise<void> {
+  private scheduleDeferredSourceReconcile(): void {
+    if (this.localCliUnloaded || this.deferredReconcileHandle !== null) return;
+    const run = () => {
+      this.deferredReconcileHandle = null;
+      this.deferredReconcileUsesIdle = false;
+      if (this.localCliUnloaded) return;
+      const signal = this.fingerprintAbort?.signal;
+      if (signal?.aborted) return;
+      void this.reconcileMissingSources(true, signal).catch(() => {});
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback;
+    if (typeof ric === "function") {
+      this.deferredReconcileUsesIdle = true;
+      this.deferredReconcileHandle = ric(run);
+    } else {
+      this.deferredReconcileUsesIdle = false;
+      this.deferredReconcileHandle = window.setTimeout(run, 0);
+    }
+  }
+
+  private cancelDeferredSourceReconcile(): void {
+    if (this.deferredReconcileHandle === null) return;
+    const handle = this.deferredReconcileHandle;
+    const usesIdle = this.deferredReconcileUsesIdle;
+    this.deferredReconcileHandle = null;
+    this.deferredReconcileUsesIdle = false;
+    if (usesIdle) {
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      cic?.(handle);
+    } else {
+      window.clearTimeout(handle);
+    }
+  }
+
+  private async reconcileMissingSources(backfill = true, signal?: AbortSignal): Promise<void> {
     this.sourceRecovery = this.sourceRecovery.catch(()=>{}).then(async()=>{
-      if(backfill)await this.store.backfillDocumentFingerprints();
+      if (signal?.aborted) return;
+      if(backfill)await this.store.backfillDocumentFingerprints(signal);
+      if (signal?.aborted) return;
       const result = await this.store.recoverMissingDocuments();
+      if (signal?.aborted) return;
       for (const move of result.recovered) await this.finishRecoveredMove(move.oldPath,move.newPath);
       this.recoveryPrompts.replaceIssues(result.ambiguous);
     });
