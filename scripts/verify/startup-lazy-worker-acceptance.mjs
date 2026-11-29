@@ -23,9 +23,10 @@ const outPath = outArgIndex >= 0 && process.argv[outArgIndex + 1]
   : null;
 
 const fixtureSource = `
-import { TFile } from "obsidian";
+import { TFile, notices } from "obsidian";
 import MarginStudyPlugin from "${project}/src/main";
-import { loadPdf } from "${project}/src/pdf/pdfjs";
+import { loadPdf, getPdfWorkerMemoryState } from "${project}/src/pdf/pdfjs";
+import { sha256Hex } from "${project}/src/utils/sha256";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
 
@@ -69,8 +70,9 @@ function makeSimplePdf(label: string): ArrayBuffer {
 function createHarness(options: {
   workerReadHandler?: (attempt: number) => Promise<string>;
   files?: Record<string, Uint8Array>;
-  documents?: Array<{ id: string; path: string; kind: string }>;
+  documents?: Array<{ id: string; path: string; kind: string; sha256?: string; byteSize?: number; missing?: boolean }>;
   onReadBinary?: (path: string, count: number, plugin: MarginStudyPlugin) => Promise<void> | void;
+  onGetFiles?: () => void;
 } = {}) {
   const sources = new Map<string, { file: TFile; bytes: Uint8Array }>();
   for (const [path, bytes] of Object.entries(options.files ?? {})) {
@@ -79,6 +81,7 @@ function createHarness(options: {
   const adapterFiles = new Map<string, string>();
   const folders = new Set<string>();
   const layoutReadyCallbacks: (() => void)[] = [];
+  const commands: Record<string, any> = {};
   let workerReadCount = 0;
   const readBinaryPaths: string[] = [];
   const pluginRef: { current: MarginStudyPlugin | null } = { current: null };
@@ -87,7 +90,10 @@ function createHarness(options: {
     scope: {},
     vault: {
       configDir: ".obsidian",
-      getFiles: () => [...sources.values()].map((v) => v.file),
+      getFiles: () => {
+        options.onGetFiles?.();
+        return [...sources.values()].map((v) => v.file);
+      },
       getAbstractFileByPath: (p: string) => sources.get(p)?.file ?? null,
       async read(file: TFile) {
         return new TextDecoder().decode(sources.get(file.path)!.bytes);
@@ -129,7 +135,15 @@ function createHarness(options: {
       },
     },
     metadataCache: { getFirstLinkpathDest: () => null },
-    commands: { commands: {}, executeCommandById: () => false },
+    commands: {
+      commands,
+      executeCommandById: (id: string) => {
+        const c = commands[id] ?? commands[id.replace(/^margin-study:/, "")];
+        if (!c) return false;
+        c.callback?.();
+        return true;
+      },
+    },
     workspace: {
       leftSplit: { collapsed: false, collapse() {}, expand() {} },
       rightSplit: { collapsed: false, collapse() {}, expand() {} },
@@ -166,10 +180,17 @@ function createHarness(options: {
     activeCanvasId: "canvas-1",
   };
   (plugin as any).addRibbonIcon = () => document.createElement("div");
+  const origAddCommand = (plugin as any).addCommand.bind(plugin);
+  (plugin as any).addCommand = (cmd: any) => {
+    commands[cmd.id] = cmd;
+    commands["margin-study:" + cmd.id] = cmd;
+    return origAddCommand(cmd);
+  };
 
   return {
     app,
     plugin,
+    commands,
     getWorkerReadCount: () => workerReadCount,
     getReadBinaryPaths: () => [...readBinaryPaths],
     fireLayoutReady: () => {
@@ -338,12 +359,190 @@ async function runA4() {
   };
 }
 
+async function runA5() {
+  const missingPayload = new TextEncoder().encode("relocated-source-exact-bytes");
+  const missingSha = sha256Hex(missingPayload);
+  const slowDocPayload = new TextEncoder().encode("slow-backfill-doc-payload");
+  let backfillStartedAt = 0;
+  let candidateQueries = 0;
+  let firstCandidateQueryAt = 0;
+  let manualScanTriggeredAt = 0;
+
+  const h = createHarness({
+    files: {
+      "Docs/SlowBackfill.pdf": slowDocPayload,
+      "Moved/RecoveredTarget.pdf": missingPayload,
+    },
+    documents: [
+      { id: "doc-slow", path: "Docs/SlowBackfill.pdf", kind: "pdf" },
+      { id: "doc-missing", path: "Original/MissingSource.pdf", kind: "pdf", sha256: missingSha, byteSize: missingPayload.byteLength },
+    ],
+    onReadBinary: async (path) => {
+      if (path === "Docs/SlowBackfill.pdf") {
+        backfillStartedAt = performance.now();
+        await wait(300);
+      }
+    },
+    onGetFiles: () => {
+      if (manualScanTriggeredAt > 0) {
+        candidateQueries++;
+        if (firstCandidateQueryAt === 0) firstCandidateQueryAt = performance.now();
+      }
+    },
+  });
+
+  await h.plugin.onload();
+  h.fireLayoutReady();
+  const waitStart = Date.now() + 2000;
+  while (backfillStartedAt === 0 && Date.now() < waitStart) await wait(5);
+
+  manualScanTriggeredAt = performance.now();
+  const manualScanPromise = (h.plugin as any).reconcileMissingSources(false);
+  await manualScanPromise;
+  const candidateQueryDelayMs = firstCandidateQueryAt > 0
+    ? Math.round((firstCandidateQueryAt - manualScanTriggeredAt) * 10) / 10
+    : -1;
+  const recoveredDoc = h.plugin.store.documents.find((d) => d.id === "doc-missing");
+  h.plugin.onunload();
+
+  const passed = backfillStartedAt > 0
+    && candidateQueries > 0
+    && candidateQueryDelayMs >= 0
+    && candidateQueryDelayMs < 50
+    && recoveredDoc?.path === "Moved/RecoveredTarget.pdf"
+    && !recoveredDoc?.missing;
+
+  return {
+    id: "A5",
+    name: "manual-scan-not-blocked-by-backfill",
+    passed,
+    candidateQueries,
+    candidateQueryDelayMs,
+    recoveredPath: recoveredDoc?.path ?? null,
+    recoveredMissing: recoveredDoc?.missing ?? null,
+  };
+}
+
+async function runA6() {
+  document.querySelectorAll(".ms-modal-bg").forEach((node) => node.remove());
+  notices.length = 0;
+  const dupBytes = new TextEncoder().encode("ambiguous-source-payload");
+  const dupSha = sha256Hex(dupBytes);
+  const h = createHarness({
+    files: {
+      "CopyA/Target.pdf": dupBytes,
+      "CopyB/Target.pdf": dupBytes,
+    },
+    documents: [
+      { id: "doc-ambig", path: "Origin/Target.pdf", kind: "pdf", sha256: dupSha, byteSize: dupBytes.byteLength },
+    ],
+  });
+
+  await h.plugin.onload();
+  // Invoke recover-document-sources BEFORE onLayoutReady fires!
+  const noticesBefore = notices.length;
+  h.app.commands.executeCommandById("margin-study:recover-document-sources");
+  const deadline = Date.now() + 2000;
+  let modalTitle = "";
+  let modalHasOrigin = false;
+  while (Date.now() < deadline) {
+    const modal = document.querySelector(".ms-modal-bg .ms-modal");
+    if (modal) {
+      modalTitle = modal.querySelector("h3")?.textContent?.trim() ?? "";
+      modalHasOrigin = (modal.textContent ?? "").includes("Origin/Target.pdf");
+      break;
+    }
+    await wait(15);
+  }
+  const emittedNotices = notices.slice(noticesBefore);
+  const falseEmptyNotice = emittedNotices.some((n) => n.includes("没有需要手动选择的原文档来源"));
+  h.plugin.onunload();
+  document.querySelectorAll(".ms-modal-bg").forEach((node) => node.remove());
+
+  const passed = !falseEmptyNotice
+    && modalTitle === "待恢复的原文档"
+    && modalHasOrigin;
+
+  return {
+    id: "A6",
+    name: "recover-command-before-layout-ready",
+    passed,
+    falseEmptyNotice,
+    emittedNotices,
+    modalTitle,
+    modalHasOrigin,
+  };
+}
+
+async function runA7() {
+  const h = createHarness({
+    workerReadHandler: async () => await fetchWorkerText(),
+  });
+  await h.plugin.onload();
+  const [doc1, doc2] = await Promise.all([
+    loadPdf(makeSimplePdf("MultiDocOne")),
+    loadPdf(makeSimplePdf("MultiDocTwo")),
+  ]);
+  const readsAfterOpenTwo = h.getWorkerReadCount();
+  const stateBothOpen = getPdfWorkerMemoryState();
+
+  // Close first PDF while second stays open -> must NOT clear workerCode
+  await doc1.destroy();
+  const stateAfterFirstClose = getPdfWorkerMemoryState();
+  const doc2TextAfterFirstClose = (await (await doc2.getPage(1)).getTextContent()).items.map((i: any) => i.str).join("");
+
+  // Close last PDF -> MUST clear workerCode and workerLoadPromise
+  await doc2.destroy();
+  const stateAfterLastClose = getPdfWorkerMemoryState();
+
+  // Reopen another PDF -> MUST re-read pdf.worker.js exactly once and work normally
+  const doc3 = await loadPdf(makeSimplePdf("ReopenedDocThree"));
+  const readsAfterReopen = h.getWorkerReadCount();
+  const doc3Text = (await (await doc3.getPage(1)).getTextContent()).items.map((i: any) => i.str).join("");
+  await doc3.destroy();
+  const stateAfterThirdClose = getPdfWorkerMemoryState();
+  h.plugin.onunload();
+
+  const passed = readsAfterOpenTwo === 1
+    && stateBothOpen.hasWorkerCode === true
+    && stateBothOpen.activePdfCount === 2
+    && stateAfterFirstClose.hasWorkerCode === true
+    && stateAfterFirstClose.hasLoadPromise === true
+    && stateAfterFirstClose.activePdfCount === 1
+    && doc2TextAfterFirstClose.includes("MultiDocTwo")
+    && stateAfterLastClose.hasWorkerCode === false
+    && stateAfterLastClose.hasLoadPromise === false
+    && stateAfterLastClose.activePdfCount === 0
+    && readsAfterReopen === 2
+    && doc3Text.includes("ReopenedDocThree")
+    && stateAfterThirdClose.hasWorkerCode === false
+    && stateAfterThirdClose.hasLoadPromise === false
+    && stateAfterThirdClose.activePdfCount === 0;
+
+  return {
+    id: "A7",
+    name: "release-worker-code-on-last-pdf-close",
+    passed,
+    readsAfterOpenTwo,
+    stateBothOpen,
+    stateAfterFirstClose,
+    doc2TextAfterFirstClose,
+    stateAfterLastClose,
+    readsAfterReopen,
+    doc3Text,
+    stateAfterThirdClose,
+  };
+}
+
 (window as any).runAll = async () => {
   const results = [
     await runA1(),
     await runA2(),
     await runA3(),
     await runA4(),
+    await runA5(),
+    await runA6(),
+    await runA7(),
   ];
   return {
     passed: results.every((r) => r.passed) && runtimeErrors.length === 0,

@@ -68,6 +68,7 @@ export default class MarginStudyPlugin extends Plugin {
   private pendingRenames: {oldPath:string;newPath:string}[] = [];
   private renamedCollections = new Set<string>();
   private sourceRecovery: Promise<void> = Promise.resolve();
+  private sourceRecoveryLoaded = false;
   private fingerprintAbort: AbortController | null = null;
   private deferredReconcileHandle: number | null = null;
   private deferredReconcileUsesIdle = false;
@@ -80,6 +81,7 @@ export default class MarginStudyPlugin extends Plugin {
   async onload(): Promise<void> {
     resetPenPerf();
     this.localCliUnloaded = false;
+    this.sourceRecoveryLoaded = false;
     this.fingerprintAbort = new AbortController();
     pdfjs.registerPdfWorkerApp?.(this.app);
     this.store = new Store(this);
@@ -211,7 +213,7 @@ export default class MarginStudyPlugin extends Plugin {
       if (this.studyWorkspace) this.studyWorkspace.toggleCleanView();
       else new Notice("请先打开 MarginStudy 学习工作区");
     } });
-    this.addCommand({ id: "recover-document-sources", name: "处理待恢复的原文档来源", callback: () => this.recoveryPrompts.openPending() });
+    this.addCommand({ id: "recover-document-sources", name: "处理待恢复的原文档来源", callback: () => this.openPendingSourceRecovery() });
     this.addCommand({ id: "local-sync-status", name: "查看本地状态与保护快照", callback: () => this.showLocalStatus() });
     this.addCommand({ id: "import-web-article", name: "导入网页 / 微信文章", callback: () => openWebImport(this) });
     this.addCommand({id:"open-research-browser",name:"打开研究浏览器",callback:()=>{void this.openResearchBrowser();}});
@@ -589,17 +591,38 @@ export default class MarginStudyPlugin extends Plugin {
     }
   }
 
-  private async reconcileMissingSources(backfill = true, signal?: AbortSignal): Promise<void> {
-    this.sourceRecovery = this.sourceRecovery.catch(()=>{}).then(async()=>{
-      if (signal?.aborted) return;
-      if(backfill)await this.store.backfillDocumentFingerprints(signal);
+  private openPendingSourceRecovery(): void {
+    if (this.sourceRecoveryLoaded) {
+      this.recoveryPrompts.openPending();
+      return;
+    }
+    void this.reconcileMissingSources(false)
+      .then(() => { if (!this.localCliUnloaded) this.recoveryPrompts.openPending(); })
+      .catch(error => new Notice("来源扫描未完成：" + String(error), 10000));
+  }
+
+  private async runMissingSourceScan(signal?: AbortSignal): Promise<void> {
+    const scan = this.sourceRecovery.catch(() => {}).then(async () => {
       if (signal?.aborted) return;
       const result = await this.store.recoverMissingDocuments();
       if (signal?.aborted) return;
-      for (const move of result.recovered) await this.finishRecoveredMove(move.oldPath,move.newPath);
+      for (const move of result.recovered) await this.finishRecoveredMove(move.oldPath, move.newPath);
       this.recoveryPrompts.replaceIssues(result.ambiguous);
+      this.sourceRecoveryLoaded = true;
     });
-    await this.sourceRecovery;
+    this.sourceRecovery = scan;
+    await scan;
+  }
+
+  private async reconcileMissingSources(backfill = true, signal?: AbortSignal): Promise<void> {
+    if (!backfill) {
+      await this.runMissingSourceScan(signal);
+      return;
+    }
+    if (signal?.aborted) return;
+    await this.store.backfillDocumentFingerprints(signal);
+    if (signal?.aborted) return;
+    await this.runMissingSourceScan(signal);
   }
 
   private async recoverMissingSources(_createdPath: string): Promise<void> {

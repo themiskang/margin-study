@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 pdfjs-dist 与 Obsidian App（通过 vault.adapter 读取 pdf.worker.js）。
- * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf 与 pdfjsLib。
- * [POS]: PDF.js Worker 单飞惰性加载与隔离降级边界；冷启动仅登记 App 引用不读盘，首次 loadPdf 时按需读盘，失败后允许重试。
+ * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf、getPdfWorkerMemoryState 与 pdfjsLib。
+ * [POS]: PDF.js Worker 单飞惰性加载与隔离降级边界；冷启动仅登记 App 引用不读盘，首次 loadPdf 按需读盘且失败可重试，最后一份 PDF 关闭时释放大字符串源码与 Promise。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import * as pdfjsLib from "pdfjs-dist";
@@ -10,6 +10,7 @@ import type { App } from "obsidian";
 let registeredApp: App | null = null;
 let workerCode: string | null = null;
 let workerLoadPromise: Promise<string> | null = null;
+let activePdfCount = 0;
 let workerSupported: boolean | null = null;
 let isolatedHandler: unknown = null;
 
@@ -19,6 +20,16 @@ export function registerPdfWorkerApp(app: App): void {
   registeredApp = app;
   workerCode = null;
   workerLoadPromise = null;
+  activePdfCount = 0;
+}
+
+/** 只读诊断快照：确认无活跃 PDF 时已释放 workerCode 与 workerLoadPromise。 */
+export function getPdfWorkerMemoryState(): { hasWorkerCode: boolean; hasLoadPromise: boolean; activePdfCount: number } {
+  return {
+    hasWorkerCode: workerCode !== null,
+    hasLoadPromise: workerLoadPromise !== null,
+    activePdfCount,
+  };
 }
 
 /** 并发安全的单飞惰性读取：首次调用读盘一次，失败自动清空 Promise 允许后续重试。 */
@@ -118,40 +129,58 @@ function prepareIsolatedFallback(): void {
 
 export async function loadPdf(data: ArrayBuffer, signal?: AbortSignal): Promise<pdfjsLib.PDFDocumentProxy> {
   if (signal?.aborted) throw abortError();
-  await ensureWorkerCode();
-  if (signal?.aborted) throw abortError();
-  const nativeWorker = await tryWorker(signal);
-  if (signal?.aborted) { nativeWorker?.terminate(); throw abortError(); }
-  if (!nativeWorker) prepareIsolatedFallback();
-  // 3.11 随包声明把 port 错误地推断为 null，运行时支持标准 Worker。
-  const WorkerConstructor = pdfjsLib.PDFWorker as unknown as new (options: { port?: Worker }) => pdfjsLib.PDFWorker;
-  const worker = nativeWorker ? new WorkerConstructor({ port: nativeWorker }) : new WorkerConstructor({});
+  activePdfCount++;
+  let released = false;
+  const releasePdfRef = () => {
+    if (released) return;
+    released = true;
+    if (activePdfCount > 0) activePdfCount--;
+    if (activePdfCount === 0) {
+      workerCode = null;
+      workerLoadPromise = null;
+    }
+  };
+  let nativeWorker: Worker | null = null;
+  let worker: pdfjsLib.PDFWorker | null = null;
   let cleaned = false;
   const cleanup = async () => {
     if (cleaned) return;
     cleaned = true;
-    try { await worker.destroy(); }
-    finally { nativeWorker?.terminate(); }
+    try { await worker?.destroy(); }
+    finally {
+      nativeWorker?.terminate();
+      releasePdfRef();
+    }
   };
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(data), worker,
-    cMapUrl: "ms-local://cmaps/", cMapPacked: true,
-    standardFontDataUrl: "ms-local://fonts/", useWorkerFetch: true,
-  });
-  const abort = () => { void loadingTask.destroy().catch(() => {}).finally(cleanup); };
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
   try {
-    const doc = await loadingTask.promise;
-    if (signal?.aborted) { await doc.destroy(); throw abortError(); }
-    const destroy = doc.destroy.bind(doc);
-    doc.destroy = async () => { try { await destroy(); } finally { await cleanup(); } };
-    return doc;
+    await ensureWorkerCode();
+    if (signal?.aborted) throw abortError();
+    nativeWorker = await tryWorker(signal);
+    if (signal?.aborted) throw abortError();
+    if (!nativeWorker) prepareIsolatedFallback();
+    // 3.11 随包声明把 port 错误地推断为 null，运行时支持标准 Worker。
+    const WorkerConstructor = pdfjsLib.PDFWorker as unknown as new (options: { port?: Worker }) => pdfjsLib.PDFWorker;
+    worker = nativeWorker ? new WorkerConstructor({ port: nativeWorker }) : new WorkerConstructor({});
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(data), worker,
+      cMapUrl: "ms-local://cmaps/", cMapPacked: true,
+      standardFontDataUrl: "ms-local://fonts/", useWorkerFetch: true,
+    });
+    const abort = () => { void loadingTask.destroy().catch(() => {}).finally(cleanup); };
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+      const doc = await loadingTask.promise;
+      if (signal?.aborted) { await doc.destroy(); throw abortError(); }
+      const destroy = doc.destroy.bind(doc);
+      doc.destroy = async () => { try { await destroy(); } finally { await cleanup(); } };
+      return doc;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   } catch (error) {
     await cleanup();
     throw error;
-  } finally {
-    signal?.removeEventListener("abort", abort);
   }
 }
 
