@@ -1,14 +1,14 @@
 /**
  * [INPUT]: 验收套件入口、运行模式、并发配置与公开套件下限。
  * [OUTPUT]: 套件日志、按注册表顺序汇总的三态验收结果、慢套件 Top-10 与 CI 摘要。
- * [POS]: 构建门禁与验收套件的统一分级并发调度入口（Stage 1 串行构建 + Stage 2 纯 Node 并发池 + Stage 3 浏览器受控并发 + 共享 esbuild 临时缓存）。
+ * [POS]: 构建门禁与验收套件的统一分级并发调度入口（Stage 1 串行构建 + Stage 2 纯 Node 并发池 + Stage 3 浏览器受控并发 + 按次独占 esbuild 临时缓存）。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {spawn} from "node:child_process";
-import {existsSync,realpathSync,rmSync} from "node:fs";
-import {appendFile,mkdir,readFile,writeFile} from "node:fs/promises";
+import {rmSync} from "node:fs";
+import {appendFile,mkdir,mkdtemp,readFile,writeFile} from "node:fs/promises";
 import {fileURLToPath,pathToFileURL} from "node:url";
-import {dirname,isAbsolute,join,resolve,relative,sep} from "node:path";
+import {join,resolve,relative,sep} from "node:path";
 import {availableParallelism,tmpdir} from "node:os";
 import {missingPrivateFixture,missingPrivateFixtureExitCode,privateFixture,requirePrivateFixture} from "./verify/fixtures.mjs";
 const root=fileURLToPath(new URL("../",import.meta.url));
@@ -270,36 +270,6 @@ if(publicRun&&!selected.length){
   }
 }
 
-function resolveCanonicalPath(target){
-  const absolute=resolve(target);
-  let cursor=absolute;
-  while(!existsSync(cursor)){
-    const parent=dirname(cursor);
-    if(parent===cursor)return absolute;
-    cursor=parent;
-  }
-  return join(realpathSync(cursor),relative(cursor,absolute));
-}
-
-function isStrictlyInside(target,base){
-  const rel=relative(base,target);
-  return Boolean(rel)&&!rel.startsWith("..")&&!isAbsolute(rel);
-}
-
-function resolveManagedBuildCacheDir(){
-  if(replay)return null;
-  const defaultCacheDir=join(outDir,".esbuild-cache");
-  const rawOverride=process.env.MARGINSTUDY_VERIFY_BUILD_CACHE?.trim();
-  if(!rawOverride)return defaultCacheDir;
-  const candidate=resolveCanonicalPath(resolve(root,rawOverride));
-  const managedRoots=[resolveCanonicalPath(outDir),resolveCanonicalPath(tmpdir())];
-  if(existsSync("/tmp"))managedRoots.push(resolveCanonicalPath("/tmp"));
-  if(!managedRoots.some(base=>isStrictlyInside(candidate,base))){
-    throw new Error(`拒绝使用受管临时根之外的 MARGINSTUDY_VERIFY_BUILD_CACHE：${rawOverride}（解析为 ${candidate}）`);
-  }
-  return candidate;
-}
-
 const defaultNodeConcurrency=Math.max(1,availableParallelism()-1);
 const nodeConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
@@ -318,11 +288,18 @@ const result={
   suites:[],
 };
 const executable=replay?"python3":process.execPath;
-const buildCacheDir=resolveManagedBuildCacheDir();
-if(buildCacheDir)await mkdir(buildCacheDir,{recursive:true});
-const env=replay
-  ?{...process.env,MARGINSTUDY_EVIDENCE_DIR:privateFixture(""),MARGINSTUDY_REPLAY_REPORT_DIR:outDir}
-  :{...process.env,MARGINSTUDY_VERIFY_BUILD_CACHE:buildCacheDir};
+if(process.env.MARGINSTUDY_VERIFY_BUILD_CACHE){
+  console.warn("WARN: 忽略外部 MARGINSTUDY_VERIFY_BUILD_CACHE，改用本次运行独占的临时缓存目录");
+}
+const buildCacheDir=replay?null:await mkdtemp(join(outDir,".esbuild-cache-"));
+const env={...process.env};
+delete env.MARGINSTUDY_VERIFY_BUILD_CACHE;
+if(replay){
+  env.MARGINSTUDY_EVIDENCE_DIR=privateFixture("");
+  env.MARGINSTUDY_REPLAY_REPORT_DIR=outDir;
+} else {
+  env.MARGINSTUDY_VERIFY_BUILD_CACHE=buildCacheDir;
+}
 
 const activeChildren=new Set();
 let terminating=false;
