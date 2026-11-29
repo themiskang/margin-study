@@ -27,7 +27,7 @@ const minExpectedGroups = onlyPenEraser ? (pdfEraser ? 2 : 1) : 245;
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-reader-")));
 const reportPath = join(temporary, "results.json");
 const pollLogPath = join(temporary, "acceptance-poll.log");
-const READY_TIMEOUT_MS = 120_000;
+const READY_TIMEOUT_MS = process.env.MARGINSTUDY_BROWSER === "ego" ? 300_000 : 120_000;
 const POLL_INTERVAL_MS = 250;
 for (const name of ["harness", "obsidian", "fakePdf", "fakeMammoth", "anchorCases", "recallCases", "readerCases", "speechCases", "penCases", "notebookCases", "layerCases", "documentNotebookCases", "pageCollectionCases", "overlayCases", "cropCases", "pageEditCases", "pdfExportCases", "extendCases"]) {
   let source = (await readFile(join(fixtureRoot, name + ".txt"), "utf8")).replaceAll("__PROJECT__", () => project);

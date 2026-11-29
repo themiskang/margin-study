@@ -275,9 +275,10 @@ const nodeConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
   defaultNodeConcurrency,
 );
+const defaultBrowserConcurrency=process.env.MARGINSTUDY_BROWSER==="ego"?1:3;
 const browserConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_BROWSER_CONCURRENCY,
-  3,
+  defaultBrowserConcurrency,
 );
 const result={
   startedAt:new Date().toISOString(),

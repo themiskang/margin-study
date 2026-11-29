@@ -48,7 +48,7 @@ export async function runSpeechAcceptance({test,assert,wait,plugin,add,app,selec
    assert(await html.speech.start('selection'),'long selection rejected');assert(engine.current.text.includes('长选区正文'),'wrong selection');window.getSelection()!.removeAllRanges();
    await html.loadFileByPath('speech-other.html');assert(!engine.current&&html.speech.session.state.status==='stopped','HTML switch kept speaking');
    await pdf.loadFileByPath('speech.pdf');assert(await pdf.speech.start(),'PDF full text failed');
-   for(let i=0;i<3;i++){assert(engine.current.text.includes('Spoken page '+(i+1)),'PDF page order');assert(pdf.getState().position.page===i+1,'spoken page did not follow source position');engine.finish();await wait(35);}
+   for(let i=0;i<3;i++){assert(engine.current.text.includes('Spoken page '+(i+1)),'PDF page order');assert(pdf.getState().position.page===i+1,'spoken page did not follow source position');engine.finish();if(i<2){for(let t=0;t<50&&!engine.current;t++)await wait(10);}else{for(let t=0;t<50&&pdf.speech.session.state.status!=='finished';t++)await wait(10);}}
    assert(pdf.speech.session.state.status==='finished','PDF did not finish');
    await word.loadFileByPath('speech.docx');assert(await word.speech.start()&&engine.current.text==='Word spoken body','Word speech missing');
    await html.onClose();assert(engine.current.text==='Word spoken body','closing idle reader stopped Word owner');

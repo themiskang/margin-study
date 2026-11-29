@@ -37,7 +37,9 @@ const page1Html = `<!doctype html>
   <button style="display:none" onclick="window.__hits.push('hidden-save')">保存</button>
   <button id="visible-save" onclick="window.__hits.push('visible-save')">保存</button>
 
-  <button id="outside-action" onclick="window.__hits.push('outside-action');window.__lastActionHit={id:this.id,rect:this.getBoundingClientRect().toJSON()}">操作</button>
+  <div class="action-row">
+    <button id="outside-action" onclick="window.__hits.push('outside-action');window.__lastActionHit={id:this.id,rect:this.getBoundingClientRect().toJSON()}">操作</button>
+  </div>
   <div class="ms-modal">
     <button id="modal-action" onclick="window.__hits.push('modal-action');window.__lastActionHit={id:this.id,rect:this.getBoundingClientRect().toJSON()}">操作</button>
   </div>
@@ -90,6 +92,7 @@ const server = createServer((req, res) => {
 });
 await new Promise(done => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const localhostOrigin = `http://localhost:${server.address().port}`;
 const session = `marginstudy-ego-parity-${process.pid}`;
 const syncSession = `marginstudy-ego-parity-sync-${process.pid}`;
 const browser = (...args) => runBrowser(session, ...args);
@@ -147,6 +150,21 @@ try {
     assert.equal(env3.focused, true);
   });
 
+  // 3b. localhost origin enforces DPR=1 and exact viewport dimensions (compensating any host zoom)
+  await browser("open", `${localhostOrigin}/page2`);
+  await browser("wait", "--fn", "window.__page2 === true");
+  const envLocalhost = await evalJson(
+    "({w: innerWidth, h: innerHeight, dpr: devicePixelRatio, light: matchMedia('(prefers-color-scheme: light)').matches, dark: matchMedia('(prefers-color-scheme: dark)').matches, focused: document.hasFocus()})",
+  );
+  check("localhost origin enforces exact viewport, DPR=1, light theme, and focus", () => {
+    assert.equal(envLocalhost.w, 1512);
+    assert.equal(envLocalhost.h, 851);
+    assert.equal(envLocalhost.dpr, 1);
+    assert.equal(envLocalhost.light, true);
+    assert.equal(envLocalhost.dark, false);
+    assert.equal(envLocalhost.focused, true);
+  });
+
   // Return to page 1 for command & interaction parity
   await browser("open", origin);
   await browser("wait", "--fn", "window.__ready === true");
@@ -197,6 +215,7 @@ try {
         height: roleState.expectedRect.height,
       },
     );
+    assert.equal(roleState.hit.rect.x, 12, `expected normalized x=12, got ${roleState.hit.rect.x}`);
     console.log(
       `  find-role-hit: backend=${isEgo ? "ego" : "agent-browser"} id=${roleState.hit.id} rect=${JSON.stringify({ x: roleState.hit.rect.x, y: roleState.hit.rect.y, width: roleState.hit.rect.width, height: roleState.hit.rect.height })}`,
     );
