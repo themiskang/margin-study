@@ -80,6 +80,7 @@ export class ExtendNotes {
   private imageClipboard?:{token:string;noteId:string;record:NonNullable<PdfExtendNote["images"]>[number];height:number;path:string|null;notebook:string;cut:boolean};
   private pendingTextCut?:{noteId:string;record:NonNullable<PdfExtendNote["textBoxes"]>[number];path:string|null;notebook:string};
   private textBoxEditors=new Map<string,{page:number;dispose:()=>void}>();
+  private session = 0;
   constructor(private reader: ReaderView) {}
   private meta() { return notebookMeta(this.reader.plugin.store.getDocMeta(this.reader.getFilePath() ?? "")); }
   notes(): PdfExtendNote[] { return structuredClone(this.meta().pdfExtendNotes ?? []); }
@@ -118,7 +119,7 @@ export class ExtendNotes {
     this.pending = this.reader.refreshExtendLayout();
     return this.pending;
   }
-  reset(): void { this.closeSpeech?.();this.closeSpeech=undefined;this.imageClipboard=undefined; this.pendingTextCut=undefined; this.closeMenu?.();this.imageRequest?.abort();this.imageInput?.remove();this.imageInput=null; this.cancelDrag?.(); for (const page of new Set([...this.pens.values()].map(value=>value.page))) this.releasePage(page); this.placing = false; this.popupId = null; this.fingerprint = ""; this.layoutFingerprint = ""; }
+  reset(): void { this.session++; const close = this.closeEditor; this.closeEditor = null; this.editingId = null; close?.(); this.closeSpeech?.();this.closeSpeech=undefined;this.imageClipboard=undefined; this.pendingTextCut=undefined; this.closeMenu?.();this.imageRequest?.abort();this.imageInput?.remove();this.imageInput=null; this.cancelDrag?.(); for (const page of new Set([...this.pens.values()].map(value=>value.page))) this.releasePage(page); this.placing = false; this.popupId = null; this.fingerprint = ""; this.layoutFingerprint = ""; }
   releasePage(page: number): void { for(const [id,value] of [...this.textBoxEditors])if(value.page===page){value.dispose();this.textBoxEditors.delete(id);} for(const [id,value] of [...this.imageEditors])if(value.page===page){value.dispose();this.imageEditors.delete(id);} for (const [id,value] of [...this.pens]) if (value.page===page) { this.pens.delete(id); value.controller.destroy(); } }
   syncHandwriting(): void {
     const mode = this.reader.getHandwritingMode();
@@ -142,9 +143,9 @@ export class ExtendNotes {
     if (fitted && !this.reader.isFittedToWidth()) await this.reader.fitWidth();
   }
   async create(page: number, anchor: { x: number; y: number }, sourceAnnId?: string, placement?: "margin"): Promise<string> {
-    const path = this.reader.getFilePath(), notebook = this.reader.getDocumentNotebookId();
+    const path = this.reader.getFilePath(), notebook = this.reader.getDocumentNotebookId(), session = this.session;
     await this.finish();
-    if (path !== this.reader.getFilePath() || notebook !== this.reader.getDocumentNotebookId()) throw new Error("文档或笔记本已切换，留白操作已取消");
+    if (this.session !== session || path !== this.reader.getFilePath() || notebook !== this.reader.getDocumentNotebookId()) throw new Error("文档或笔记本已切换，留白操作已取消");
     const existing = sourceAnnId && this.notes().find(note => note.sourceAnnId === sourceAnnId);
     if (existing) { this.popupId = existing.id; this.render(page); this.edit(existing.id); return existing.id; }
     const pageId = this.reader.getPdfPageId(page);
@@ -152,7 +153,9 @@ export class ExtendNotes {
     const note: PdfExtendNote = { id: uid("extend"), pageId, ...(sourceAnnId ? {sourceAnnId} : {}), ...(placement?{placement}:{}), anchor: { x: Math.max(0, Math.min(1, anchor.x)), y: Math.max(0, Math.min(1, anchor.y)) }, height: 90, text: "", createdAt: new Date().toISOString() };
     if(sourceAnnId&&this.noteCard(note)?.back?.trim())note.separateCardText=true;
     this.popupId = this.mode() === "collapse" ? note.id : null;
-    await this.replace(note.id, note, "添加留白"); this.edit(note.id); return note.id;
+    await this.replace(note.id, note, "添加留白");
+    if (this.session !== session || path !== this.reader.getFilePath() || notebook !== this.reader.getDocumentNotebookId() || !this.reader.getScrollContainer()?.isConnected) return note.id;
+    this.edit(note.id); return note.id;
   }
   async update(id: string, patch: Partial<Pick<PdfExtendNote, "anchor" | "height" | "text" | "runs" | "collapsed" | "ink" | "color" | "tags" | "images" | "textBoxes" | "translation">>): Promise<void> {
     const before = this.notes().find(note => note.id === id); if (!before) return;
@@ -661,6 +664,7 @@ export class ExtendNotes {
   }
   private editTextBox(id:string,boxId?:string,point?:{x:number;y:number}):void {
     this.closeEditor?.();this.closeEditor=null;
+    if(!this.reader.getFilePath()||!this.reader.getScrollContainer()?.isConnected)return;
     const note=this.notes().find(note=>note.id===id);if(!note)return;
     const old=note.textBoxes?.find(box=>box.id===boxId);
     if(boxId&&!old)return;
@@ -687,6 +691,7 @@ export class ExtendNotes {
   private edit(id: string): void {
     if (this.editingId === id && this.closeEditor) return;
     this.closeEditor?.(); this.closeEditor = null;
+    if (!this.reader.getFilePath() || !this.reader.getScrollContainer()?.isConnected) return;
     const note = this.notes().find(note => note.id === id); if (!note) return;
     const path = this.reader.getFilePath(), notebook = this.reader.getDocumentNotebookId(); this.editingId = id;
     this.closeEditor = openInlineTextEditor({ scroll: this.reader.getScrollContainer(), label: "留白文字", textClass: "ms-extend-text", fontScale: () => this.reader.getScale() * extendTextScale(note),

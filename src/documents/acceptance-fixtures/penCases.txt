@@ -19,6 +19,7 @@ import { exportExtendCard } from '__PROJECT__/src/pdf/extendExport';
 import { flattenPdfAnnotations } from '__PROJECT__/src/pdf/exportAnnotations';
 
 function pointer(overlay:SVGSVGElement,host:HTMLElement,type:string,x:number,y:number,extra:any={}){
+ if(!overlay||!host)throw new Error('pen pointer target missing for '+type);
  const bounds=host.getBoundingClientRect();overlay.dispatchEvent(new PointerEvent(type,{clientX:bounds.left+x*bounds.width,clientY:bounds.top+y*bounds.height,pointerId:1,button:0,isPrimary:true,bubbles:true,...extra}));
 }
 function drag(overlay:SVGSVGElement,host:HTMLElement,points:number[][]){pointer(overlay,host,'pointerdown',...points[0] as [number,number]);for(const [x,y] of points.slice(1))pointer(overlay,host,'pointermove',x,y);pointer(overlay,host,'pointerup',...points[points.length-1] as [number,number]);}
@@ -41,12 +42,21 @@ async function recordStrokeStyles(action:()=>Promise<unknown>){
  Object.defineProperty(prototype,'strokeStyle',{...descriptor,set(value){values.push(value);descriptor.set!.call(this,value);}});
  try{await action();return values;}finally{Object.defineProperty(prototype,'strokeStyle',descriptor);}
 }
+async function waitForPen(check:()=>any,wait:(ms:number)=>Promise<void>,label:string,timeoutMs=3000){
+ const deadline=performance.now()+timeoutMs;
+ while(!check()&&performance.now()<deadline)await wait(10);
+ const result=check();
+ if(!result)throw new Error('Pen condition did not settle: '+label);
+ return result;
+}
 async function openReader(path:string,p:any){const view:any=new RealReaderView({app:p.app} as any,p);await view.onOpen();await view.loadFileByPath(path);await view.renderPage(1);return view;}
 async function drawPermanent(view:any,p:any,points:number[][],wait:any){
- view.setHandwritingMode('pen');const host=pageHost(view),overlay=host.querySelector<SVGSVGElement>('.ms-pen-overlay')!;drag(overlay,host,points);await wait(20);view.setHandwritingMode('off');await p.store.flush();
+ view.setHandwritingMode('pen');const host=pageHost(view),overlay=await waitForPen(()=>host.querySelector<SVGSVGElement>('.ms-pen-overlay'),wait,'permanent pen overlay');const before=(await p.store.loadAnnotations(view.getFilePath())).length;drag(overlay,host,points);for(let i=0;i<150&&(await p.store.loadAnnotations(view.getFilePath())).length<=before;i++)await wait(10);view.setHandwritingMode('off');await p.store.flush();
 }
-export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlController}:any){
+export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlController,onlyEraser=false}:any){
  /* PDF eraser cases */
+ /* Word eraser cases */
+ if(onlyEraser)return;
  await test('Colorless ink previews use black instead of stale canvas or invalid SVG color',async()=>{
   const stroke=[[{x:.2,y:.5},{x:.8,y:.5}]];
   const preview=(DocumentNavigation.prototype as any).inkPreview({strokes:stroke});
@@ -278,20 +288,23 @@ export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlCont
    act(bar,'颜色').click();
    const palette=a.body.querySelector<HTMLButtonElement>('.ms-pen-color-palette')!;
    assert(palette&&!palette.hidden,'colour palette did not open from the toolbar');
-   palette.querySelector<HTMLButtonElement>('[data-color="#1e88e5"]')!.click();await wait(20);
+   palette.querySelector<HTMLButtonElement>('[data-color="#1e88e5"]')!.click();
+   for(let i=0;i<150&&(await annotations())[0]?.color!=='#1e88e5';i++)await wait(10);
    let anns=await annotations();
    assert(anns.length===2&&anns[0].color==='#1e88e5'&&anns[1].color==='#000000','colour action hit unselected ink or missed the selection');
    a.ann.undoPenChange();anns=await annotations();assert(anns[0].color==='#000000','colour undo did not restore the original colour');
    a.ann.redoPenChange();anns=await annotations();assert(anns[0].color==='#1e88e5','colour redo did not reapply the colour');
    bar=await relasso(top);act(bar,'复制').click();
-   overlay().dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));await wait(20);
+   overlay().dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));
+   for(let i=0;i<150&&(await annotations()).length<3;i++)await wait(10);
    anns=await annotations();assert(anns.length===3,'copy and paste did not add the selected ink');
    bar=await relasso(bottom);act(bar,'删除').click();anns=await annotations();
    assert(anns.length===2,'delete action did not remove only the selected ink');
    bar=await relasso(top);act(bar,'剪切').click();anns=await annotations();
    assert(anns.length===0,'cut action did not remove the selected ink');
    a.ann.setHandwritingMode('off');a.ann.setHandwritingMode('lasso');
-   overlay().dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));await wait(20);
+   overlay().dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));
+   for(let i=0;i<150&&(await annotations()).length<1;i++)await wait(10);
    anns=await annotations();assert(anns.length===1&&anns[0].strokes.length===2,'paste after cut did not restore the cut ink');
   }finally{await a.close();}
  });
@@ -307,8 +320,10 @@ export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlCont
    assert(layer.querySelector('path')!.getAttribute('stroke')==='#000000','missing SVG ink colour did not render black');
    a.ann.setHandwritingMode('lasso');const overlay=a.body.querySelector<SVGSVGElement>('.ms-pen-overlay')!;
    drag(overlay,a.body,[[.05,.1],[.55,.1],[.55,.3],[.05,.3],[.05,.1]]);
-   a.body.querySelector<HTMLButtonElement>('.ms-pen-selection-toolbar [aria-label="颜色"]')!.click();
-   a.body.querySelector<HTMLButtonElement>('[data-color="#1e88e5"]')!.click();await wait(20);
+   const colorBtn=await waitForPen(()=>a.body.querySelector<HTMLButtonElement>('.ms-pen-selection-toolbar [aria-label="颜色"]'),wait,'legacy ink color button');
+   colorBtn.click();
+   const swatch=await waitForPen(()=>a.body.querySelector<HTMLButtonElement>('[data-color="#1e88e5"]'),wait,'legacy ink color swatch');
+   swatch.click();await waitForPen(()=>ann.color==='#1e88e5',wait,'legacy ink colour change');
    assert(ann.color==='#1e88e5','legacy ink colour change failed');
    a.ann.undoPenChange();assert(ann.color===undefined,'legacy ink undo did not restore undefined');
    a.ann.redoPenChange();assert(ann.color==='#1e88e5','legacy ink redo failed');
@@ -351,7 +366,7 @@ export async function runPenAcceptance({test,assert,wait,plugin,add,app,htmlCont
  await test('[G1-A INK-02] Vanish ink is visible at once, stays out of document data, and expires without removing permanent ink',async()=>{
   const path='g1-ink-02-expiry.pdf';add(path,{bytes:await makePdf()});const p=plugin(),view=await openReader(path,p);
   try{await drawPermanent(view,p,[[.15,.7],[.55,.7]],wait);const before=JSON.stringify(await p.store.loadAnnotations(path)),host=pageHost(view),{overlay}=openVanishPen(view,assert);assert(!temporaryPaths(host).length,'temporary ink existed before drawing');
-   drag(overlay,host,[[.2,.3],[.55,.3]]);await wait(10);assert(temporaryPaths(host).length===1,'vanish stroke is not visible immediately');assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke was written as permanent document data');assert(rasterInk(host),'existing permanent ink disappeared when vanish pen was enabled');
+   drag(overlay,host,[[.2,.3],[.55,.3]]);await waitForPen(()=>temporaryPaths(host).length===1,wait,'vanish stroke visible');assert(temporaryPaths(host).length===1,'vanish stroke is not visible immediately');assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke was written as permanent document data');assert(rasterInk(host),'existing permanent ink disappeared when vanish pen was enabled');
    await wait(4200);assert(!temporaryPaths(host).length,'vanish stroke did not clear after about four seconds');assert(rasterInk(host),'temporary expiry removed permanent ink');await p.store.flush();assert(JSON.stringify(await p.store.loadAnnotations(path))===before,'vanish stroke changed document data after expiry');
   }finally{await view.onClose();view.containerEl.remove();closeHandwritingSettings();}
  });

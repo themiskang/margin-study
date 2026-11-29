@@ -19,6 +19,10 @@ const project = await realpath(resolve(here, "../.."));
 const { runBrowser } = await import(pathToFileURL(join(project, "scripts/verify/ego-harness.mjs")).href);
 const fixtureRoot = join(here, "acceptance-fixtures");
 const pdfEraser = process.env.MARGINSTUDY_READER_PDF_ERASER === "1";
+const wordEraser = process.env.MARGINSTUDY_READER_WORD_ERASER === "1";
+const onlyPenEraser = process.env.MARGINSTUDY_READER_ONLY_PEN_ERASER === "1";
+const suiteLabel = onlyPenEraser ? (pdfEraser ? "pdf-hw-eraser" : wordEraser ? "word-hw-eraser" : "pen-eraser") : "reader";
+const minExpectedGroups = onlyPenEraser ? (pdfEraser ? 2 : 1) : 245;
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-reader-")));
 const reportPath = join(temporary, "results.json");
 const pollLogPath = join(temporary, "acceptance-poll.log");
@@ -26,12 +30,21 @@ const READY_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 250;
 for (const name of ["harness", "obsidian", "fakePdf", "fakeMammoth", "anchorCases", "recallCases", "readerCases", "speechCases", "penCases", "notebookCases", "layerCases", "documentNotebookCases", "pageCollectionCases", "overlayCases", "cropCases", "pageEditCases", "pdfExportCases", "extendCases"]) {
   let source = (await readFile(join(fixtureRoot, name + ".txt"), "utf8")).replaceAll("__PROJECT__", () => project);
-  if (name === "penCases" && pdfEraser) {
-    const marker = "/* PDF eraser cases */";
-    const sections = source.split(marker);
-    if (sections.length !== 2) throw new Error("PDF eraser fixture marker must occur once in penCases");
-    const cases = await readFile(join(project, "src/pdf/hw-eraser-fixture.txt"), "utf8");
-    source = sections.join(cases);
+  if (name === "penCases" && (pdfEraser || wordEraser)) {
+    if (pdfEraser) {
+      const marker = "/* PDF eraser cases */";
+      const sections = source.split(marker);
+      if (sections.length !== 2) throw new Error("PDF eraser fixture marker must occur once in penCases");
+      const cases = await readFile(join(project, "src/pdf/hw-eraser-fixture.txt"), "utf8");
+      source = sections.join(cases);
+    }
+    if (wordEraser) {
+      const marker = "/* Word eraser cases */";
+      const sections = source.split(marker);
+      if (sections.length !== 2) throw new Error("Word eraser fixture marker must occur once in penCases");
+      const cases = await readFile(join(project, "src/word/hw-eraser-fixture.txt"), "utf8");
+      source = sections.join(cases);
+    }
   }
   const labels = [["Add Blank Page","添加空白页"],["Add Page From Files","从文件添加页面"],["Add Page From Photos","从相册添加页面"],["Add Page From Camera","拍照添加页面"],["Rotate Page","旋转页面"],["Add Selected","添加所选"],["Add All","全部添加"],["Close PDF Page Picker","关闭 PDF 选页"],["Cancel Camera","取消拍照"],["Capture Page","拍摄页面"],["Camera Device","相机设备"],["Done","完成"]];
   for (const [before, after] of labels) source = source.replaceAll(`aria-label="${before}"`, `aria-label="${after}"`);
@@ -49,6 +62,7 @@ await copyFile(join(project, "src/styles/styles-reader.css"), join(temporary, "s
 await copyFile(join(project, "pdf.worker.js"), join(temporary, "pdf.worker.js"));
 await writeFile(join(temporary,"unused-network.ts"), "export function request(){throw new Error('AI network is outside isolated reader fixture');}");
 await build({ entryPoints: [join(temporary, "harness.ts")], bundle: true, platform: "browser", format: "iife", target: "chrome120",
+  define: { __ONLY_PEN_ERASER__: JSON.stringify(onlyPenEraser), __PDF_ERASER__: JSON.stringify(pdfEraser), __WORD_ERASER__: JSON.stringify(wordEraser) },
   outfile: join(temporary, "harness.js"), external: ["canvas"], plugins: [{ name: "isolated-test-adapters", setup(builder) {
     builder.onResolve({ filter: /^marginstudy-real-reader$/ }, () => ({ path: "real-reader", namespace: "real-reader" }));
     builder.onLoad({ filter: /.*/, namespace: "real-reader" }, async () => ({
@@ -122,12 +136,25 @@ async function failResultStructure(problems, observed) {
 let result;
 let problems = ["result (not read yet)"];
 try {
-  try { await browser("open", pageOrigin); }
-  catch (error) { notePoll(`open failed: ${String(error?.stderr || error?.message || error)}`); }
+  let openError = null;
+  for (let openAttempt = 1; openAttempt <= 3; openAttempt++) {
+    try {
+      await browser("open", pageOrigin);
+      openError = null;
+      break;
+    } catch (error) {
+      openError = error;
+      notePoll(`open attempt ${openAttempt} failed: ${String(error?.stderr || error?.message || error)}`);
+      if (openAttempt < 3) await sleep(openAttempt * 300);
+    }
+  }
+  if (openError) {
+    problems = [`open (browser failed to open ${pageOrigin} after 3 attempts: ${String(openError?.stderr || openError?.message || openError)})`];
+  }
   const deadline = Date.now() + READY_TIMEOUT_MS;
   let attempts = 0;
   // 条件轮询：只有 done === true 且 results 为非空数组时才统计；不使用固定等待。
-  while (Date.now() < deadline) {
+  while (!openError && Date.now() < deadline) {
     attempts++;
     try {
       const raw = (await browser("eval", "({url:location.href,done:window.done,fatal:window.fatal,results:window.results})")).stdout.trim();
@@ -183,10 +210,13 @@ try {
         await browser("screenshot", previewPath);
         console.log(`Synthetic preview: ${previewPath}`);
       }
-      console.log(`${report.results.length - failed.length}/${report.results.length} reader acceptance groups passed`);
+      console.log(`${report.results.length - failed.length}/${report.results.length} ${suiteLabel} acceptance groups passed`);
       console.log(`Results: ${reportPath}`);
       console.log(`Temporary harness: ${temporary}`);
-      if (!report.done || report.fatal || failed.length || report.unexpectedAutomaticResources.length) {
+      if (report.results.length < minExpectedGroups) {
+        console.error(JSON.stringify({ error: `${suiteLabel} executed fewer groups than required`, executed: report.results.length, minExpectedGroups }, null, 2));
+        process.exitCode = 1;
+      } else if (!report.done || report.fatal || failed.length || report.unexpectedAutomaticResources.length) {
         console.error(JSON.stringify({ fatal: report.fatal, failed, unexpectedAutomaticResources: report.unexpectedAutomaticResources }, null, 2));
         process.exitCode = 1;
       }

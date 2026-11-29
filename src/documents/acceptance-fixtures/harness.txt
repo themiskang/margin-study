@@ -25,6 +25,9 @@ import { runPageEditAcceptance } from './pageEditCases';
 import { runPdfExportAcceptance } from './pdfExportCases';
 import { runExtendAcceptance } from './extendCases';
 
+declare const __ONLY_PEN_ERASER__: boolean;
+declare const __PDF_ERASER__: boolean;
+
 const results: any[] = []; (window as any).results=results; (window as any).notices=notices;
 const wait=(ms=0)=>new Promise<void>(r=>setTimeout(r,ms));
 function assert(value:any, message:string){if(!value)throw new Error(message);}
@@ -81,6 +84,12 @@ class ControlledObserver{constructor(public cb:any){}observe(){}unobserve(){}dis
 (window as any).readerOverlayShowcase=()=>overlayShowcase({plugin,add,app,wait});
 
 async function main(){
+if (__ONLY_PEN_ERASER__) {
+ if (__PDF_ERASER__) await realPdf.initPdfWorker(app);
+ await runPenAcceptance({test,assert,wait,plugin,add,app,htmlController,onlyEraser:true});
+ (window as any).done=true;const failed=results.filter(r=>!r.passed);document.querySelector('#summary')!.textContent=`${results.length-failed.length}/${results.length} acceptance checks passed`;
+ return;
+}
 await test('Scanned pages run OCR only on explicit request and discard an obsolete result',async()=>{
   const oldRequire=(window as any).require;let calls=0,finish:any,hold=false;
   (window as any).require=(name:string)=>name==='child_process'?{execFile:(_bin:string,args:string[],_opts:any,done:any)=>{if(args[0]==='--version'){done(null,'Swift');return;}calls++;if(hold)finish=done;else done(null,JSON.stringify([{text:'Recognized',x:.1,y:.1,w:.2,h:.1,conf:1}]));}}:name==='fs'?{promises:{writeFile:async()=>{},unlink:async()=>{}}}:name==='path'?{join:(...parts:string[])=>parts.join('/')}:name==='os'?{tmpdir:()=>'/tmp'}:undefined;
@@ -140,7 +149,7 @@ await test('Denied, absent and busy microphone requests leave learning files unt
 });
 await test('Failed voice storage keeps the captured bytes for an explicit retry',async()=>{
  const create=app.vault.createBinary;let attempts=0;app.vault.createBinary=async(...args:any[])=>{if(++attempts===1)throw new Error('temporary disk failure');return create(...args);};
- try{const saving=saveVoiceBlob(app,'voice-retry.html',new Blob(['KEEP THIS AUDIO'],{type:'audio/webm'}));void saving.catch(()=>{});await wait(40);const retry=document.querySelector('[aria-label="重试保存录音"]') as HTMLButtonElement;assert(retry,'failed save offered no retry');retry.click();const path=await saving;assert(new TextDecoder().decode(await app.vault.readBinary(app.vault.getAbstractFileByPath(path)))==='KEEP THIS AUDIO','retry discarded audio');}
+ try{const saving=saveVoiceBlob(app,'voice-retry.html',new Blob(['KEEP THIS AUDIO'],{type:'audio/webm'}));void saving.catch(()=>{});let retry:HTMLButtonElement|null=null;for(let i=0;i<150&&!retry;i++){retry=document.querySelector('[aria-label="重试保存录音"]') as HTMLButtonElement|null;if(!retry)await wait(10);}assert(retry,'failed save offered no retry');retry!.click();const path=await saving;assert(new TextDecoder().decode(await app.vault.readBinary(app.vault.getAbstractFileByPath(path)))==='KEEP THIS AUDIO','retry discarded audio');}
  finally{app.vault.createBinary=create;}
 });
 await test('Refreshing OCR twice during an active render still rebuilds the visible page',async()=>{

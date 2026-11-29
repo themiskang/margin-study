@@ -6,4 +6,5 @@
  */
 process.env.MARGINSTUDY_READER_SESSION_PREFIX = `marginstudy-pdf-eraser-${process.pid}`;
 process.env.MARGINSTUDY_READER_PDF_ERASER = "1";
+process.env.MARGINSTUDY_READER_ONLY_PEN_ERASER = "1";
 await import("../documents/acceptance.mjs");
