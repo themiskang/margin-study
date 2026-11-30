@@ -773,17 +773,21 @@ body.theme-light .ms-study-workspace[data-reading-theme=white] .ms-workspace-too
 .ms-workspace-follow-selection-chevron { flex:none;display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;color:var(--ms-top-icon); }
 .ms-workspace-follow-selection-chevron svg { width:13px;height:13px;stroke-width:2; }
 .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { position:absolute;right:110px;top:27px;z-index:4;box-sizing:border-box;width:32px;min-width:32px;height:32px;min-height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center; }
-@container (max-width:1000px) {
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { right:10px;top:68px; }
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { right:110px;top:68px; }
+@container (width >= 890px) and (width < 1000px) {
+  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { left:10px;right:auto;top:27px;width:32px;height:32px; }
+  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { right:6px;top:27px;width:88px;min-width:88px;padding:0 7px;height:32px; }
 }
-@media (max-width:900px) and (min-height:600px) {
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { right:10px;top:calc(50vh + 49.5px); }
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { right:110px;top:calc(50vh + 49.5px); }
+@media (min-height: 600px) {
+  @container (width < 890px) {
+    .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { right:10px;top:calc(50vh + 49.5px); }
+    .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { display:none; }
+  }
 }
-@media (max-width:900px) and (height < 600px) {
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { display:none; }
-  .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { right:10px;top:68px; }
+@media (height < 600px) {
+  @container (width < 890px) {
+    .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection { display:none; }
+    .ms-study-workspace .ms-workspace-toolbar.has-scene-header button.ms-excerpt-destination { right:10px;top:68px; }
+  }
 }
 .ms-study-workspace:not(.has-scene-header) button.ms-workspace-follow-selection { align-self:center;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:94px;height:32px;min-height:32px;padding:0 10px;border:1px solid var(--ms-top-btn-border);border-radius:var(--radius-m,8px);background:var(--ms-top-btn-bg);box-shadow:none;color:var(--ms-top-text);font-size:12px;font-weight:500;cursor:pointer; }
 .ms-study-workspace:not(.has-scene-header) button.ms-workspace-follow-selection:hover { background:var(--ms-top-btn-hover-bg);color:var(--ms-top-text);box-shadow:none; }

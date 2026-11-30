@@ -286,6 +286,15 @@ async function initWorkspace() {
     content: "",
     binary: new TextEncoder().encode(JSON.stringify({ name: "Alpha", pages: 2 })).buffer,
   });
+  const longHtmlParas: string[] = [];
+  for (let i = 1; i <= 60; i++) {
+    longHtmlParas.push(
+      \`<p data-line="\${i}">第 \${String(i).padStart(2, "0")} 段：罪刑法定原则要求法无明文规定不为罪、法无明文规定不处罚，明确性原则与禁止类推解释共同构成现代刑法的基石；滚经顶栏下方与正文中部时应当可以正常选词、划词摘录与点击交互，绝不被悬浮控件截获任何指针事件，确保长文阅读全宽每一行文字均可自由拖选。</p>\`,
+    );
+  }
+  const longHtmlContent = \`<html><body><h1>刑法总则长文选词验证</h1>\${longHtmlParas.join("")}</body></html>\`;
+  const longHtml = new TFile("Long.html", longHtmlContent.length);
+  sources.set(longHtml.path, { file: longHtml, content: longHtmlContent });
 
   const events = new Map<string, Set<(...args: any[]) => void>>();
   const workspaceEvents = new Map<string, Set<(...args: any[]) => void>>();
@@ -375,7 +384,7 @@ async function initWorkspace() {
   await until(() => nav.querySelectorAll(".ms-document-outline-entry").length === TOC_ITEMS.length, "TOC entries did not render");
   await frame();
 
-  activeCtx = { app, store, plugin, view, root, reader, nav, set, delta, alpha };
+  activeCtx = { app, store, plugin, view, root, reader, nav, set, delta, alpha, longHtml };
   applyChromeTheme("light-normal");
   await frame();
   return { ok: true };
@@ -1238,13 +1247,32 @@ async function initWorkspace() {
     };
   },
 
+  setWorkspaceContainerWidth: async (widthPx: number | null) => {
+    const host = document.getElementById("fixtures")!;
+    host.style.width = widthPx == null ? "100vw" : \`\${widthPx}px\`;
+    await frame();
+    await frame();
+    return {
+      viewport: [window.innerWidth, window.innerHeight],
+      hostWidth: Number(host.getBoundingClientRect().width.toFixed(2)),
+    };
+  },
+
   inspectSceneDestNoHijack: async () => {
-    const { store, view, root, set } = activeCtx;
+    const { store, view, root, set, delta, alpha } = activeCtx;
     store.setStudyInterface(set.id, "scenes");
-    (view as any).state.auxiliary = "none";
-    (view as any).state.library = false;
-    (view as any).state.documentNavigation = false;
-    (view as any).state.cleanView = false;
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: true,
+      ratio: 0.5,
+      showTabs: true,
+      cleanView: false,
+    });
     (view as any).applyLayout();
     (view as any).drawToolbar();
     (view as any).drawTabs();
@@ -1274,59 +1302,556 @@ async function initWorkspace() {
       };
     };
 
+    const rootBox = toBox(root.getBoundingClientRect());
     const tb = root.querySelector<HTMLElement>(".ms-workspace-toolbar.has-scene-header");
+    const body = root.querySelector<HTMLElement>(".ms-workspace-body");
     const context = root.querySelector<HTMLElement>(".ms-workspace-context");
     const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination");
     const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection");
+    const handle = root.querySelector<HTMLElement>(".ms-clean-view-handle");
     const searchBtn = context?.querySelector<HTMLElement>('[aria-label="全局搜索"]') ?? null;
     const ctxButtons = [...(context?.querySelectorAll<HTMLElement>("button") ?? [])];
 
+    const containerWidth = rootBox.width;
     const headerHeight = tb ? Number(tb.getBoundingClientRect().height.toFixed(2)) : 999;
+    const bodyBox = body ? toBox(body.getBoundingClientRect()) : null;
     const ctxBox = context ? toBox(context.getBoundingClientRect()) : null;
-    const destBox = dest ? toBox(dest.getBoundingClientRect()) : null;
+    const destBox = dest && getComputedStyle(dest).display !== "none" ? toBox(dest.getBoundingClientRect()) : null;
     const followBox = follow && getComputedStyle(follow).display !== "none" ? toBox(follow.getBoundingClientRect()) : null;
+    const handleBox = handle && getComputedStyle(handle).display !== "none" ? toBox(handle.getBoundingClientRect()) : null;
 
-    const ctxDestOverlap = intersectArea(ctxBox, destBox);
-    const ctxFollowOverlap = intersectArea(ctxBox, followBox);
-    const destFollowOverlap = intersectArea(destBox, followBox);
-    const rightCenterDiff = destBox && followBox ? Number(Math.abs(destBox.centerY - followBox.centerY).toFixed(2)) : 0;
-    const rightGap = destBox && followBox ? Number((followBox.left - destBox.right).toFixed(2)) : 0;
+    const pairwiseOverlaps = {
+      ctxDest: intersectArea(ctxBox, destBox),
+      ctxFollow: intersectArea(ctxBox, followBox),
+      ctxHandle: intersectArea(ctxBox, handleBox),
+      destFollow: intersectArea(destBox, followBox),
+      destHandle: intersectArea(destBox, handleBox),
+      followHandle: intersectArea(followBox, handleBox),
+    };
+    const bodyOverlaps = {
+      ctxBody: intersectArea(ctxBox, bodyBox),
+      destBody: intersectArea(destBox, bodyBox),
+      followBody: intersectArea(followBox, bodyBox),
+    };
+
+    const ctxAboveBody = !!ctxBox && !!bodyBox && ctxBox.bottom <= bodyBox.top + 1;
+    const destAboveBody = !!destBox && !!bodyBox && destBox.bottom <= bodyBox.top + 1;
+    const followAboveBody = !!followBox && !!bodyBox && followBox.bottom <= bodyBox.top + 1;
+
+    const destLocalTop = destBox ? Number((destBox.top - rootBox.top).toFixed(2)) : 999;
+    const followLocalTop = followBox ? Number((followBox.top - rootBox.top).toFixed(2)) : 999;
+    const destLocalLeft = destBox ? Number((destBox.left - rootBox.left).toFixed(2)) : -999;
+    const followLocalRightInset = followBox ? Number((rootBox.right - followBox.right).toFixed(2)) : -999;
+    const rightCenterDiff = destBox && followBox ? Number(Math.abs(destBox.centerY - followBox.centerY).toFixed(2)) : 999;
+    const rightGap = destBox && followBox ? Number((followBox.left - destBox.right).toFixed(2)) : -999;
+
+    const tier = containerWidth >= 1000 ? "tier1" : containerWidth >= 890 ? "tier2" : "tier3";
+    const followLabelEl = follow?.querySelector<HTMLElement>(".ms-workspace-follow-selection-label") ?? null;
+    const followChevronEl = follow?.querySelector<HTMLElement>(".ms-workspace-follow-selection-chevron svg") ?? null;
+    const followLabelTruncated = followLabelEl ? followLabelEl.scrollWidth > followLabelEl.clientWidth + 1 : true;
+    const followChevronVisible = followChevronEl ? followChevronEl.getBoundingClientRect().width > 0 && followChevronEl.getBoundingClientRect().height > 0 : false;
+    const followSizeOk = !!followBox && followBox.width >= 88 && followBox.height >= 32;
+    const destSizeOk = !!destBox && Math.abs(destBox.width - 32) <= 0.5 && Math.abs(destBox.height - 32) <= 0.5;
+
+    let tierLayoutOk = false;
+    if (tier === "tier1") {
+      tierLayoutOk =
+        !!ctxBox &&
+        !!destBox &&
+        !!followBox &&
+        destBox.left > ctxBox.right &&
+        followBox.left > destBox.right &&
+        Math.abs(rightGap - 6) <= 0.5 &&
+        Math.abs(destLocalTop - 27) <= 1 &&
+        Math.abs(followLocalTop - 27) <= 1 &&
+        rightCenterDiff <= 1 &&
+        destSizeOk &&
+        followSizeOk &&
+        !followLabelTruncated &&
+        followChevronVisible;
+    } else if (tier === "tier2") {
+      tierLayoutOk =
+        !!ctxBox &&
+        !!destBox &&
+        !!followBox &&
+        destBox.right < ctxBox.left &&
+        followBox.left > ctxBox.right &&
+        Math.abs(destLocalLeft - 10) <= 1 &&
+        Math.abs(followLocalRightInset - 6) <= 1 &&
+        Math.abs(destLocalTop - 27) <= 1 &&
+        Math.abs(followLocalTop - 27) <= 1 &&
+        rightCenterDiff <= 1 &&
+        destSizeOk &&
+        followSizeOk &&
+        !followLabelTruncated &&
+        followChevronVisible;
+    }
 
     const searchHit = hitInfo(searchBtn);
     const destHit = hitInfo(dest);
-    const followHit = followBox ? hitInfo(follow) : { found: true, isHit: true, hitAria: "hidden-short-viewport", hitClass: "" };
+    const followHit = hitInfo(follow);
+    const handleHit = hitInfo(handle);
     const ctxButtonHits = ctxButtons.map((b) => ({
       ariaLabel: b.getAttribute("aria-label") || "",
       ...hitInfo(b),
     }));
     const allCtxButtonsHit = ctxButtonHits.length === 7 && ctxButtonHits.every((x) => x.isHit);
+    const zeroPairwise = Object.values(pairwiseOverlaps).every((v) => v === 0);
+    const zeroBodyOverlap = Object.values(bodyOverlaps).every((v) => v === 0);
 
     return {
       viewport: [window.innerWidth, window.innerHeight],
+      containerWidth,
+      tier,
       headerHeight,
+      rootBox,
+      bodyBox,
       ctxBox,
       destBox,
       followBox,
-      ctxDestOverlap,
-      ctxFollowOverlap,
-      destFollowOverlap,
+      handleBox,
+      destLocalTop,
+      followLocalTop,
+      destLocalLeft,
+      followLocalRightInset,
       rightCenterDiff,
       rightGap,
+      destSizeOk,
+      followSizeOk,
+      followLabelTruncated,
+      followChevronVisible,
+      tierLayoutOk,
+      pairwiseOverlaps,
+      bodyOverlaps,
+      ctxDestOverlap: pairwiseOverlaps.ctxDest,
+      ctxFollowOverlap: pairwiseOverlaps.ctxFollow,
+      destFollowOverlap: pairwiseOverlaps.destFollow,
+      ctxAboveBody,
+      destAboveBody,
+      followAboveBody,
       searchHit,
       destHit,
       followHit,
+      handleHit,
       allCtxButtonsHit,
       ctxButtonHits,
       passed:
         headerHeight <= 46 &&
-        ctxDestOverlap === 0 &&
-        ctxFollowOverlap === 0 &&
-        destFollowOverlap === 0 &&
-        rightCenterDiff <= 1 &&
+        zeroPairwise &&
+        zeroBodyOverlap &&
+        ctxAboveBody &&
+        destAboveBody &&
+        followAboveBody &&
+        tierLayoutOk &&
         searchHit.isHit &&
         allCtxButtonsHit &&
         destHit.isHit &&
-        followHit.isHit,
+        followHit.isHit &&
+        handleHit.isHit,
+    };
+  },
+
+  inspectTier3NarrowLayout: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: true,
+      ratio: 0.5,
+      showTabs: true,
+      cleanView: false,
+    });
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const hitInfo = (el: HTMLElement | null) => {
+      if (!el) return { found: false, isHit: false };
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return { found: true, isHit: false };
+      const cx = Math.min(window.innerWidth - 1, Math.max(1, r.left + r.width / 2));
+      const cy = Math.min(window.innerHeight - 1, Math.max(1, r.top + r.height / 2));
+      const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+      return { found: true, isHit: !!hit && (hit === el || el.contains(hit)) };
+    };
+
+    const tb = root.querySelector<HTMLElement>(".ms-workspace-toolbar.has-scene-header");
+    const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination");
+    const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection");
+    const context = root.querySelector<HTMLElement>(".ms-workspace-context");
+    const headerHeight = tb ? Number(tb.getBoundingClientRect().height.toFixed(2)) : 999;
+    const destDisplay = dest ? getComputedStyle(dest).display : "missing";
+    const followDisplay = follow ? getComputedStyle(follow).display : "missing";
+    const destBox = dest && destDisplay !== "none" ? toBox(dest.getBoundingClientRect()) : null;
+    const followBox = follow && followDisplay !== "none" ? toBox(follow.getBoundingClientRect()) : null;
+    const isTall = window.innerHeight >= 600;
+    const destHit = destBox ? hitInfo(dest) : { found: !!dest, isHit: false };
+    const followHit = followBox ? hitInfo(follow) : { found: !!follow, isHit: false };
+
+    const ctxRect = context?.getBoundingClientRect();
+    const ctxButtons = [...(context?.querySelectorAll<HTMLElement>("button") ?? [])];
+    let visibleCtxHits = 0;
+    let visibleCtxTotal = 0;
+    for (const b of ctxButtons) {
+      const r = b.getBoundingClientRect();
+      if (!ctxRect || r.width <= 0 || r.height <= 0) continue;
+      if (r.right <= ctxRect.left + 1 || r.left >= ctxRect.right - 1) continue;
+      visibleCtxTotal++;
+      const cx = Math.max(ctxRect.left + 2, Math.min(ctxRect.right - 2, r.left + r.width / 2));
+      const cy = r.top + r.height / 2;
+      const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+      if (hit && (hit === b || b.contains(hit))) visibleCtxHits++;
+    }
+
+    const passed = isTall
+      ? headerHeight <= 46 && destDisplay === "none" && followDisplay !== "none" && followHit.isHit && visibleCtxTotal > 0 && visibleCtxHits === visibleCtxTotal
+      : headerHeight <= 46 && followDisplay === "none" && destDisplay !== "none" && destHit.isHit && visibleCtxTotal > 0 && visibleCtxHits === visibleCtxTotal;
+
+    return {
+      viewport: [window.innerWidth, window.innerHeight],
+      isTall,
+      headerHeight,
+      destDisplay,
+      followDisplay,
+      destBox,
+      followBox,
+      destHit,
+      followHit,
+      visibleCtxHits,
+      visibleCtxTotal,
+      passed,
+    };
+  },
+
+  prepareSceneTabAddProbe: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: false,
+      showTabs: true,
+      cleanView: false,
+    });
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const addBtn = root.querySelector<HTMLButtonElement>('.ms-workspace-tabs [aria-label="打开或添加文档"]');
+    if (!addBtn) return { found: false };
+    const r = addBtn.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    (window as any).__tabAddClicked = false;
+    addBtn.addEventListener("click", () => { (window as any).__tabAddClicked = true; }, { once: true });
+    return {
+      found: true,
+      cx,
+      cy,
+      box: toBox(r),
+      isHit: !!hit && (hit === addBtn || addBtn.contains(hit)),
+      hitAria: hit?.closest<HTMLElement>("[aria-label]")?.getAttribute("aria-label") || "",
+      hitClass: hit?.className || "",
+    };
+  },
+
+  verifySceneTabAddClicked: async () => {
+    await frame();
+    const clicked = Boolean((window as any).__tabAddClicked);
+    const menuItems = [...document.querySelectorAll<HTMLElement>("#test-menu button")].map((b) => (b.textContent || "").trim());
+    const hijackedByDestMenu = menuItems.some((t) => t.includes("摘录去向"));
+    document.querySelector("#test-menu")?.remove();
+    (activeCtx.view as any).dismissPopup?.();
+    document.querySelectorAll(".ms-modal-bg, .ms-native-popover").forEach((n) => n.remove());
+    await frame();
+    return {
+      clicked,
+      hijackedByDestMenu,
+      menuItems,
+      passed: clicked && !hijackedByDestMenu,
+    };
+  },
+
+  prepareSceneMindmapMenuProbe: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: true,
+      ratio: 0.75,
+      showTabs: true,
+      cleanView: false,
+    });
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const menuBtn = root.querySelector<HTMLButtonElement>(".ms-native-canvas-menu");
+    if (!menuBtn) return { found: false };
+    const r = menuBtn.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination");
+    const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection");
+    const intersect = (a: DOMRect | null, b: DOMRect | null) => {
+      if (!a || !b) return 0;
+      const dx = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const dy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return Number((dx * dy).toFixed(2));
+    };
+    const destOverlap = dest && getComputedStyle(dest).display !== "none" ? intersect(r, dest.getBoundingClientRect()) : 0;
+    const followOverlap = follow && getComputedStyle(follow).display !== "none" ? intersect(r, follow.getBoundingClientRect()) : 0;
+    return {
+      found: true,
+      text: (menuBtn.textContent || "").trim(),
+      cx,
+      cy,
+      box: toBox(r),
+      destOverlap,
+      followOverlap,
+      isHit: !!hit && (hit === menuBtn || menuBtn.contains(hit)),
+      hitAria: hit?.closest<HTMLElement>("[aria-label]")?.getAttribute("aria-label") || "",
+      hitClass: hit?.className || "",
+    };
+  },
+
+  verifySceneMindmapMenuOpened: async () => {
+    await frame();
+    const menuItems = [...document.querySelectorAll<HTMLElement>("#test-menu button")].map((b) => (b.textContent || "").trim());
+    const hasMainMap = menuItems.some((t) => t.includes("主脑图"));
+    const hijackedByDestMenu = menuItems.some((t) => t.includes("摘录去向"));
+    return {
+      menuItems,
+      hasMainMap,
+      hijackedByDestMenu,
+      passed: hasMainMap && !hijackedByDestMenu,
+    };
+  },
+
+  closeTestMenus: async () => {
+    document.querySelector("#test-menu")?.remove();
+    (activeCtx.view as any).dismissPopup?.();
+    await frame();
+    return { ok: true };
+  },
+
+  prepareSceneReaderScrollSelectProbe: async (viewportW: number) => {
+    const { store, view, root, set, longHtml } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    window.getSelection()?.removeAllRanges();
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: longHtml.path }],
+      activePath: longHtml.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: false,
+      showTabs: true,
+      cleanView: false,
+    });
+    await (view as any).openFile(longHtml);
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await wait(60);
+    await frame();
+
+    const scroll = root.querySelector<HTMLElement>(".ms-word-scroll");
+    const paras = [...root.querySelectorAll<HTMLElement>(".ms-word-body p")];
+    if (!scroll || paras.length < 20) return { ready: false, reason: "missing word scroll or paragraphs" };
+
+    const rootRect = root.getBoundingClientRect();
+    const bodyRect = root.querySelector<HTMLElement>(".ms-workspace-body")!.getBoundingClientRect();
+    const hostRect = root.querySelector<HTMLElement>(".ms-workspace-reader-host")!.getBoundingClientRect();
+
+    // Pick the exact coordinates where 64c1432 placed dest/follow over the reader body:
+    // - 900x760: dest at x=758..790, y=rootTop + 0.5*innerHeight + 49.5 (center ~465)
+    // - 930x800: dest at x=788..820, y=rootTop + 68..100 (overlaps reader host top edge hostRect.top..rootTop+100)
+    // - 1000x800: dest at x=858..890, y=rootTop + 68..100
+    const yTarget =
+      viewportW <= 900
+        ? Math.round(rootRect.top + window.innerHeight * 0.5 + 49.5 + 16)
+        : Math.round(Math.min(rootRect.top + 97, hostRect.top + 4));
+    const startX = viewportW <= 900 ? 764 : viewportW <= 930 ? 794 : 864;
+    const endX = Math.min(window.innerWidth - 58, startX + 72);
+
+    // Scroll paragraph #10 directly onto yTarget so real text spans startX..endX at yTarget
+    const targetP = paras[10];
+    const pr0 = targetP.getBoundingClientRect();
+    const deltaY = pr0.top + 10 - yTarget;
+    scroll.scrollTop = Math.max(0, Math.round(scroll.scrollTop + deltaY));
+    await frame();
+    await frame();
+
+    const pr = targetP.getBoundingClientRect();
+    const hitStart = document.elementFromPoint(startX, yTarget) as HTMLElement | null;
+    const hitIsReaderText = !!hitStart && !!hitStart.closest(".ms-word-body");
+
+    return {
+      ready: true,
+      viewport: [window.innerWidth, window.innerHeight],
+      scrollTop: scroll.scrollTop,
+      rootTop: Number(rootRect.top.toFixed(1)),
+      bodyTop: Number(bodyRect.top.toFixed(1)),
+      hostTop: Number(hostRect.top.toFixed(1)),
+      startX,
+      endX,
+      yTarget,
+      targetPBox: toBox(pr),
+      hitIsReaderText,
+      hitAria: hitStart?.closest<HTMLElement>("[aria-label]")?.getAttribute("aria-label") || "",
+      hitClass: hitStart?.className || "",
+    };
+  },
+
+  readSceneReaderSelection: async () => {
+    await frame();
+    const text = (window.getSelection()?.toString() || "").trim();
+    const menuItems = [...document.querySelectorAll<HTMLElement>("#test-menu button")].map((b) => (b.textContent || "").trim());
+    const hijackedByDestMenu = menuItems.some((t) => t.includes("摘录去向"));
+    document.querySelector("#test-menu")?.remove();
+    window.getSelection()?.removeAllRanges();
+    return {
+      selectedText: text,
+      selectedLength: text.length,
+      hijackedByDestMenu,
+      passed: text.length >= 2 && !hijackedByDestMenu,
+    };
+  },
+
+  prepareSceneMindmapDragProbe900: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    store.setStudyInterface(set.id, "scenes");
+
+    const canvasId = store.activeCanvasId!;
+    let node = store.getNode("node-drag-probe");
+    if (!node) {
+      store.addNode({
+        id: "node-drag-probe",
+        cardId: "card-visual-probe",
+        canvasId,
+        parentId: null,
+        title: "罪刑法定原则",
+        collapsed: false,
+        x: 680,
+        y: 60,
+      });
+      node = store.getNode("node-drag-probe")!;
+    }
+
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      auxiliary: "none",
+      library: false,
+      documentNavigation: false,
+      reader: true,
+      mindmap: true,
+      ratio: 0.25,
+      showTabs: true,
+      cleanView: false,
+    });
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    view.refresh();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const rootRect = root.getBoundingClientRect();
+    // Exact center of 64c1432 dest at 900x760: x=774, y=rootTop + 0.5*760 + 49.5 + 16 (~465)
+    const targetX = 774;
+    const targetY = Math.round(rootRect.top + window.innerHeight * 0.5 + 49.5 + 16);
+
+    // Move node so its DOM box center lands squarely on (targetX, targetY)
+    for (let iter = 0; iter < 3; iter++) {
+      const nodeEl = root.querySelector<HTMLElement>('.ms-node[data-id="node-drag-probe"]');
+      if (!nodeEl) break;
+      const nr = nodeEl.getBoundingClientRect();
+      const dx = targetX - (nr.left + nr.width / 2);
+      const dy = targetY - (nr.top + Math.min(24, nr.height / 2));
+      if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) break;
+      const cur = store.getNode("node-drag-probe")!;
+      store.moveNode("node-drag-probe", Math.round(cur.x + dx), Math.round(cur.y + dy));
+      view.refresh();
+      await frame();
+    }
+
+    const nodeEl = root.querySelector<HTMLElement>('.ms-node[data-id="node-drag-probe"]');
+    if (!nodeEl) return { ready: false, reason: "missing node-drag-probe" };
+    const nr = nodeEl.getBoundingClientRect();
+    const before = store.getNode("node-drag-probe")!;
+    const hit = document.elementFromPoint(targetX, targetY) as HTMLElement | null;
+    const hitIsNode = !!hit && (hit === nodeEl || nodeEl.contains(hit));
+
+    return {
+      ready: true,
+      beforeX: before.x,
+      beforeY: before.y,
+      dragX: targetX,
+      dragY: targetY,
+      dropX: targetX - 36,
+      dropY: targetY + 34,
+      nodeBox: toBox(nr),
+      hitIsNode,
+      hitAria: hit?.closest<HTMLElement>("[aria-label]")?.getAttribute("aria-label") || "",
+      hitClass: hit?.className || "",
+    };
+  },
+
+  readSceneMindmapDragResult900: async (beforeX: number, beforeY: number) => {
+    await frame();
+    await frame();
+    const after = activeCtx.store.getNode("node-drag-probe");
+    const dx = after ? Number((after.x - beforeX).toFixed(2)) : 0;
+    const dy = after ? Number((after.y - beforeY).toFixed(2)) : 0;
+    const movedDist = Number(Math.hypot(dx, dy).toFixed(2));
+    const menuItems = [...document.querySelectorAll<HTMLElement>("#test-menu button")].map((b) => (b.textContent || "").trim());
+    const hijackedByDestMenu = menuItems.some((t) => t.includes("摘录去向"));
+    document.querySelector("#test-menu")?.remove();
+    return {
+      beforeX,
+      beforeY,
+      afterX: after?.x ?? beforeX,
+      afterY: after?.y ?? beforeY,
+      dx,
+      dy,
+      movedDist,
+      hijackedByDestMenu,
+      passed: movedDist >= 15 && !hijackedByDestMenu,
     };
   },
 };
@@ -1790,14 +2315,125 @@ try {
       await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-${key}.png`));
     }
   }
-  // ---- Assertion 7: Scene mode destination vs capsule zero-overlap & zero-click-hijack at 900 / 930 / 1280 ----
+  // ---- Assertion 7: Scene mode W >= 890px zero-intrusion & 4-way zero-overlap (Tier 1 + Tier 2 + 1280 split 900) ----
   const sceneDestNoHijack = {};
-  for (const [w, h] of [[900, 760], [930, 800], [1280, 800]]) {
-    await browser("set", "viewport", String(w), String(h));
-    const key = `${w}x${h}`;
-    sceneDestNoHijack[key] = await evalJson("window.__chromeApi.inspectSceneDestNoHijack()");
+  const sceneNonIntrusionCases = [
+    { key: "900x760", w: 900, h: 760, containerWidth: null },
+    { key: "930x800", w: 930, h: 800, containerWidth: null },
+    { key: "1000x800", w: 1000, h: 800, containerWidth: null },
+    { key: "1280x800", w: 1280, h: 800, containerWidth: null },
+    { key: "1440x900", w: 1440, h: 900, containerWidth: null },
+    { key: "1280x800-split900", w: 1280, h: 800, containerWidth: 900 },
+  ];
+  for (const cfg of sceneNonIntrusionCases) {
+    await browser("set", "viewport", String(cfg.w), String(cfg.h));
+    await evalJson(`window.__chromeApi.setWorkspaceContainerWidth(${cfg.containerWidth === null ? "null" : cfg.containerWidth})`);
+    sceneDestNoHijack[cfg.key] = await evalJson("window.__chromeApi.inspectSceneDestNoHijack()");
     if (screenshotDir) {
-      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-nohijack-${key}.png`));
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-tier-${cfg.key}.png`));
+    }
+  }
+  await evalJson("window.__chromeApi.setWorkspaceContainerWidth(null)");
+
+  // ---- Assertion 8: 900 / 930 / 1000px real interactive non-hijack (tab add, mindmap menu, scroll text select, 900px node drag) ----
+  const sceneBodyInteraction = {};
+  for (const [w, h] of [[900, 760], [930, 800], [1000, 800]]) {
+    const key = `${w}x${h}`;
+    await browser("set", "viewport", String(w), String(h));
+
+    // (a) Document tab "打开或添加文档" clickable
+    const tabAddPrep = await evalJson("window.__chromeApi.prepareSceneTabAddProbe()");
+    let tabAddVerify = { clicked: false, hijackedByDestMenu: false, menuItems: [], passed: false };
+    if (tabAddPrep.found) {
+      await browser("mouse", "move", String(tabAddPrep.cx), String(tabAddPrep.cy));
+      await browser("mouse", "down", "left");
+      await browser("mouse", "up", "left");
+      tabAddVerify = await evalJson("window.__chromeApi.verifySceneTabAddClicked()");
+    }
+
+    // (b) Mindmap menu "主脑图" clickable
+    const mapMenuPrep = await evalJson("window.__chromeApi.prepareSceneMindmapMenuProbe()");
+    if (screenshotDir) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-mapmenu-before-${key}.png`));
+    }
+    let mapMenuVerify = { menuItems: [], hasMainMap: false, hijackedByDestMenu: false, passed: false };
+    if (mapMenuPrep.found) {
+      await browser("mouse", "move", String(mapMenuPrep.cx), String(mapMenuPrep.cy));
+      await browser("mouse", "down", "left");
+      await browser("mouse", "up", "left");
+      mapMenuVerify = await evalJson("window.__chromeApi.verifySceneMindmapMenuOpened()");
+      if (screenshotDir) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-mapmenu-after-${key}.png`));
+      }
+      await evalJson("window.__chromeApi.closeTestMenus()");
+    }
+
+    // (c) Scroll-through reader body text selection unhijacked
+    const scrollPrep = await evalJson(`window.__chromeApi.prepareSceneReaderScrollSelectProbe(${w})`);
+    let scrollResult = { selectedText: "", selectedLength: 0, hijackedByDestMenu: false, passed: false };
+    if (scrollPrep.ready) {
+      const midX = Math.round((scrollPrep.startX + scrollPrep.endX) / 2);
+      await browser("mouse", "move", String(scrollPrep.startX), String(scrollPrep.yTarget));
+      await browser("mouse", "down", "left");
+      await browser("mouse", "move", String(midX), String(scrollPrep.yTarget));
+      await browser("mouse", "move", String(scrollPrep.endX), String(scrollPrep.yTarget));
+      await browser("mouse", "up", "left");
+      if (screenshotDir) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-scroll-select-${key}.png`));
+      }
+      scrollResult = await evalJson("window.__chromeApi.readSceneReaderSelection()");
+    }
+
+    // (d) 900px mindmap node drag unhijacked
+    let mindmapDrag900 = null;
+    if (w === 900) {
+      const dragPrep = await evalJson("window.__chromeApi.prepareSceneMindmapDragProbe900()");
+      if (screenshotDir) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-drag-before-900x760.png`));
+      }
+      let dragResult = { beforeX: 0, beforeY: 0, afterX: 0, afterY: 0, dx: 0, dy: 0, movedDist: 0, hijackedByDestMenu: false, passed: false };
+      if (dragPrep.ready) {
+        const midX = Math.round((dragPrep.dragX + dragPrep.dropX) / 2);
+        const midY = Math.round((dragPrep.dragY + dragPrep.dropY) / 2);
+        await browser("mouse", "move", String(dragPrep.dragX), String(dragPrep.dragY));
+        await browser("mouse", "down", "left");
+        await browser("mouse", "move", String(midX), String(midY));
+        await browser("mouse", "move", String(dragPrep.dropX), String(dragPrep.dropY));
+        await browser("mouse", "up", "left");
+        dragResult = await evalJson(`window.__chromeApi.readSceneMindmapDragResult900(${dragPrep.beforeX}, ${dragPrep.beforeY})`);
+        if (screenshotDir) {
+          await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-drag-after-900x760.png`));
+        }
+      }
+      mindmapDrag900 = { prep: dragPrep, result: dragResult, passed: Boolean(dragPrep.ready && dragPrep.hitIsNode && dragResult.passed) };
+    }
+
+    sceneBodyInteraction[key] = {
+      docTabAdd: { prep: tabAddPrep, verify: tabAddVerify, passed: Boolean(tabAddPrep.found && tabAddPrep.isHit && tabAddVerify.passed) },
+      mindmapMenu: {
+        prep: mapMenuPrep,
+        verify: mapMenuVerify,
+        passed: Boolean(
+          mapMenuPrep.found &&
+            mapMenuPrep.isHit &&
+            mapMenuPrep.destOverlap === 0 &&
+            mapMenuPrep.followOverlap === 0 &&
+            mapMenuVerify.passed,
+        ),
+      },
+      readerScrollSelect: { prep: scrollPrep, result: scrollResult, passed: Boolean(scrollPrep.ready && scrollPrep.hitIsReaderText && scrollResult.passed) },
+      ...(mindmapDrag900 ? { mindmapDrag900 } : {}),
+    };
+  }
+
+  // ---- Tier 3 Narrow Viewports (756x851, 756x427, 380x700) ----
+  const tier3NarrowLayout = {};
+  for (const [w, h] of [[756, 851], [756, 427], [380, 700]]) {
+    const key = `${w}x${h}`;
+    await browser("set", "viewport", String(w), String(h));
+    tier3NarrowLayout[key] = await evalJson("window.__chromeApi.inspectTier3NarrowLayout()");
+    if (screenshotDir) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-tier3-${key}.png`));
     }
   }
   await browser("set", "viewport", "1440", "900");
@@ -2056,6 +2692,23 @@ try {
   if (Math.abs(topLightSnap.rightGap - topGeo1131.rightGap) > 0.5) {
     t4Failures.push(`top-right gap inconsistent across desktop widths: 1440=${topLightSnap.rightGap}, 1131=${topGeo1131.rightGap}`);
   }
+  if (Math.abs(topLightSnap.rightGap - 6) > 0.5) {
+    t4Failures.push(`top-right desktop gap=${topLightSnap.rightGap} (expected 6px)`);
+  }
+  const tier1Boundary1000 = sceneDestNoHijack["1000x800"];
+  if (!tier1Boundary1000?.tierLayoutOk) {
+    t4Failures.push(
+      `1000x800 Tier 1 layout failed: gap=${tier1Boundary1000?.rightGap} destTop=${tier1Boundary1000?.destLocalTop} followTop=${tier1Boundary1000?.followLocalTop} centerDiff=${tier1Boundary1000?.rightCenterDiff} destOk=${tier1Boundary1000?.destSizeOk} followOk=${tier1Boundary1000?.followSizeOk}`,
+    );
+  }
+  for (const key of ["900x760", "930x800", "1280x800-split900"]) {
+    const t2 = sceneDestNoHijack[key];
+    if (!t2?.tierLayoutOk) {
+      t4Failures.push(
+        `${key} Tier 2 layout failed: destLeft=${t2?.destLocalLeft} followRightInset=${t2?.followLocalRightInset} destTop=${t2?.destLocalTop} followTop=${t2?.followLocalTop} centerDiff=${t2?.rightCenterDiff} dest=${t2?.destBox?.width}x${t2?.destBox?.height} follow=${t2?.followBox?.width}x${t2?.followBox?.height} truncated=${t2?.followLabelTruncated}`,
+      );
+    }
+  }
   if (topLightSnap.tabBarCenterSpread > 1) {
     t4Failures.push(`tab bar vertical center spread=${topLightSnap.tabBarCenterSpread} > 1px`);
   }
@@ -2085,8 +2738,31 @@ try {
   for (const [vp, res] of Object.entries(sceneDestNoHijack)) {
     if (!res.passed) {
       t7Failures.push(
-        `scene[${vp}]: headerH=${res.headerHeight} ctxDestOverlap=${res.ctxDestOverlap} ctxFollowOverlap=${res.ctxFollowOverlap} destFollowOverlap=${res.destFollowOverlap} rightCenterDiff=${res.rightCenterDiff} searchHit=${JSON.stringify(res.searchHit)} allCtxHit=${res.allCtxButtonsHit} destHit=${res.destHit?.isHit} followHit=${res.followHit?.isHit}`,
+        `scene[${vp}](${res.tier}): headerH=${res.headerHeight} destTop=${res.destLocalTop} followTop=${res.followLocalTop} pairwise=${JSON.stringify(res.pairwiseOverlaps)} bodyOverlaps=${JSON.stringify(res.bodyOverlaps)} aboveBody=[ctx:${res.ctxAboveBody},dest:${res.destAboveBody},follow:${res.followAboveBody}] tierOk=${res.tierLayoutOk} allCtxHit=${res.allCtxButtonsHit} destHit=${res.destHit?.isHit} followHit=${res.followHit?.isHit} handleHit=${res.handleHit?.isHit}`,
       );
+    }
+  }
+  for (const [vp, res] of Object.entries(tier3NarrowLayout)) {
+    if (!res.passed) {
+      t7Failures.push(
+        `tier3[${vp}]: headerH=${res.headerHeight} destDisplay=${res.destDisplay} followDisplay=${res.followDisplay} destHit=${res.destHit?.isHit} followHit=${res.followHit?.isHit} ctxHits=${res.visibleCtxHits}/${res.visibleCtxTotal}`,
+      );
+    }
+  }
+
+  const t8Failures = [];
+  for (const [vp, res] of Object.entries(sceneBodyInteraction)) {
+    if (!res.docTabAdd.passed) {
+      t8Failures.push(`scene[${vp}] docTabAdd failed: isHit=${res.docTabAdd.prep?.isHit} hitAria=${JSON.stringify(res.docTabAdd.prep?.hitAria)} verify=${JSON.stringify(res.docTabAdd.verify)}`);
+    }
+    if (!res.mindmapMenu.passed) {
+      t8Failures.push(`scene[${vp}] mindmapMenu failed: isHit=${res.mindmapMenu.prep?.isHit} destOverlap=${res.mindmapMenu.prep?.destOverlap} followOverlap=${res.mindmapMenu.prep?.followOverlap} hitAria=${JSON.stringify(res.mindmapMenu.prep?.hitAria)} verify=${JSON.stringify(res.mindmapMenu.verify)}`);
+    }
+    if (!res.readerScrollSelect.passed) {
+      t8Failures.push(`scene[${vp}] readerScrollSelect failed: hitIsReaderText=${res.readerScrollSelect.prep?.hitIsReaderText} hitAria=${JSON.stringify(res.readerScrollSelect.prep?.hitAria)} result=${JSON.stringify(res.readerScrollSelect.result)}`);
+    }
+    if (res.mindmapDrag900 && !res.mindmapDrag900.passed) {
+      t8Failures.push(`scene[${vp}] mindmapDrag900 failed: hitIsNode=${res.mindmapDrag900.prep?.hitIsNode} hitAria=${JSON.stringify(res.mindmapDrag900.prep?.hitAria)} result=${JSON.stringify(res.mindmapDrag900.result)}`);
     }
   }
 
@@ -2159,9 +2835,19 @@ try {
       details: { failures: t3Failures, topVarFollow },
     },
     {
-      name: "R2-UI-02 T4: Top-chrome sizes & alignment (40px capsule, >=32x32 dest, >=88x32 follow, 32x32 tab-bar btns, 26-28px tab inner btns, <=1px centers)",
+      name: "R2-UI-02 T4: Top-chrome sizes & 3-tier alignment (W>=1000 right gap 6px; 890-999 split left/right at top:27px; dest 32x32, follow >=88x32, <=1px centers)",
       passed: t4Failures.length === 0,
-      details: { failures: t4Failures, desktop1440: topLightSnap, desktop1131: topGeo1131 },
+      details: {
+        failures: t4Failures,
+        desktop1440: topLightSnap,
+        desktop1131: topGeo1131,
+        tier1Boundary1000: sceneDestNoHijack["1000x800"],
+        tier2Samples: {
+          "900x760": sceneDestNoHijack["900x760"],
+          "930x800": sceneDestNoHijack["930x800"],
+          "1280x800-split900": sceneDestNoHijack["1280x800-split900"],
+        },
+      },
     },
     {
       name: "R2-UI-02 T5: Top-chrome dark shell surfaces stay dark (alpha>=0.9, RGB<100) across white/sepia/green reading themes",
@@ -2174,9 +2860,14 @@ try {
       details: { failures: t6Failures, topZeroOcclusion },
     },
     {
-      name: "R2-UI-02 T7: Scene mode destination/follow vs capsule zero-overlap & zero click hijack at 900 / 930 / 1280",
+      name: "R2-UI-02 T7: Scene mode W>=890px zero body intrusion & 4-way zero overlap (900/930/1000/1280/1440/1280-split900) + Tier 3 narrow (756x851/756x427/380x700)",
       passed: t7Failures.length === 0,
-      details: { failures: t7Failures, sceneDestNoHijack },
+      details: { failures: t7Failures, sceneDestNoHijack, tier3NarrowLayout },
+    },
+    {
+      name: "R2-UI-02 T8: 900/930/1000px real interactive non-hijack (doc tab add, mindmap menu, scroll reader selection, 900px mindmap node drag)",
+      passed: t8Failures.length === 0,
+      details: { failures: t8Failures, sceneBodyInteraction },
     },
   ];
 
@@ -2198,6 +2889,8 @@ try {
     topDyeIsolation,
     topZeroOcclusion,
     sceneDestNoHijack,
+    sceneBodyInteraction,
+    tier3NarrowLayout,
     topThemeResults,
     topCrossReadingResults,
     topGeo1131,
