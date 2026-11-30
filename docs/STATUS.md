@@ -13,6 +13,35 @@
 | A3 原生菜单矩阵 | 等待补齐 5.0.2 原生采集 | [采集规格](specs/mn502-capture-plan.md) |
 | A6 Pad 验收 | 等待设备在线 | [GAP-13](MN5-PARITY-GAP.md) |
 | 开源发版 | 本地准备已完成：历史已清理（`.git` 84 MB → 7.9 MB，`dist/` 与 `handoff-to-edict/` 已从全部历史剔除）、`evidence/` 已外迁至仓库外、隐私复扫 0 命中。**尚未创建远端、尚未推送** | [决策](archive/plans/) |
+## 2026-11-30 · 1.5.7 发版（9 张优化卡收口）
+
+**版本**：`1.5.7`（tag `v1.5.7`，提交 `4180844`），GitHub Release 4 个插件文件（`main.js` / `styles.css` / `pdf.worker.js` / `manifest.json`）已上传，下载后 SHA-256 与本地构建逐一一致。
+
+**内容（9 张卡，各经独立异厂复核）**
+
+| 卡 | 结论 | 关键数字 |
+| --- | --- | --- |
+| OPT-STARTUP-01 启动不抢焦点 | 收敛为 5 行产品改动 | 打开库不再被主页接管 |
+| GAP-READER-GOTO-01 跳页不丢页码 | 改为即时定位（永久产品决定） | 52 帧快速按键 0 次页码不符 |
+| OPT-UI-HOME-01 主页视觉 | 硬编码色 61→0、emoji→0；真实宿主 `app.css` 复测 | 按钮最差对比度 6.14:1、文字 5.18:1；380px 竖排 12 处→0，高度 1506→785px |
+| OPT-PERF-01 冷启动 | PDF worker 懒加载 | onload 344.9ms→2.4ms，启动期磁盘读取 1→0 |
+| OPT-PDF-01 缩放减负 | 逐页 `imageRects` 缓存 + 文本层复用 | getOperatorList 4→1、getTextContent 4→1，62.4ms→5.2ms（−91.7%） |
+| TEST-FLAKE-LOAD 测试稳定性 | 夹具去重 + 修真实产品 bug（僵尸行内编辑器吞首击） | 122s→2.2s |
+| GAP-BUILD-02 原生编译 | 根因 = 非 ASCII TMPDIR | 中文路径下 0→正常；删除无收益的 module-cache 转发 |
+| OPT-VERIFY-01 验收提速 | 分层并发调度（纯 Node 池 + 浏览器池 3） | 508.0s→173.5s；后收紧为严格等值 + 删除危险的外部缓存覆盖 |
+| GAP-EGO-01b/01c ego 等效 + 默认切换 | 双后端 100% 等效；默认 ego，缺失自动回退 | 3 轮 ego 123/123；`--replay` 不再依赖浏览器 |
+
+**发版前门禁**：默认 ego `verify:public` **123/123**（8m56s）、`px-gap` **295/298**（exceeded 0 / missing 0 / skipped 3）、`tsc` 0、`build` 0。
+
+**CI 修复（顺带发现，非本版回归）**：`runs-on: macos-14` 镜像已被 GitHub 下线（`actions/runner-images` 仅剩 `macos-15`/`macos-26`），任务 1 秒内被取消、0 step，历史 28 次 cancelled + 2 次 failure，**从未绿过**。已改为 `macos-15`；首次运行仍在排队，需观察真实结果。
+
+**默认浏览器后端（验收用）**：`scripts/verify/browser-backend.mjs` 为唯一单源。默认 ego；ego 缺失自动回退 agent-browser 并打 WARN；**显式指定 ego 缺失则报错、拒绝静默降级**；两者皆缺报错写明安装项；`--replay` 与纯 Node 子集不解析后端。CI 显式 `MARGINSTUDY_BROWSER: agent-browser`。
+
+**遗留（非阻断）**
+- agent 通道全量在当日高负载下出现对称闪失（候选 118/123 vs 同配方基线 119/121，失败集轮换、workspace 单独跑两支失败断言完全相同），判为环境性，建议低负载时段复跑。
+- `OPT-PDF-ZOOM-WHEEL`（Ctrl+滚轮缩放）P3 未排期。
+- 旧库首次打开写回 1 次 `workspaceState`（基线 `ea87a06:src/main.ts:214` 行为）。
+
 当前差距统一登记在 [MN5 差距表](MN5-PARITY-GAP.md)。工作顺序见 [路线图](ROADMAP.md)。阶段验收、历史计划和交接见 [归档索引](archive/README.md)。
 
 ## 2026-11-27 · 阅读区防侧栏滑动守卫（`themiskang/fix-swipe-guard`）
