@@ -22,8 +22,8 @@ const FALLBACK_OBSIDIAN_APP_CSS = `
   --text-on-accent: #ffffff;
   --interactive-normal: #ffffff;
   --interactive-hover: #fafafa;
-  --interactive-accent: #8a5cf5;
-  --interactive-accent-hover: #9973f7;
+  --interactive-accent: #9873f7;
+  --interactive-accent-hover: #a68af9;
   --background-modifier-border: #e0e0e0;
   --background-modifier-hover: rgba(0, 0, 0, 0.067);
   --background-modifier-active-hover: rgba(138, 92, 245, 0.1);
@@ -164,25 +164,7 @@ export const CHROME_THEME_PRESETS = {
     label: "正常浅色",
     bodyClasses: ["theme-light"],
     dark: false,
-    vars: {
-      "--background-primary": "#ffffff",
-      "--background-primary-alt": "#fafafa",
-      "--background-secondary": "#f6f6f6",
-      "--background-secondary-alt": "#ececec",
-      "--text-normal": "#222222",
-      "--text-muted": "#5c5c5c",
-      "--text-faint": "#757575",
-      "--text-on-accent": "#ffffff",
-      "--interactive-normal": "#ffffff",
-      "--interactive-hover": "#fafafa",
-      "--interactive-accent": "#9973f7",
-      "--interactive-accent-hover": "#8a5cf5",
-      "--background-modifier-border": "#e0e0e0",
-      "--background-modifier-hover": "#ebebee",
-      "--radius-s": "4px",
-      "--radius-m": "8px",
-      "--shadow-s": "0 1px 2px rgba(0, 0, 0, 0.08)",
-    },
+    vars: {},
   },
   "dark-low-contrast": {
     label: "低对比深色",

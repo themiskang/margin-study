@@ -414,6 +414,40 @@ async function initWorkspace() {
     };
   },
 
+  checkDarkHostBoardTagInReadingThemes: async () => {
+    applyChromeTheme("dark-low-contrast");
+    const host = activeCtx.root.querySelector<HTMLElement>(".ms-workspace-body") ?? activeCtx.root;
+    const probe = document.createElement("span");
+    probe.className = "ms-tag";
+    probe.textContent = "#法考重点";
+    host.appendChild(probe);
+    const results: Record<string, { ratio: number; fg: string; bg: string; passed: boolean }> = {};
+    for (const rt of ["sepia", "green"]) {
+      activeCtx.plugin.store.settings.readingTheme = rt;
+      activeCtx.root.dataset.readingTheme = rt;
+      await frame();
+      const m = measureElementContrast(probe);
+      results[rt] = { ratio: m.ratio, fg: m.fg, bg: m.bg, passed: m.ratio >= 6.65 };
+    }
+    probe.remove();
+    activeCtx.plugin.store.settings.readingTheme = "white";
+    activeCtx.root.dataset.readingTheme = "white";
+    applyChromeTheme("light-normal");
+    await frame();
+    return {
+      results,
+      passed: Object.values(results).every((r) => r.passed),
+    };
+  },
+
+  listEnabledToolbarButtons: () => {
+    const nav = activeCtx.nav as HTMLElement;
+    return [...nav.querySelectorAll<HTMLButtonElement>(".ms-toc-toolbar button:not(:disabled)")].map((b, idx) => ({
+      index: idx,
+      label: (b.textContent || "").trim(),
+    }));
+  },
+
   checkFunctionalInteractions: async () => {
     applyChromeTheme("light-normal");
     await (window as any).__chromeApi.setEditMode(false);
@@ -731,8 +765,38 @@ try {
   }
   await evalJson('window.__chromeApi.setReadingTheme("white")');
 
+  // ---- Real default light (vars: {}) all 10 enabled .ms-toc-toolbar buttons ----
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+  const allToolbarChecks = [];
+  for (const editing of [false, true]) {
+    await evalJson(`window.__chromeApi.setEditMode(${JSON.stringify(editing)})`);
+    const btns = await evalJson("window.__chromeApi.listEnabledToolbarButtons()");
+    for (const btn of btns) {
+      const center = await evalJson(`window.__chromeApi.getTargetCenter(".ms-toc-toolbar button:not(:disabled)", ${btn.index})`);
+      await browser("mouse", "move", "10", "10");
+      const normal = await evalJson(`window.__chromeApi.measureSelector(".ms-toc-toolbar button:not(:disabled)", ${btn.index})`);
+      await browser("mouse", "move", String(center.x), String(center.y));
+      const hover = await evalJson(`window.__chromeApi.measureSelector(".ms-toc-toolbar button:not(:disabled)", ${btn.index})`);
+      await browser("mouse", "down", "left");
+      const active = await evalJson(`window.__chromeApi.measureSelector(".ms-toc-toolbar button:not(:disabled)", ${btn.index})`);
+      await browser("mouse", "move", "10", "10");
+      await browser("mouse", "up", "left");
+      allToolbarChecks.push({
+        mode: editing ? "edit" : "normal",
+        label: btn.label,
+        normalRatio: normal.ratio,
+        hoverRatio: hover.ratio,
+        activeRatio: active.ratio,
+        passed: normal.ratio >= 4.5 && hover.ratio >= 4.5 && active.ratio >= 4.5,
+      });
+    }
+  }
+  await evalJson("window.__chromeApi.setEditMode(false)");
+
   const varFollow = await evalJson("window.__chromeApi.checkVariableFollow()");
   const sepiaCheck = await evalJson("window.__chromeApi.checkSepiaTheme()");
+  const boardTagCheck = await evalJson("window.__chromeApi.checkDarkHostBoardTagInReadingThemes()");
   const functionalCheck = await evalJson("window.__chromeApi.checkFunctionalInteractions()");
   await evalJson("window.__chromeApi.cleanup()");
 
@@ -838,6 +902,21 @@ try {
     }
   }
 
+  // A9: Real default light (vars: {}) all 10 enabled .ms-toc-toolbar buttons >= 4.5:1 & Dark-host Sepia/Green .ms-tag >= 6.65:1
+  const a9Failures = [];
+  if (Object.keys(CHROME_THEME_PRESETS["light-normal"].vars).length !== 0) {
+    a9Failures.push("light-normal preset must have vars: {} (zero manual overrides)");
+  }
+  if (allToolbarChecks.length !== 10) {
+    a9Failures.push(`expected 10 enabled toolbar buttons across normal+edit modes, got ${allToolbarChecks.length}`);
+  }
+  for (const c of allToolbarChecks) {
+    if (!c.passed) a9Failures.push(`toolbar "${c.label}" (${c.mode}): normal=${c.normalRatio} hover=${c.hoverRatio} active=${c.activeRatio} (< 4.5)`);
+  }
+  if (!boardTagCheck.passed) {
+    a9Failures.push(`dark-host board .ms-tag contrast regression: ${JSON.stringify(boardTagCheck.results)}`);
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -879,6 +958,11 @@ try {
       passed: a8Failures.length === 0,
       details: { failures: a8Failures, matrix: readingThemeMatrix },
     },
+    {
+      name: "R2-UI-01 A9: Zero-override real default light all 10 toolbar buttons >=4.5:1 & dark-host Sepia/Green board .ms-tag >=6.65:1",
+      passed: a9Failures.length === 0,
+      details: { failures: a9Failures, allToolbarChecks, boardTagCheck },
+    },
   ];
 
   const fullReport = {
@@ -891,6 +975,8 @@ try {
     tocHardcodedColors,
     varFollow,
     sepiaCheck,
+    boardTagCheck,
+    allToolbarChecks,
     functionalCheck,
     themeResults,
     readingThemeMatrix,
