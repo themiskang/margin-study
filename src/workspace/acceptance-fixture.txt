@@ -842,7 +842,7 @@ try{
     }finally{p.store.settings.theme=originalTheme;applyTheme(p.plugin);}
   });
   await test('Dark theme renders home and workspace surfaces darker than light',async()=>{
-    const p=await fresh(),originalTheme=p.store.settings.theme;
+    const p=await fresh(),originalTheme=p.store.settings.theme,originalReadingTheme=p.store.settings.readingTheme;
     const color=(node:Element|null)=>{assert(node,'missing theme surface');return getComputedStyle(node!).backgroundColor;};
     const dark=(value:string)=>{const channels=value.match(/[\d.]+/g)?.map(Number);return !!channels&&channels.length>=3&&(channels[3]??1)>=.9&&channels.slice(0,3).every(channel=>channel<100);};
     const luminance=(value:string)=>{const channels=value.match(/[\d.]+/g)!.slice(0,3).map(Number).map(channel=>{const part=channel/255;return part<=.04045?part/12.92:((part+.055)/1.055)**2.4;});return .2126*channels[0]+.7152*channels[1]+.0722*channels[2];};
@@ -866,8 +866,8 @@ try{
       button(p.root,'大纲').click();await frame();assert(dark(color(p.root.querySelector('.ms-map-floating-header'))),'outline header is not dark');
       const surface=p.root.querySelector<HTMLElement>('.ms-study-workspace')??p.root;
       await p.view.openFile(p.delta);await until(()=>!!surface.querySelector('.ms-page'),'PDF paper missing');
-      for(const [theme,paper] of [['sepia','rgb(245, 239, 223)'],['green','rgb(237, 250, 204)']]){surface.dataset.readingTheme=theme;await frame();for(const selector of ['.ms-workspace-toolbar','.ms-workspace-tabs','.ms-workspace-map','.ms-mindmap','.ms-workspace-context','.ms-bottom-primary'])assert(dark(color(surface.querySelector(selector))),`${theme} shell not dark: ${selector} ${color(surface.querySelector(selector))}`);assert(color(surface.querySelector('.ms-page'))===paper,`${theme} paper ${color(surface.querySelector('.ms-page'))} differs from ${paper}`);}
-    } finally {p.store.settings.theme=originalTheme;applyTheme(p.plugin);}
+      for(const [theme,paper] of [['sepia','rgb(245, 239, 223)'],['green','rgb(237, 250, 204)']]){p.store.settings.readingTheme=theme as any;surface.dataset.readingTheme=theme;await frame();for(const selector of ['.ms-workspace-toolbar','.ms-workspace-tabs','.ms-workspace-map','.ms-mindmap','.ms-workspace-context','.ms-bottom-primary'])assert(dark(color(surface.querySelector(selector))),`${theme} shell not dark: ${selector} ${color(surface.querySelector(selector))}`);assert(color(surface.querySelector('.ms-page'))===paper,`${theme} paper ${color(surface.querySelector('.ms-page'))} differs from ${paper}`);}
+    } finally {p.store.settings.theme=originalTheme;p.store.settings.readingTheme=originalReadingTheme;applyTheme(p.plugin);}
   });
   await test('MN5 outline stays inside map and matches both interface geometries',async()=>{
     const p=await fresh();

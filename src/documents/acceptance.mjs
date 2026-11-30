@@ -27,8 +27,11 @@ const minExpectedGroups = onlyPenEraser ? (pdfEraser ? 2 : 1) : 245;
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-reader-")));
 const reportPath = join(temporary, "results.json");
 const pollLogPath = join(temporary, "acceptance-poll.log");
-const READY_TIMEOUT_MS = process.env.MARGINSTUDY_BROWSER === "ego" ? 300_000 : 120_000;
+const isEgoBackend = process.env.MARGINSTUDY_BROWSER === "ego";
+const READY_TIMEOUT_MS = isEgoBackend ? 300_000 : 120_000;
+const EGO_WARN_THRESHOLD_MS = Math.max(1, Number(process.env.MARGINSTUDY_EGO_READER_WARN_MS || 240_000) || 240_000);
 const POLL_INTERVAL_MS = 250;
+const runStartedAt = Date.now();
 for (const name of ["harness", "obsidian", "fakePdf", "fakeMammoth", "anchorCases", "recallCases", "readerCases", "speechCases", "penCases", "notebookCases", "layerCases", "documentNotebookCases", "pageCollectionCases", "overlayCases", "cropCases", "pageEditCases", "pdfExportCases", "extendCases"]) {
   let source = (await readFile(join(fixtureRoot, name + ".txt"), "utf8")).replaceAll("__PROJECT__", () => project);
   if (name === "penCases" && (pdfEraser || wordEraser)) {
@@ -211,7 +214,13 @@ try {
         await browser("screenshot", previewPath);
         console.log(`Synthetic preview: ${previewPath}`);
       }
+      const elapsedMs = Date.now() - runStartedAt;
+      const elapsedSec = (elapsedMs / 1000).toFixed(1);
       console.log(`${report.results.length - failed.length}/${report.results.length} ${suiteLabel} acceptance groups passed`);
+      console.log(`${suiteLabel} elapsed: ${elapsedSec}s (backend=${isEgoBackend ? "ego" : "agent-browser"})`);
+      if (isEgoBackend && elapsedMs > EGO_WARN_THRESHOLD_MS) {
+        console.warn(`WARN [GAP-EGO-01b] ego ${suiteLabel} elapsed ${elapsedSec}s exceeded ${(EGO_WARN_THRESHOLD_MS / 1000).toFixed(1)}s guardrail (registered headed timer-coalescing baseline: 156-183s)`);
+      }
       if (typeof report.vanishImmediateElapsedMs === "number") console.log(`Vanish immediate elapsed: ${report.vanishImmediateElapsedMs}ms (limit <=200ms)`);
       console.log(`Results: ${reportPath}`);
       console.log(`Temporary harness: ${temporary}`);

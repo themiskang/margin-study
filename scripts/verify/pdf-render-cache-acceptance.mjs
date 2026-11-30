@@ -157,10 +157,12 @@ export async function loadPdf(data: ArrayBuffer, signal?: AbortSignal) {
         async getTextContent() {
           inc(stats.getTextContent, key);
           if (config.textDelay) await new Promise(r => setTimeout(r, config.textDelay));
-          return {
+          const res = {
             items: pageTexts.map(t => ({ ...t })),
             styles: {},
           };
+          Object.defineProperty(res, "__msPageKey", { value: key, enumerable: false });
+          return res;
         },
         cleanup() {},
       };
@@ -174,8 +176,8 @@ export const pdfjsLib = {
   OPS,
   renderTextLayer({ textContentSource, container, viewport }: any) {
     stats.renderTextLayer++;
-    const pageNum = container?.closest?.("[data-page]")?.getAttribute("data-page");
-    if (pageNum) stats.renderTextLayerByPage[pageNum] = (stats.renderTextLayerByPage[pageNum] || 0) + 1;
+    const pageKey = textContentSource?.__msPageKey;
+    if (pageKey) inc(stats.renderTextLayerByPage, pageKey);
     for (const item of textContentSource.items) {
       const span = document.createElement("span");
       span.textContent = item.str;
@@ -426,7 +428,7 @@ async function runAll() {
       const opCalls = pdfStats.getOperatorList["DocUpgrade:1"] ?? 0;
       const textCalls = pdfStats.getTextContent["DocUpgrade:1"] ?? 0;
       const renderCalls = pdfStats.renderPage["DocUpgrade:1"] ?? 0;
-      const textLayerCalls = pdfStats.renderTextLayerByPage["1"] ?? pdfStats.renderTextLayer;
+      const textLayerCalls = pdfStats.renderTextLayerByPage["DocUpgrade:1"] ?? 0;
       const reusedDom = rec2.textLayer === textLayerRef0;
       const imgsOk = rectsEqual(rec2.imageRects, expectedImages);
       const spans = getSpanTexts(reader, 1);

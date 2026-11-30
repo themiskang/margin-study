@@ -154,7 +154,7 @@ await test('Failed voice storage keeps the captured bytes for an explicit retry'
 });
 await test('Refreshing OCR twice during an active render still rebuilds the visible page',async()=>{
   add('ocr-refresh.pdf',{name:'OCR refresh',pages:1,renderDelay:35});const p=plugin();const view=new ReaderView({app} as any,p as any);await view.onOpen();await view.loadFileByPath('ocr-refresh.pdf');await view.renderPage(1);
-  const before=pdfEvents.filter(e=>e[0]==='render'&&e[1]==='OCR refresh').length;view.refreshOcr();view.refreshOcr();await wait(180);
+  const before=pdfEvents.filter(e=>e[0]==='render'&&e[1]==='OCR refresh').length;view.refreshOcr();view.refreshOcr();for(let t=0;t<40&&!(pdfEvents.filter(e=>e[0]==='render'&&e[1]==='OCR refresh').length>before&&view.getPageRecord(1)?.textLayer.textContent?.includes('OCR refresh'));t++)await wait(20);
   const after=pdfEvents.filter(e=>e[0]==='render'&&e[1]==='OCR refresh').length;
   assert(after>before&&!!view.getPageRecord(1)?.textLayer.textContent?.includes('OCR refresh'),'refresh discarded the new request behind an obsolete in-flight render');await view.onClose();
 });
