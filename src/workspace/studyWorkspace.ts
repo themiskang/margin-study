@@ -865,8 +865,8 @@ export class StudyWorkspaceView extends ItemView {
     followButton.append(el("span",{class:"ms-workspace-follow-selection-label",text:"跟着选中"}),followChevron);
     followButton.addEventListener("click",()=>this.openExcerptDestinationMenu(followButton));
     context.append(favoritesButton, searchButton);
-    this.toolbar.append(context);this.toolbar.append(followButton);
     if(sceneHeader){
+      this.toolbar.append(context);this.toolbar.append(followButton);
       this.undoButton=null;
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
@@ -876,6 +876,9 @@ export class StudyWorkspaceView extends ItemView {
       button.addEventListener("click",()=>this.openExcerptDestinationMenu(button));
       this.toolbar.append(button);
     }else{
+      const topRow=el("div",{class:"ms-workspace-toolbar-top"});
+      topRow.append(context,followButton);
+      this.toolbar.append(topRow);
       const main = el("div", { class: "ms-native-main-tools" });
       const divider = () => el("span", { class: "ms-native-tool-divider", "aria-hidden": "true" });
       const tool = (icon: string, label: string, action: () => void, active?: boolean) => this.toolbarButton(icon,label,action,active);

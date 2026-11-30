@@ -46,7 +46,7 @@ const tocHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) =>
 // Static Audit (R2-UI-02): Top Chrome / Tabs / Floating CSS audit
 // ============================================================
 const TOP_CHROME_SCOPE_RE =
-  /\.ms-workspace-toolbar\b|\.ms-workspace-context\b|\.ms-workspace-context-|\.ms-workspace-follow-selection\b|\.ms-excerpt-destination\b|\.ms-workspace-tabs\b|\.ms-workspace-tab\b|\.ms-workspace-tab-|\.ms-tb-btn\b|\.ms-native-text-tool\b|\.ms-native-tool-divider\b|\.ms-workspace-attachment-capsule\b|\.ms-workspace-floating-action/;
+  /\.ms-workspace-toolbar\b|\.ms-workspace-toolbar-|\.ms-workspace-context\b|\.ms-workspace-context-|\.ms-workspace-follow-selection\b|\.ms-excerpt-destination\b|\.ms-workspace-tabs\b|\.ms-workspace-tab\b|\.ms-workspace-tab-|\.ms-tb-btn\b|\.ms-native-text-tool\b|\.ms-native-tool-divider\b|\.ms-workspace-attachment-capsule\b|\.ms-workspace-floating-action/;
 const topHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => TOP_CHROME_SCOPE_RE.test(sel));
 
 function parseCssRules(cssText) {
@@ -727,15 +727,26 @@ async function initWorkspace() {
     const topText = (toolbar?.textContent || "") + " " + (tabBar?.textContent || "");
     const bareSymbolMatches = [...topText.matchAll(/[⌖⌄▾]/gu)].map((m) => m[0]);
 
+    const isRealLucideSvg = (host: Element | null, expectedKind: "chevron-down" | "crosshair") => {
+      const svg = host?.querySelector("svg");
+      if (!svg) return false;
+      const html = svg.innerHTML;
+      if (html.includes("M4 5h16M4 12h16M4 19h16")) return false;
+      return expectedKind === "chevron-down" ? html.includes("m6 9 6 6 6-6") : html.includes("<circle");
+    };
+
     const contextChevrons = [...(context?.querySelectorAll<HTMLElement>(".ms-workspace-context-chevron") ?? [])].map((el) => ({
       hasSvg: !!el.querySelector("svg"),
+      realLucide: isRealLucideSvg(el, "chevron-down"),
       text: (el.textContent || "").trim(),
       icon: el.dataset.nativeIcon || el.dataset.icon || "",
     }));
     const followHasSvg = !!follow?.querySelector("svg");
+    const followRealLucide = isRealLucideSvg(follow?.querySelector(".ms-workspace-follow-selection-chevron") ?? follow, "chevron-down");
     const followText = (follow?.textContent || "").trim();
     const followAria = follow?.getAttribute("aria-label") || "";
     const destHasSvg = !!dest?.querySelector("svg");
+    const destRealLucide = isRealLucideSvg(dest, "crosshair");
     const destText = (dest?.textContent || "").trim();
     const destAria = dest?.getAttribute("aria-label") || "";
     const destBeforeContent = dest ? getComputedStyle(dest, "::before").content : "none";
@@ -776,9 +787,11 @@ async function initWorkspace() {
       destBeforeContent,
       contextChevrons,
       followHasSvg,
+      followRealLucide,
       followText,
       followAria,
       destHasSvg,
+      destRealLucide,
       destText,
       destAria,
       ctxItemBoxes: ctxItems.map((b) => ({ ariaLabel: b.getAttribute("aria-label") || "", box: toBox(b.getBoundingClientRect()) })),
@@ -1078,6 +1091,148 @@ async function initWorkspace() {
       afterOuter: after.outer,
       homeDyed,
       passed: mutations.length > 0 && innerChanged && outerUnchanged && homeUnchanged,
+    };
+  },
+
+  inspectToolbarZeroOcclusion: async (mode: "traditional" | "scenes") => {
+    const { store, view, root, set } = activeCtx;
+    store.setStudyInterface(set.id, mode);
+    (view as any).state.auxiliary = mode === "traditional" ? "cards" : "none";
+    (view as any).state.library = false;
+    (view as any).state.documentNavigation = false;
+    (view as any).state.cleanView = false;
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const intersectArea = (a: ReturnType<typeof toBox> | null, b: ReturnType<typeof toBox> | null) => {
+      if (!a || !b) return 0;
+      const dx = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const dy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return Number((dx * dy).toFixed(2));
+    };
+    const isHitAtCenter = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const cx = Math.min(window.innerWidth - 1, Math.max(1, r.left + r.width / 2));
+      const cy = Math.min(window.innerHeight - 1, Math.max(1, r.top + r.height / 2));
+      const hit = document.elementFromPoint(cx, cy);
+      return !!hit && (hit === el || el.contains(hit));
+    };
+
+    const tb = root.querySelector<HTMLElement>(".ms-workspace-toolbar");
+    const body = root.querySelector<HTMLElement>(".ms-workspace-body");
+    const context = root.querySelector<HTMLElement>(".ms-workspace-context");
+    const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection");
+    const tbBox = tb ? toBox(tb.getBoundingClientRect()) : null;
+    const bodyBox = body ? toBox(body.getBoundingClientRect()) : null;
+    const ctxBox = context ? toBox(context.getBoundingClientRect()) : null;
+    const followBox = follow ? toBox(follow.getBoundingClientRect()) : null;
+
+    if (mode === "traditional") {
+      const controls = root.querySelector<HTMLElement>(".ms-workspace-toolbar-controls");
+      const controlsBox = controls ? toBox(controls.getBoundingClientRect()) : null;
+      const withinTb = (b: ReturnType<typeof toBox> | null) =>
+        !!b && !!tbBox && b.top >= tbBox.top - 1 && b.bottom <= tbBox.bottom + 1;
+
+      const overlaps = {
+        ctxFollow: intersectArea(ctxBox, followBox),
+        ctxControls: intersectArea(ctxBox, controlsBox),
+        followControls: intersectArea(followBox, controlsBox),
+        ctxBody: intersectArea(ctxBox, bodyBox),
+        followBody: intersectArea(followBox, bodyBox),
+        controlsBody: intersectArea(controlsBox, bodyBox),
+      };
+
+      const keySpecs = [
+        { name: "脑图", selector: '.ms-workspace-toolbar-controls [aria-label="显示或隐藏脑图"]' },
+        { name: "baseline", selector: '.ms-workspace-toolbar-controls [data-reader-tool="text"]' },
+        { name: "pencil", selector: '.ms-workspace-toolbar-controls [data-reader-tool="pen"]' },
+        { name: "type", selector: '.ms-workspace-toolbar-controls [aria-label="文字批注"]' },
+        { name: "AI", selector: '.ms-workspace-toolbar-controls [aria-label="AI 学习助手"]' },
+      ];
+      const keyButtons = keySpecs.map((spec) => {
+        const el = root.querySelector<HTMLElement>(spec.selector);
+        if (!el) return { name: spec.name, missing: true, passed: false };
+        const box = toBox(el.getBoundingClientRect());
+        const hit = isHitAtCenter(el);
+        const insideTb = !!tbBox && box.top >= tbBox.top - 1 && box.bottom <= tbBox.bottom + 1;
+        const aboveBody = !!bodyBox && box.bottom <= bodyBox.top + 1;
+        return {
+          name: spec.name,
+          box,
+          isHit: hit,
+          insideTb,
+          aboveBody,
+          passed: box.height >= 28 && insideTb && aboveBody && hit,
+        };
+      });
+
+      const allControlButtons = [
+        ...(root.querySelectorAll<HTMLElement>(".ms-native-main-tools button, .ms-native-side-tools button") ?? []),
+      ];
+      const clippedButtons = allControlButtons
+        .map((b) => ({ aria: b.getAttribute("aria-label") || b.textContent?.trim() || "", box: toBox(b.getBoundingClientRect()) }))
+        .filter((x) => x.box.width > 0 && x.box.height > 0 && tbBox && (x.box.top < tbBox.top - 1 || x.box.bottom > tbBox.bottom + 1));
+
+      const tbAboveBody = !!tbBox && !!bodyBox && tbBox.bottom <= bodyBox.top + 1;
+      const controlsAboveBody = !!controlsBox && !!bodyBox && controlsBox.bottom <= bodyBox.top + 1;
+      const allInsideTb = withinTb(ctxBox) && withinTb(followBox) && withinTb(controlsBox);
+      const zeroOverlap = Object.values(overlaps).every((v) => v === 0);
+      const keysOk = keyButtons.every((k) => k.passed);
+
+      return {
+        mode,
+        viewport: [window.innerWidth, window.innerHeight],
+        tbBox,
+        bodyBox,
+        ctxBox,
+        followBox,
+        controlsBox,
+        tbAboveBody,
+        controlsAboveBody,
+        allInsideTb,
+        overlaps,
+        keyButtons,
+        clippedButtons,
+        passed: tbAboveBody && controlsAboveBody && allInsideTb && zeroOverlap && keysOk && clippedButtons.length === 0,
+      };
+    }
+
+    // Scene mode check
+    const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination");
+    const destBox = dest ? toBox(dest.getBoundingClientRect()) : null;
+    const headerHeight = tbBox ? tbBox.height : 999;
+    const overlaps = {
+      ctxFollow: intersectArea(ctxBox, followBox),
+      ctxDest: intersectArea(ctxBox, destBox),
+      followDest: intersectArea(followBox, destBox),
+      ctxBody: intersectArea(ctxBox, bodyBox),
+      followBody: intersectArea(followBox, bodyBox),
+      destBody: intersectArea(destBox, bodyBox),
+    };
+    const ctxAboveBody = !!ctxBox && !!bodyBox && ctxBox.bottom <= bodyBox.top + 1;
+    const followAboveBody = !!followBox && !!bodyBox && followBox.bottom <= bodyBox.top + 1;
+    const destAboveBody = !!destBox && !!bodyBox && destBox.bottom <= bodyBox.top + 1;
+    const zeroOverlap = Object.values(overlaps).every((v) => v === 0);
+
+    return {
+      mode,
+      viewport: [window.innerWidth, window.innerHeight],
+      headerHeight,
+      tbBox,
+      bodyBox,
+      ctxBox,
+      followBox,
+      destBox,
+      ctxAboveBody,
+      followAboveBody,
+      destAboveBody,
+      overlaps,
+      passed: headerHeight <= 46 && ctxAboveBody && followAboveBody && destAboveBody && zeroOverlap,
     };
   },
 };
@@ -1523,6 +1678,26 @@ try {
   const topDarkShellCheck = await evalJson("window.__chromeApi.checkTopDarkShellInReadingThemes()");
   const topDyeIsolation = await evalJson("window.__chromeApi.checkTopTokenDyeIsolation()");
 
+  // ---- Assertion 6: Toolbar zero-occlusion in traditional (1280x800, 900x760) & scene (1280x800, 1440x900) ----
+  const topZeroOcclusion = { traditional: {}, scenes: {} };
+  for (const [w, h] of [[1280, 800], [900, 760]]) {
+    await browser("set", "viewport", String(w), String(h));
+    const key = `${w}x${h}`;
+    topZeroOcclusion.traditional[key] = await evalJson('window.__chromeApi.inspectToolbarZeroOcclusion("traditional")');
+    if (screenshotDir) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-trad-${key}.png`));
+    }
+  }
+  for (const [w, h] of [[1280, 800], [1440, 900]]) {
+    await browser("set", "viewport", String(w), String(h));
+    const key = `${w}x${h}`;
+    topZeroOcclusion.scenes[key] = await evalJson('window.__chromeApi.inspectToolbarZeroOcclusion("scenes")');
+    if (screenshotDir && key === "1280x800") {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-${key}.png`));
+    }
+  }
+  await browser("set", "viewport", "1440", "900");
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -1668,17 +1843,17 @@ try {
   if (/[⌖⌄▾]/.test(topLightSnap.destBeforeContent || "")) {
     t2Failures.push(`excerpt-destination ::before still has bare symbol: ${topLightSnap.destBeforeContent}`);
   }
-  if (topLightSnap.contextChevrons.length !== 4 || !topLightSnap.contextChevrons.every((c) => c.hasSvg && !c.text)) {
-    t2Failures.push(`context chevrons not Lucide SVG: ${JSON.stringify(topLightSnap.contextChevrons)}`);
+  if (topLightSnap.contextChevrons.length !== 4 || !topLightSnap.contextChevrons.every((c) => c.hasSvg && c.realLucide && !c.text)) {
+    t2Failures.push(`context chevrons not real Lucide SVG: ${JSON.stringify(topLightSnap.contextChevrons)}`);
   }
-  if (!topLightSnap.followHasSvg || topLightSnap.followText !== "跟着选中" || topLightSnap.followAria !== "跟着选中") {
+  if (!topLightSnap.followHasSvg || !topLightSnap.followRealLucide || topLightSnap.followText !== "跟着选中" || topLightSnap.followAria !== "跟着选中") {
     t2Failures.push(
-      `follow-selection icon/label mismatch: svg=${topLightSnap.followHasSvg} text=${JSON.stringify(topLightSnap.followText)} aria=${JSON.stringify(topLightSnap.followAria)}`,
+      `follow-selection icon/label mismatch: svg=${topLightSnap.followHasSvg} realLucide=${topLightSnap.followRealLucide} text=${JSON.stringify(topLightSnap.followText)} aria=${JSON.stringify(topLightSnap.followAria)}`,
     );
   }
-  if (!topLightSnap.destHasSvg || topLightSnap.destText !== "" || !topLightSnap.destAria.startsWith("摘录落点：")) {
+  if (!topLightSnap.destHasSvg || !topLightSnap.destRealLucide || topLightSnap.destText !== "" || !topLightSnap.destAria.startsWith("摘录落点：")) {
     t2Failures.push(
-      `excerpt-destination icon/aria mismatch: svg=${topLightSnap.destHasSvg} text=${JSON.stringify(topLightSnap.destText)} aria=${JSON.stringify(topLightSnap.destAria)}`,
+      `excerpt-destination icon/aria mismatch: svg=${topLightSnap.destHasSvg} realLucide=${topLightSnap.destRealLucide} text=${JSON.stringify(topLightSnap.destText)} aria=${JSON.stringify(topLightSnap.destAria)}`,
     );
   }
   const unexpectedBroadHost = broadHostVarRemappings.filter((r) => !BASELINE_BROAD_HOST_VARS.has(r.prop));
@@ -1786,6 +1961,22 @@ try {
     t5Failures.push(`dark shell check failed: ${JSON.stringify(topDarkShellCheck.results)}`);
   }
 
+  const t6Failures = [];
+  for (const [vp, res] of Object.entries(topZeroOcclusion.traditional)) {
+    if (!res.passed) {
+      t6Failures.push(
+        `traditional[${vp}]: tbAboveBody=${res.tbAboveBody} controlsAboveBody=${res.controlsAboveBody} allInsideTb=${res.allInsideTb} overlaps=${JSON.stringify(res.overlaps)} clipped=${res.clippedButtons?.length} badKeys=${JSON.stringify((res.keyButtons || []).filter((k) => !k.passed))}`,
+      );
+    }
+  }
+  for (const [vp, res] of Object.entries(topZeroOcclusion.scenes)) {
+    if (!res.passed) {
+      t6Failures.push(
+        `scenes[${vp}]: headerHeight=${res.headerHeight} ctxAboveBody=${res.ctxAboveBody} followAboveBody=${res.followAboveBody} destAboveBody=${res.destAboveBody} overlaps=${JSON.stringify(res.overlaps)}`,
+      );
+    }
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -1864,6 +2055,11 @@ try {
       passed: t5Failures.length === 0,
       details: { failures: t5Failures, topDarkShellCheck },
     },
+    {
+      name: "R2-UI-02 T6: Top toolbar zero-occlusion in traditional (1280x800, 900x760) & scene (1280x800, 1440x900) modes",
+      passed: t6Failures.length === 0,
+      details: { failures: t6Failures, topZeroOcclusion },
+    },
   ];
 
   const fullReport = {
@@ -1882,6 +2078,7 @@ try {
     topVarFollow,
     topDarkShellCheck,
     topDyeIsolation,
+    topZeroOcclusion,
     topThemeResults,
     topCrossReadingResults,
     topGeo1131,

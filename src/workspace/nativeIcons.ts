@@ -50,6 +50,8 @@ const glyphs: Record<string, string> = {
   "chevrons-up-down": '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   ellipsis: '<circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
   "grip-vertical": '<circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1.1" fill="currentColor" stroke="none"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  crosshair: '<circle cx="12" cy="12" r="9"/><path d="M22 12h-4M6 12H2M12 6V2M12 22v-4"/>',
 };
 export function setNativeIcon(host: HTMLElement, name: string): void {
   host.dataset.nativeIcon = name;
