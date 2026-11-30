@@ -1662,6 +1662,180 @@ async function initWorkspace() {
     return { ok: true };
   },
 
+  focusMindmapInkCanvasForRace: async () => {
+    const { view, root } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    (view as any).dismissPopup?.();
+    const ink = root.querySelector<HTMLElement>('.ms-map-ink[aria-label="脑图手写画布"]');
+    if (!ink) return { ready: false, reason: "missing .ms-map-ink" };
+    ink.focus();
+    await wait(120);
+    await frame();
+    const menuBtn = root.querySelector<HTMLButtonElement>(".ms-native-canvas-menu");
+    if (!menuBtn) return { ready: false, reason: "missing .ms-native-canvas-menu" };
+    const r = menuBtn.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    const active = document.activeElement as HTMLElement | null;
+    const probe = { mousedownAt: 0, focusoutAt: 0, renderAt: 0, mouseupAt: 0, clickAt: 0, spanReplaced: false };
+    const initialFirstChild = menuBtn.firstChild;
+    const renderer = (view as any).renderer;
+    const origRender = renderer.render;
+    const onDown = () => { probe.mousedownAt = performance.now(); };
+    const onFocusout = () => { if (probe.mousedownAt && !probe.focusoutAt) probe.focusoutAt = performance.now(); };
+    const onUp = () => { probe.mouseupAt = performance.now(); };
+    const onClick = () => { probe.clickAt = performance.now(); };
+    menuBtn.addEventListener("mousedown", onDown, true);
+    root.addEventListener("focusout", onFocusout, true);
+    window.addEventListener("mouseup", onUp, true);
+    menuBtn.addEventListener("click", onClick, true);
+    renderer.render = function (...args: any[]) {
+      const res = origRender.apply(this, args);
+      if (probe.mousedownAt && !probe.renderAt) {
+        probe.renderAt = performance.now();
+        probe.spanReplaced = menuBtn.firstChild !== initialFirstChild;
+      }
+      return res;
+    };
+    (window as any).__raceProbeCleanup = () => {
+      menuBtn.removeEventListener("mousedown", onDown, true);
+      root.removeEventListener("focusout", onFocusout, true);
+      window.removeEventListener("mouseup", onUp, true);
+      menuBtn.removeEventListener("click", onClick, true);
+      renderer.render = origRender;
+      return {
+        focusoutDeltaMs: probe.focusoutAt && probe.mousedownAt ? Number((probe.focusoutAt - probe.mousedownAt).toFixed(1)) : null,
+        renderDeltaMs: probe.renderAt && probe.mousedownAt ? Number((probe.renderAt - probe.mousedownAt).toFixed(1)) : null,
+        holdActualMs: probe.mouseupAt && probe.mousedownAt ? Number((probe.mouseupAt - probe.mousedownAt).toFixed(1)) : null,
+        clickFired: probe.clickAt > 0,
+        spanReplaced: probe.spanReplaced,
+      };
+    };
+    return {
+      ready: true,
+      cx,
+      cy,
+      activeIsInk: active === ink,
+      activeAria: active?.getAttribute("aria-label") || "",
+      activeClass: active?.className || "",
+      renderTimerPending: (view as any).renderTimer !== null,
+      hitTag: hit?.tagName || "",
+      hitClass: hit?.className || "",
+      isHit: !!hit && (hit === menuBtn || menuBtn.contains(hit)),
+    };
+  },
+
+  waitActiveInPage: async (ms: number) => {
+    const start = performance.now();
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        if (performance.now() - start >= ms) resolve();
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    return { waitedMs: Number((performance.now() - start).toFixed(1)) };
+  },
+
+  collectMindmapRaceProbe: () => {
+    const fn = (window as any).__raceProbeCleanup;
+    delete (window as any).__raceProbeCleanup;
+    return typeof fn === "function" ? fn() : null;
+  },
+
+  clickMindmapMenuMainItem: async () => {
+    const items = [...document.querySelectorAll<HTMLButtonElement>("#test-menu button")];
+    const mainItem = items.find((b) => (b.textContent || "").includes("主脑图"));
+    if (!mainItem) return { found: false, disabled: true, clicked: false };
+    const disabled = mainItem.disabled;
+    if (!disabled) mainItem.click();
+    await frame();
+    return { found: true, disabled, clicked: !disabled };
+  },
+
+  verifyMindmapMenuDomStability: async () => {
+    const { store, view, root, set } = activeCtx;
+    const menuBtn = root.querySelector<HTMLButtonElement>(".ms-native-canvas-menu");
+    const renderer = (view as any).renderer;
+    if (!menuBtn || !renderer) return { passed: false, reason: "missing menuBtn or renderer" };
+
+    const labelBefore = menuBtn.childNodes[0] ?? null;
+    const chevronBefore = menuBtn.childNodes[1] ?? null;
+    const initialChildCount = menuBtn.childNodes.length;
+    const initialText = (menuBtn.firstElementChild?.textContent || "").trim();
+
+    let minChildCount = Infinity;
+    let maxChildCount = -Infinity;
+    let sameLabelCount = 0;
+    let sameChevronCount = 0;
+    for (let i = 0; i < 50; i++) {
+      renderer.render();
+      const count = menuBtn.childNodes.length;
+      if (count < minChildCount) minChildCount = count;
+      if (count > maxChildCount) maxChildCount = count;
+      if (menuBtn.childNodes[0] === labelBefore) sameLabelCount++;
+      if (menuBtn.childNodes[1] === chevronBefore) sameChevronCount++;
+    }
+
+    const origCanvasId = store.activeCanvasId!;
+    const secondCanvas = store.createCanvas(set.id, "分脑图回归校验");
+    store.setActiveCanvas(secondCanvas.id);
+    view.refresh(true);
+    await frame();
+    const switchedLabelText = (menuBtn.firstElementChild?.textContent || "").trim();
+    const switchedChildCount = menuBtn.childNodes.length;
+    const switchedSameNodes = menuBtn.childNodes[0] === labelBefore && menuBtn.childNodes[1] === chevronBefore;
+
+    store.setActiveCanvas(origCanvasId);
+    const idx = store.canvases.findIndex((c: any) => c.id === secondCanvas.id);
+    if (idx >= 0) store.canvases.splice(idx, 1);
+    view.refresh(true);
+    await frame();
+    const restoredLabelText = (menuBtn.firstElementChild?.textContent || "").trim();
+
+    const ctxButtons = [...root.querySelectorAll<HTMLElement>(".ms-workspace-context button")];
+    const capsuleHits = ctxButtons.map((b) => {
+      const r = b.getBoundingClientRect();
+      const cx = Math.min(window.innerWidth - 1, Math.max(1, r.left + r.width / 2));
+      const cy = Math.min(window.innerHeight - 1, Math.max(1, r.top + r.height / 2));
+      const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+      return {
+        ariaLabel: b.getAttribute("aria-label") || "",
+        isHit: !!hit && (hit === b || b.contains(hit)),
+      };
+    });
+    const all7CapsulesHit = capsuleHits.length === 7 && capsuleHits.every((x) => x.isHit);
+
+    return {
+      initialChildCount,
+      initialText,
+      renders: 50,
+      minChildCount,
+      maxChildCount,
+      sameLabelCount,
+      sameChevronCount,
+      switchedLabelText,
+      switchedChildCount,
+      switchedSameNodes,
+      restoredLabelText,
+      capsuleHitCount: capsuleHits.filter((x) => x.isHit).length,
+      capsuleTotal: capsuleHits.length,
+      all7CapsulesHit,
+      passed:
+        initialChildCount === 2 &&
+        minChildCount === 2 &&
+        maxChildCount === 2 &&
+        sameLabelCount === 50 &&
+        sameChevronCount === 50 &&
+        switchedLabelText === "分脑图回归校验" &&
+        switchedChildCount === 2 &&
+        switchedSameNodes &&
+        restoredLabelText === initialText &&
+        all7CapsulesHit,
+    };
+  },
+
   prepareSceneReaderScrollSelectProbe: async (viewportW: number) => {
     const { store, view, root, set, longHtml } = activeCtx;
     document.querySelector("#test-menu")?.remove();
@@ -2426,6 +2600,63 @@ try {
     };
   }
 
+  // ---- Assertion 9 (R2-BUG-04): Cross-refresh-window long-press click stability at 900x760 ----
+  await browser("set", "viewport", "900", "760");
+  const raceInit = await evalJson("window.__chromeApi.prepareSceneMindmapMenuProbe()");
+  const runMindmapMenuHoldTrials = async (holdMs, trials) => {
+    const records = [];
+    for (let i = 1; i <= trials; i++) {
+      const prep = await evalJson("window.__chromeApi.focusMindmapInkCanvasForRace()");
+      if (!prep.ready) {
+        records.push({ trial: i, holdMs, ready: false, reason: prep.reason, opened: false });
+        continue;
+      }
+      await browser("mouse", "move", String(prep.cx), String(prep.cy));
+      const startedAt = Date.now();
+      await browser("mouse", "down", "left");
+      await evalJson(`window.__chromeApi.waitActiveInPage(${holdMs})`);
+      await browser("mouse", "up", "left");
+      const elapsedMs = Date.now() - startedAt;
+      const raceProbe = await evalJson("window.__chromeApi.collectMindmapRaceProbe()");
+      const verify = await evalJson("window.__chromeApi.verifySceneMindmapMenuOpened()");
+      let mainItemClick = null;
+      if (verify.passed && i === 1 && holdMs === 220) {
+        mainItemClick = await evalJson("window.__chromeApi.clickMindmapMenuMainItem()");
+      }
+      await evalJson("window.__chromeApi.closeTestMenus()");
+      records.push({
+        trial: i,
+        holdMs,
+        elapsedMs,
+        activeIsInk: prep.activeIsInk,
+        activeAria: prep.activeAria,
+        renderTimerPendingBefore: prep.renderTimerPending,
+        hitTag: prep.hitTag,
+        hitClass: prep.hitClass,
+        raceProbe,
+        opened: Boolean(verify.passed),
+        menuItems: verify.menuItems,
+        ...(mainItemClick ? { mainItemClick } : {}),
+      });
+    }
+    return records;
+  };
+  const hold220Trials = await runMindmapMenuHoldTrials(220, 6);
+  const hold95Trials = await runMindmapMenuHoldTrials(95, 12);
+  const hold220Passed = hold220Trials.filter((r) => r.opened).length;
+  const hold95Passed = hold95Trials.filter((r) => r.opened).length;
+  const mainItemClicked = hold220Trials.some((r) => r.mainItemClick?.clicked);
+  const mindmapMenuDomStability = await evalJson("window.__chromeApi.verifyMindmapMenuDomStability()");
+  const mindmapMenuClickRace = {
+    viewport: [900, 760],
+    raceInit,
+    hold220: { passed: hold220Passed, total: 6, required: 6, trials: hold220Trials },
+    hold95: { passed: hold95Passed, total: 12, required: 11, trials: hold95Trials },
+    mainItemClicked,
+    domStability: mindmapMenuDomStability,
+    passed: hold220Passed === 6 && hold95Passed >= 11 && mainItemClicked && Boolean(mindmapMenuDomStability.passed),
+  };
+
   // ---- Tier 3 Narrow Viewports (756x851, 756x427, 380x700) ----
   const tier3NarrowLayout = {};
   for (const [w, h] of [[756, 851], [756, 427], [380, 700]]) {
@@ -2766,6 +2997,20 @@ try {
     }
   }
 
+  const t9Failures = [];
+  if (mindmapMenuClickRace.hold220.passed !== 6) {
+    t9Failures.push(`220ms long-press opened=${mindmapMenuClickRace.hold220.passed}/6 (expected 6/6)`);
+  }
+  if (mindmapMenuClickRace.hold95.passed < 11) {
+    t9Failures.push(`95ms press opened=${mindmapMenuClickRace.hold95.passed}/12 (expected >=11/12)`);
+  }
+  if (!mindmapMenuClickRace.mainItemClicked) {
+    t9Failures.push("menu item '主脑图' was not clicked/clickable after opening");
+  }
+  if (!mindmapMenuClickRace.domStability.passed) {
+    t9Failures.push(`50x render DOM stability / canvas switch / 7-capsule hit failed: ${JSON.stringify(mindmapMenuClickRace.domStability)}`);
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -2869,6 +3114,11 @@ try {
       passed: t8Failures.length === 0,
       details: { failures: t8Failures, sceneBodyInteraction },
     },
+    {
+      name: "R2-BUG-04 T9: Mindmap canvas menu click stability across 60ms refresh window (900x760: 220ms 6/6, 95ms >=11/12, 50x render persistent 2 spans, canvas switch)",
+      passed: t9Failures.length === 0,
+      details: { failures: t9Failures, mindmapMenuClickRace },
+    },
   ];
 
   const fullReport = {
@@ -2890,6 +3140,7 @@ try {
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
+    mindmapMenuClickRace,
     tier3NarrowLayout,
     topThemeResults,
     topCrossReadingResults,

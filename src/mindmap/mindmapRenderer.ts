@@ -133,6 +133,8 @@ export class MindmapRenderer {
   private toolbarResize: ResizeObserver | null = null;
   private positionToolbarBound = (): void => this.positionNodeToolbar();
   private nativeCanvasButton: HTMLButtonElement | null = null;
+  private nativeCanvasLabel: HTMLSpanElement | null = null;
+  private nativeCanvasChevron: HTMLSpanElement | null = null;
   private nativePanel: HTMLElement | null = null;
   private nativePanelKind: "outline" | "board" | null = null;
   private nativePanelRenderer: OutlineRenderer | CardBoardRenderer | null = null;
@@ -327,7 +329,7 @@ export class MindmapRenderer {
     this.handwriting?.dispose(); this.handwriting = null;
     this.handwritingListeners.clear();
     this.nativePanelRenderer?.dispose(); this.nativePanelRenderer = null;
-    this.nativePanel = null; this.nativeCanvasButton = null;
+    this.nativePanel = null; this.nativeCanvasButton = null; this.nativeCanvasLabel = null; this.nativeCanvasChevron = null;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -424,6 +426,9 @@ export class MindmapRenderer {
 
   private buildNativeChrome(): void {
     this.nativeCanvasButton = el("button", { type: "button", class: "ms-native-canvas-menu", "aria-label": "选择脑图" });
+    this.nativeCanvasLabel = el("span");
+    this.nativeCanvasChevron = el("span", { class: "ms-native-canvas-chevron", "aria-hidden": "true", text: "⌄" });
+    this.nativeCanvasButton.append(this.nativeCanvasLabel, this.nativeCanvasChevron);
     this.nativeCanvasButton.addEventListener("click", (event) => this.openCanvasMenu(event));
     this.root!.append(this.nativeCanvasButton);
   }
@@ -1492,9 +1497,10 @@ export class MindmapRenderer {
     this.applyView();
     this.handwriting?.render();
     this.updateNodeToolbar();
-    if (this.nativeCanvasButton) {
+    if (this.nativeCanvasButton && this.nativeCanvasLabel) {
       const canvas = this.plugin.store.canvases.find((candidate) => candidate.id === this.currentCanvasId());
-      this.nativeCanvasButton.replaceChildren(el("span", { text: canvas?.name || "Main" }), el("span", { class: "ms-native-canvas-chevron", text: "⌄", "aria-hidden": "true" }));
+      const name = canvas?.name || "Main";
+      if (this.nativeCanvasLabel.textContent !== name) this.nativeCanvasLabel.textContent = name;
     }
     this.nativePanelRenderer?.render();
   }
