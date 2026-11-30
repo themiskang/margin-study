@@ -1181,6 +1181,7 @@ async function initWorkspace() {
       const tbAboveBody = !!tbBox && !!bodyBox && tbBox.bottom <= bodyBox.top + 1;
       const controlsAboveBody = !!controlsBox && !!bodyBox && controlsBox.bottom <= bodyBox.top + 1;
       const allInsideTb = withinTb(ctxBox) && withinTb(followBox) && withinTb(controlsBox);
+      const followSizeOk = !!followBox && followBox.width >= 88 && followBox.height >= 32;
       const zeroOverlap = Object.values(overlaps).every((v) => v === 0);
       const keysOk = keyButtons.every((k) => k.passed);
 
@@ -1195,10 +1196,11 @@ async function initWorkspace() {
         tbAboveBody,
         controlsAboveBody,
         allInsideTb,
+        followSizeOk,
         overlaps,
         keyButtons,
         clippedButtons,
-        passed: tbAboveBody && controlsAboveBody && allInsideTb && zeroOverlap && keysOk && clippedButtons.length === 0,
+        passed: tbAboveBody && controlsAboveBody && allInsideTb && followSizeOk && zeroOverlap && keysOk && clippedButtons.length === 0,
       };
     }
 
@@ -1233,6 +1235,98 @@ async function initWorkspace() {
       destAboveBody,
       overlaps,
       passed: headerHeight <= 46 && ctxAboveBody && followAboveBody && destAboveBody && zeroOverlap,
+    };
+  },
+
+  inspectSceneDestNoHijack: async () => {
+    const { store, view, root, set } = activeCtx;
+    store.setStudyInterface(set.id, "scenes");
+    (view as any).state.auxiliary = "none";
+    (view as any).state.library = false;
+    (view as any).state.documentNavigation = false;
+    (view as any).state.cleanView = false;
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+
+    const intersectArea = (a: ReturnType<typeof toBox> | null, b: ReturnType<typeof toBox> | null) => {
+      if (!a || !b) return 0;
+      const dx = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const dy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return Number((dx * dy).toFixed(2));
+    };
+    const hitInfo = (el: HTMLElement | null) => {
+      if (!el) return { found: false, isHit: false, hitAria: "", hitClass: "" };
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return { found: true, isHit: false, hitAria: "", hitClass: "hidden" };
+      const cx = Math.min(window.innerWidth - 1, Math.max(1, r.left + r.width / 2));
+      const cy = Math.min(window.innerHeight - 1, Math.max(1, r.top + r.height / 2));
+      const hit = document.elementFromPoint(cx, cy) as HTMLElement | null;
+      return {
+        found: true,
+        point: [Number(cx.toFixed(1)), Number(cy.toFixed(1))],
+        isHit: !!hit && (hit === el || el.contains(hit)),
+        hitAria: hit?.closest<HTMLElement>("[aria-label]")?.getAttribute("aria-label") || "",
+        hitClass: hit?.className || "",
+      };
+    };
+
+    const tb = root.querySelector<HTMLElement>(".ms-workspace-toolbar.has-scene-header");
+    const context = root.querySelector<HTMLElement>(".ms-workspace-context");
+    const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination");
+    const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection");
+    const searchBtn = context?.querySelector<HTMLElement>('[aria-label="全局搜索"]') ?? null;
+    const ctxButtons = [...(context?.querySelectorAll<HTMLElement>("button") ?? [])];
+
+    const headerHeight = tb ? Number(tb.getBoundingClientRect().height.toFixed(2)) : 999;
+    const ctxBox = context ? toBox(context.getBoundingClientRect()) : null;
+    const destBox = dest ? toBox(dest.getBoundingClientRect()) : null;
+    const followBox = follow && getComputedStyle(follow).display !== "none" ? toBox(follow.getBoundingClientRect()) : null;
+
+    const ctxDestOverlap = intersectArea(ctxBox, destBox);
+    const ctxFollowOverlap = intersectArea(ctxBox, followBox);
+    const destFollowOverlap = intersectArea(destBox, followBox);
+    const rightCenterDiff = destBox && followBox ? Number(Math.abs(destBox.centerY - followBox.centerY).toFixed(2)) : 0;
+    const rightGap = destBox && followBox ? Number((followBox.left - destBox.right).toFixed(2)) : 0;
+
+    const searchHit = hitInfo(searchBtn);
+    const destHit = hitInfo(dest);
+    const followHit = followBox ? hitInfo(follow) : { found: true, isHit: true, hitAria: "hidden-short-viewport", hitClass: "" };
+    const ctxButtonHits = ctxButtons.map((b) => ({
+      ariaLabel: b.getAttribute("aria-label") || "",
+      ...hitInfo(b),
+    }));
+    const allCtxButtonsHit = ctxButtonHits.length === 7 && ctxButtonHits.every((x) => x.isHit);
+
+    return {
+      viewport: [window.innerWidth, window.innerHeight],
+      headerHeight,
+      ctxBox,
+      destBox,
+      followBox,
+      ctxDestOverlap,
+      ctxFollowOverlap,
+      destFollowOverlap,
+      rightCenterDiff,
+      rightGap,
+      searchHit,
+      destHit,
+      followHit,
+      allCtxButtonsHit,
+      ctxButtonHits,
+      passed:
+        headerHeight <= 46 &&
+        ctxDestOverlap === 0 &&
+        ctxFollowOverlap === 0 &&
+        destFollowOverlap === 0 &&
+        rightCenterDiff <= 1 &&
+        searchHit.isHit &&
+        allCtxButtonsHit &&
+        destHit.isHit &&
+        followHit.isHit,
     };
   },
 };
@@ -1696,6 +1790,16 @@ try {
       await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-${key}.png`));
     }
   }
+  // ---- Assertion 7: Scene mode destination vs capsule zero-overlap & zero-click-hijack at 900 / 930 / 1280 ----
+  const sceneDestNoHijack = {};
+  for (const [w, h] of [[900, 760], [930, 800], [1280, 800]]) {
+    await browser("set", "viewport", String(w), String(h));
+    const key = `${w}x${h}`;
+    sceneDestNoHijack[key] = await evalJson("window.__chromeApi.inspectSceneDestNoHijack()");
+    if (screenshotDir) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-scene-nohijack-${key}.png`));
+    }
+  }
   await browser("set", "viewport", "1440", "900");
 
   await evalJson("window.__chromeApi.cleanup()");
@@ -1965,7 +2069,7 @@ try {
   for (const [vp, res] of Object.entries(topZeroOcclusion.traditional)) {
     if (!res.passed) {
       t6Failures.push(
-        `traditional[${vp}]: tbAboveBody=${res.tbAboveBody} controlsAboveBody=${res.controlsAboveBody} allInsideTb=${res.allInsideTb} overlaps=${JSON.stringify(res.overlaps)} clipped=${res.clippedButtons?.length} badKeys=${JSON.stringify((res.keyButtons || []).filter((k) => !k.passed))}`,
+        `traditional[${vp}]: tbAboveBody=${res.tbAboveBody} controlsAboveBody=${res.controlsAboveBody} allInsideTb=${res.allInsideTb} followSize=${res.followBox?.width}x${res.followBox?.height}(ok=${res.followSizeOk}) overlaps=${JSON.stringify(res.overlaps)} clipped=${res.clippedButtons?.length} badKeys=${JSON.stringify((res.keyButtons || []).filter((k) => !k.passed))}`,
       );
     }
   }
@@ -1973,6 +2077,15 @@ try {
     if (!res.passed) {
       t6Failures.push(
         `scenes[${vp}]: headerHeight=${res.headerHeight} ctxAboveBody=${res.ctxAboveBody} followAboveBody=${res.followAboveBody} destAboveBody=${res.destAboveBody} overlaps=${JSON.stringify(res.overlaps)}`,
+      );
+    }
+  }
+
+  const t7Failures = [];
+  for (const [vp, res] of Object.entries(sceneDestNoHijack)) {
+    if (!res.passed) {
+      t7Failures.push(
+        `scene[${vp}]: headerH=${res.headerHeight} ctxDestOverlap=${res.ctxDestOverlap} ctxFollowOverlap=${res.ctxFollowOverlap} destFollowOverlap=${res.destFollowOverlap} rightCenterDiff=${res.rightCenterDiff} searchHit=${JSON.stringify(res.searchHit)} allCtxHit=${res.allCtxButtonsHit} destHit=${res.destHit?.isHit} followHit=${res.followHit?.isHit}`,
       );
     }
   }
@@ -2056,9 +2169,14 @@ try {
       details: { failures: t5Failures, topDarkShellCheck },
     },
     {
-      name: "R2-UI-02 T6: Top toolbar zero-occlusion in traditional (1280x800, 900x760) & scene (1280x800, 1440x900) modes",
+      name: "R2-UI-02 T6: Top toolbar zero-occlusion in traditional (1280x800, 900x760; follow>=88x32) & scene (1280x800, 1440x900) modes",
       passed: t6Failures.length === 0,
       details: { failures: t6Failures, topZeroOcclusion },
+    },
+    {
+      name: "R2-UI-02 T7: Scene mode destination/follow vs capsule zero-overlap & zero click hijack at 900 / 930 / 1280",
+      passed: t7Failures.length === 0,
+      details: { failures: t7Failures, sceneDestNoHijack },
     },
   ];
 
@@ -2079,6 +2197,7 @@ try {
     topDarkShellCheck,
     topDyeIsolation,
     topZeroOcclusion,
+    sceneDestNoHijack,
     topThemeResults,
     topCrossReadingResults,
     topGeo1131,
