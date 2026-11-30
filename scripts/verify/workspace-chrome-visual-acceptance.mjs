@@ -219,6 +219,13 @@ async function initWorkspace() {
     return { presetName };
   },
 
+  setReadingTheme: async (readingTheme: string) => {
+    activeCtx.plugin.store.settings.readingTheme = readingTheme;
+    activeCtx.root.dataset.readingTheme = readingTheme;
+    await frame();
+    return { readingTheme };
+  },
+
   setEditMode: async (editing: boolean) => {
     const nav = activeCtx.nav as HTMLElement;
     const isEditing = nav.querySelectorAll(".ms-toc-drag").length > 0;
@@ -564,8 +571,8 @@ try {
     { name: "toc-fold", selector: ".ms-toc-fold", fallbackSelector: ".ms-toc-row > button:not(.ms-document-outline-entry):not(.ms-toc-more):not(.ms-toc-drag)", kind: "icon", minRatio: 3.0 },
     { name: "toc-more", selector: ".ms-toc-more", kind: "icon", minRatio: 3.0 },
     { name: "toc-toolbar-btn", selector: ".ms-toc-toolbar button", kind: "text", minRatio: 4.5 },
-    { name: "nav-tab-selected", selector: '.ms-document-navigation-tab[aria-selected="true"]', kind: "icon", minRatio: 3.0 },
-    { name: "nav-tab-inactive", selector: '.ms-document-navigation-tab[aria-selected="false"]', kind: "icon", minRatio: 3.0 },
+    { name: "nav-tab-selected", selector: '.ms-document-navigation-tab[aria-selected="true"]', kind: "icon", minRatio: 3.0, focusable: true },
+    { name: "nav-tab-inactive", selector: '.ms-document-navigation-tab[aria-selected="false"]', kind: "icon", minRatio: 3.0, focusable: false },
   ];
 
   for (const theme of themeNames) {
@@ -640,6 +647,7 @@ try {
       const normalOk = normal.ratio >= minRatio;
       const hoverOk = hover.ratio >= minRatio;
       const focusOk = focusVisible.ratio >= minRatio;
+      const focusRingOk = target.focusable === false ? true : focusVisible.outlineRatio >= 3.0;
       const activeOk = active.ratio >= minRatio;
       const hoverBgChanged =
         target.name === "toc-fold" || target.name === "toc-more"
@@ -654,7 +662,8 @@ try {
         focusVisible,
         active,
         hoverBgChanged,
-        passed: normalOk && hoverOk && focusOk && activeOk && hoverBgChanged,
+        focusRingOk,
+        passed: normalOk && hoverOk && focusOk && focusRingOk && activeOk && hoverBgChanged,
       };
     }
 
@@ -669,6 +678,58 @@ try {
 
     themeResults[theme] = { normalState, editState, states };
   }
+
+  // ---- 5 Reading Themes Hover/Active Contrast Matrix ----
+  const readingThemeNames = ["gray", "sepia", "green", "dark", "white"];
+  const readingThemeTargets = [
+    { name: "outline-entry", selector: ".ms-document-outline-entry", kind: "text", minRatio: 4.5, editMode: false },
+    { name: "toc-fold", selector: ".ms-toc-fold", fallbackSelector: ".ms-toc-row > button:not(.ms-document-outline-entry):not(.ms-toc-more):not(.ms-toc-drag)", kind: "icon", minRatio: 3.0, editMode: false },
+    { name: "toc-more", selector: ".ms-toc-more", kind: "icon", minRatio: 3.0, editMode: false },
+    { name: "toc-drag", selector: ".ms-toc-drag", kind: "icon", minRatio: 3.0, editMode: true },
+    { name: "toc-toolbar-btn", selector: ".ms-toc-toolbar button", kind: "text", minRatio: 4.5, editMode: false },
+    { name: "nav-tab", selector: ".ms-document-navigation-tab", kind: "icon", minRatio: 3.0, editMode: false },
+  ];
+  const readingThemeMatrix = {};
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  for (const rt of readingThemeNames) {
+    await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(rt)})`);
+    const rtResults = {};
+    for (const target of readingThemeTargets) {
+      await evalJson(`window.__chromeApi.setEditMode(${JSON.stringify(target.editMode)})`);
+      let sel = target.selector;
+      let center = await evalJson(`window.__chromeApi.getTargetCenter(${JSON.stringify(sel)}, 0)`);
+      if (!center && target.fallbackSelector) {
+        sel = target.fallbackSelector;
+        center = await evalJson(`window.__chromeApi.getTargetCenter(${JSON.stringify(sel)}, 0)`);
+      }
+      if (!center) {
+        rtResults[target.name] = { missing: true, passed: false };
+        continue;
+      }
+      await browser("mouse", "move", "10", "10");
+      const normal = await evalJson(`window.__chromeApi.measureSelector(${JSON.stringify(sel)}, 0)`);
+      await browser("mouse", "move", String(center.x), String(center.y));
+      const hover = await evalJson(`window.__chromeApi.measureSelector(${JSON.stringify(sel)}, 0)`);
+      await browser("mouse", "down", "left");
+      const active = await evalJson(`window.__chromeApi.measureSelector(${JSON.stringify(sel)}, 0)`);
+      await browser("mouse", "move", "10", "10");
+      await browser("mouse", "up", "left");
+      const passed = hover.ratio >= target.minRatio && active.ratio >= target.minRatio;
+      rtResults[target.name] = {
+        kind: target.kind,
+        minRatio: target.minRatio,
+        normalRatio: normal.ratio,
+        hoverRatio: hover.ratio,
+        hoverBg: hover.bg,
+        activeRatio: active.ratio,
+        activeBg: active.bg,
+        passed,
+      };
+    }
+    await evalJson("window.__chromeApi.setEditMode(false)");
+    readingThemeMatrix[rt] = rtResults;
+  }
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
 
   const varFollow = await evalJson("window.__chromeApi.checkVariableFollow()");
   const sepiaCheck = await evalJson("window.__chromeApi.checkSepiaTheme()");
@@ -737,19 +798,29 @@ try {
     }
   }
 
-  // A3: 3-theme x real Chromium states contrast + live theme variable follow
+  // A3: 3-theme x real Chromium states contrast (incl. focus-visible ring >= 3:1) + live theme variable follow
   const a3Failures = [];
   for (const theme of themeNames) {
     for (const [name, s] of Object.entries(themeResults[theme].states)) {
       if (!s.passed) {
         a3Failures.push(
-          `${theme} ${name}: normal=${s.normal?.ratio} hover=${s.hover?.ratio} focus=${s.focusVisible?.ratio} active=${s.active?.ratio} (min ${s.minRatio})`,
+          `${theme} ${name}: normal=${s.normal?.ratio} hover=${s.hover?.ratio} focus=${s.focusVisible?.ratio} focusRing=${s.focusVisible?.outlineRatio} active=${s.active?.ratio} (min ${s.minRatio}, ring >=3)`,
         );
       }
     }
   }
   if (!varFollow.bgFollowed) a3Failures.push(`--background-primary did not follow (${varFollow.bgBefore} -> ${varFollow.bgAfter})`);
   if (!varFollow.accentFollowed) a3Failures.push(`--interactive-accent did not follow (${varFollow.accentBefore} -> ${varFollow.accentAfter})`);
+
+  // A8: 5 reading themes (gray / sepia / green / dark / white) hover & active readability
+  const a8Failures = [];
+  for (const rt of readingThemeNames) {
+    for (const [name, r] of Object.entries(readingThemeMatrix[rt])) {
+      if (!r.passed) {
+        a8Failures.push(`${rt} ${name}: hover=${r.hoverRatio} active=${r.activeRatio} (min ${r.minRatio})`);
+      }
+    }
+  }
 
   // A4: Hardcoded color audit === 0
   const a4Passed = tocHardcodedColors.length === 0;
@@ -803,6 +874,11 @@ try {
       passed: sepiaCheck.passed,
       details: sepiaCheck,
     },
+    {
+      name: "R2-UI-01 A8: All 5 reading themes (gray/sepia/green/dark/white) preserve hover & active contrast (text >=4.5:1, icon >=3:1)",
+      passed: a8Failures.length === 0,
+      details: { failures: a8Failures, matrix: readingThemeMatrix },
+    },
   ];
 
   const fullReport = {
@@ -817,6 +893,7 @@ try {
     sepiaCheck,
     functionalCheck,
     themeResults,
+    readingThemeMatrix,
     assertions,
     passed: assertions.every((a) => a.passed),
   };
