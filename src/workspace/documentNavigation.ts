@@ -61,7 +61,7 @@ export class DocumentNavigation {
     this.selected = selected;
     this.element.append(this.spine,this.list);
     for (const [index, item] of documentNavigationTabs.entries()) {
-      const button = el("button", { class: "ms-document-navigation-tab", role: "tab", title: item.label, "aria-label": item.label });
+      const button = el("button", { class: "ms-document-navigation-tab", role: "tab", "aria-label": item.label, "data-tooltip-position": "top" });
       setNativeIcon(button, item.icon);
       button.addEventListener("click", () => this.select(item.id));
       button.addEventListener("keydown", event => {
@@ -202,7 +202,7 @@ export class DocumentNavigation {
       if (this.editingOutline) {
         const select = el("input", {type:"checkbox", "aria-label":"选择目录 "+item.title});select.checked=selected.has(item.id);
         select.addEventListener("change",()=>{select.checked?selected.add(item.id):selected.delete(item.id);});row.append(select);
-        const drag = el("button", {class:"ms-toc-drag",text:"⠿",title:"拖动目录", "aria-label":"拖动目录 "+item.title});
+        const drag = el("button", {class:"ms-toc-drag",text:"⠿","aria-label":"拖动目录 "+item.title,"data-tooltip-position":"left"});
         drag.addEventListener("pointerdown",event=>{
           if(event.button!==0)return;event.preventDefault();drag.setPointerCapture(event.pointerId);
           const y=event.clientY;
@@ -245,7 +245,7 @@ export class DocumentNavigation {
         const toggle=el("button",{text:expanded?"展开":"折叠","aria-label":`${expanded?"展开":"折叠"}章节 ${item.title}`});
         toggle.addEventListener("click",()=>{void this.reader.toggleOutlineFold!(item,items).catch(error=>new Notice(String(error)));});row.append(toggle);
       }
-      const more=el("button", {class:"ms-toc-more",text:"…","aria-label":"目录菜单 "+item.title});
+      const more=el("button", {class:"ms-toc-more",text:"…","aria-label":"目录菜单 "+item.title,"data-tooltip-position":"top"});
       more.addEventListener("click",event=>{const menu=new Menu();
         menu.addItem(entry=>entry.setTitle("重命名").onClick(()=>this.renameOutline(item)));
         menu.addItem(entry=>entry.setTitle("增加缩进").onClick(()=>this.changeOutlineLevel(new Set([item.id]),1)));

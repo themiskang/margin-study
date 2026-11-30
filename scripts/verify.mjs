@@ -145,6 +145,7 @@ const automatedSuites=[
   ["study-home-visual","scripts/verify/study-home-visual-acceptance.mjs"],
   ["startup-lazy-worker","scripts/verify/startup-lazy-worker-acceptance.mjs"],
   ["toc-mindmap-dedup","scripts/verify/toc-mindmap-dedup-acceptance.mjs"],
+  ["toc-tooltip","scripts/verify/toc-tooltip-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -202,6 +203,7 @@ const BROWSER_SUITES=new Set([
   "study-home-visual",
   "startup-lazy-worker",
   "toc-mindmap-dedup",
+  "toc-tooltip",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[

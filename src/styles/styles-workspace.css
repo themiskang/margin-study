@@ -559,6 +559,9 @@ body.ms-study-host-space .claudian-container.claudian-zen {display:none!importan
 .ms-toc-drag {touch-action:none;cursor:grab;}
 .ms-toc-toolbar {position:sticky;bottom:0;display:flex;align-items:center;justify-content:space-around;gap:4px;padding:8px 4px;background:var(--ms-reading-raised,var(--background-primary));margin-top:auto;}
 .ms-toc-toolbar button {padding:4px;background:transparent;border:0;box-shadow:none;color:var(--ms-native-blue);}
+.ms-document-outline-entry,
+.ms-toc-toolbar button,
+.ms-toc-row>button:not(.ms-toc-drag):not(.ms-toc-more) {--no-tooltip:true;}
 
 .ms-reading-preference-row {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:10px 20px;border-bottom:1px solid var(--ms-workspace-border);background:var(--ms-reading-paper);color:var(--ms-reading-text);font:600 14px/1.4 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;}
 .ms-reading-preference-row input {flex:none;}

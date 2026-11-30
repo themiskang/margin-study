@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 124,
-  "source": "At R2-BUG-01, scripts/verify.mjs registers 124 public automated suites (including toc-mindmap-dedup) with zero private fixture dependencies."
+  "minimumPassed": 125,
+  "source": "At R2-BUG-02, scripts/verify.mjs registers 125 public automated suites (including toc-tooltip) with zero private fixture dependencies."
 }
