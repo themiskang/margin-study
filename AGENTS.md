@@ -209,4 +209,4 @@ orca orchestration send --to run:<统筹席 run id> --subject "<卡号> 第 N �
   ```
 - 拿不准 API 时先跑 `ego-browser skill`（会自己打印用法），或用 `help("page.click")` 看签名。
 - 覆盖范围：开页面、点击、输入、截图、读 DOM/几何、用业主登录态、下载。**需要业主介入时（CAPTCHA、2FA、无凭据登录）停下来提问，不许猜凭据、不许绕路。**
-- **验收套件的后端现状（已切换默认）**：`scripts/verify/browser-backend.mjs` 统一解析后端，默认走 `ego-browser`（`GAP-EGO-01a/01b` 已达成 123/123 全量与 `px-gap` 295/298 等效，见 `docs/MN5-PARITY-GAP.md`）。需要回退旧无头通道时，设置 `MARGINSTUDY_BROWSER=agent-browser`（或 `agent`）。
+- **验收套件的后端现状（已切换默认 + 自动降级）**：公开门禁需要 `ego-browser` 或 `agent-browser`。`scripts/verify/browser-backend.mjs` 统一解析后端：默认优先走 `ego-browser`（`GAP-EGO-01a/01b` 已达成 123/123 全量与 `px-gap` 295/298 等效，见 `docs/MN5-PARITY-GAP.md`）；当本机未安装 `ego-browser`（如纯 `git clone` 环境）时自动回退到 `agent-browser` 并向 stderr 打印 WARN；显式设置 `MARGINSTUDY_BROWSER=ego` 且缺失或两者均不可用时明确报错退出；需要强制回退旧无头通道时设 `MARGINSTUDY_BROWSER=agent-browser`（或 `agent`）；CI（`.github/workflows/ci.yml`）显式固定 `MARGINSTUDY_BROWSER=agent-browser`。

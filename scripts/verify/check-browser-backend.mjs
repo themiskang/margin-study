@@ -5,10 +5,15 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { spawnSync } from "node:child_process";
-import { resolveBrowserBinaryName } from "./browser-backend.mjs";
-import { resolveBrowserExecutable } from "./ego-harness.mjs";
+import { resolveBrowserBinaryName, resolveBrowserExecutable } from "./browser-backend.mjs";
 
-const backend = resolveBrowserBinaryName();
+let backend;
+try {
+  backend = resolveBrowserBinaryName();
+} catch (error) {
+  console.error(error?.message || String(error));
+  process.exit(1);
+}
 const found = resolveBrowserExecutable(backend);
 if (!found) {
   console.error(

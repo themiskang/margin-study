@@ -6,43 +6,21 @@
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { isEgoBrowserBackend, resolveBrowserBinaryName } from "./browser-backend.mjs";
+import {
+  isEgoBrowserBackend,
+  resolveBrowserExecutable,
+} from "./browser-backend.mjs";
+
+export { resolveBrowserExecutable };
 
 const exec = promisify(execFile);
 const bridges = new Map();
 const harnessStats = { spawns: 0, commands: 0, syncCommands: 0 };
 let cleanupHooksInstalled = false;
-
-function isExecutableFile(candidate) {
-  try {
-    if (!statSync(candidate).isFile()) return false;
-    accessSync(candidate, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function resolveBrowserExecutable(backend = resolveBrowserBinaryName()) {
-  const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
-  for (const dir of pathEntries) {
-    const candidate = join(dir, backend);
-    if (isExecutableFile(candidate)) {
-      return { path: candidate, resolved: realpathSync(candidate) };
-    }
-  }
-  if (backend === "ego-browser") {
-    const fallback = resolve(homedir(), ".pi/agent/bin/ego-browser");
-    if (isExecutableFile(fallback)) {
-      return { path: fallback, resolved: realpathSync(fallback) };
-    }
-  }
-  return null;
-}
 
 export function getEgoHarnessStats() {
   return {
