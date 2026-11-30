@@ -114,9 +114,9 @@ export function openGlobalSearch(plugin: MarginStudyPlugin, getReader: () => imp
     const hits: SearchHit[] = [];
 
     for (const c of plugin.store.cards) {
-      const hay = (c.front + " " + (c.back ?? "") + " " + c.tags.join(" ")).toLowerCase();
+      const hay = [c.title, c.front, c.back, ...c.tags].filter(Boolean).join(" ").toLowerCase();
       if (match(hay)) {
-        hits.push({ kind: "card", title: c.front.slice(0, 80), sub: `卡片 · ${c.docPath}`, docPath: c.docPath, cardId: c.id });
+        hits.push({ kind: "card", title: (c.front || c.title || "无标题").slice(0, 80), sub: `卡片 · ${c.docPath}`, docPath: c.docPath, cardId: c.id });
       }
     }
 

@@ -241,7 +241,7 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
   const filtered = (): Card[] => {
     const q = search.value.trim().toLowerCase();
     let cards = plugin.store.cardsForStudySet().filter((c) => {
-      if (q && !c.front.toLowerCase().includes(q) && !(c.back ?? "").toLowerCase().includes(q)) return false;
+      if (q && !(c.title ?? "").toLowerCase().includes(q) && !c.front.toLowerCase().includes(q) && !(c.back ?? "").toLowerCase().includes(q)) return false;
       if (activeTags.size && !c.tags.some((t) => activeTags.has(t))) return false;
       if (activeColors.size && !(c.color && activeColors.has(c.color))) return false;
       if (dueOnly && !isDueCard(plugin, c)) return false;
@@ -286,7 +286,8 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       for (const image of cardImages(c)) appendImage(image);
       const front = el("div", { class: "ms-card-front" });applyCardTypography(front,plugin.store.settings,c);
       item.append(front);
-      const preview = hasCloze(c.front) ? clozeHint(c.front) : c.front.slice(0, 160);
+      const bodyText = c.front || c.title || "";
+      const preview = hasCloze(bodyText) ? clozeHint(bodyText) : bodyText.slice(0, 160);
       void renderMarkdown(plugin.app, preview, front, c.docPath);
     }
     if (c.type === "flashcard" && c.back)

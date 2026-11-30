@@ -210,7 +210,7 @@ export class SidebarView extends ItemView {
     for (const c of reviewable) {
       const item = el("div", { class: "ms-card" });
       item.append(el("div", { class: "ms-card-type", text: c.type === "flashcard" ? "闪卡" : "需复习" }));
-      item.append(el("div", { class: "ms-card-front", text: c.front.slice(0, 100) }));
+      item.append(el("div", { class: "ms-card-front", text: (c.front || c.title || "无标题").slice(0, 100) }));
       item.addEventListener("click", () => jumpToCardSource(this.plugin, c));
       this.bodyEl.append(item);
     }

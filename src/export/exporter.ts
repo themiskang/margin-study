@@ -142,18 +142,19 @@ export async function exportMarkdown(plugin: MarginStudyPlugin, ad?: string): Pr
   const flashcards = cards.filter((c) => c.type === "flashcard");
   const excerpts = cards.filter((c) => c.type === "excerpt");
   const comments = cards.filter((c) => c.type === "comment");
+  const displayFront = (c: Card): string => c.front || c.title || "";
   out.push("");
   out.push(`### 闪卡`);
   if (!flashcards.length) out.push("_无_");
-  for (const c of flashcards) out.push(`- ${clozeForExport(c.front)} :: ${clozeForExport(c.back ?? "")}`);
+  for (const c of flashcards) out.push(`- ${clozeForExport(displayFront(c))} :: ${clozeForExport(c.back ?? "")}`);
   out.push("");
   out.push(`### 摘录卡`);
   if (!excerpts.length) out.push("_无_");
-  for (const c of excerpts) out.push(`- ${clozeForExport(c.front)}`);
+  for (const c of excerpts) out.push(`- ${clozeForExport(displayFront(c))}`);
   out.push("");
   out.push(`### 评论卡`);
   if (!comments.length) out.push("_无_");
-  for (const c of comments) out.push(`- ${clozeForExport(c.front)}`);
+  for (const c of comments) out.push(`- ${clozeForExport(displayFront(c))}`);
 
   // 导图
   out.push("");
@@ -190,7 +191,10 @@ export async function exportHtml(plugin: MarginStudyPlugin, ad?: string): Promis
     : "<p>（无标注）</p>";
 
   const cardHtml = (title: string, list: Card[]) =>
-    `<h3>${title}</h3>` + (list.length ? list.map((c) => `<div class="card">${clozeHtml(c.front)}${c.back ? " :: " + clozeHtml(c.back) : ""}</div>`).join("") : "<p>（无）</p>");
+    `<h3>${title}</h3>` + (list.length ? list.map((c) => {
+      const displayFront = c.front || c.title || "";
+      return `<div class="card">${clozeHtml(displayFront)}${c.back ? " :: " + clozeHtml(c.back) : ""}</div>`;
+    }).join("") : "<p>（无）</p>");
 
   // SVG 导图
   const roots = rootsOf(nodes);
