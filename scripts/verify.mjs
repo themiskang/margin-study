@@ -147,6 +147,7 @@ const automatedSuites=[
   ["toc-mindmap-dedup","scripts/verify/toc-mindmap-dedup-acceptance.mjs"],
   ["toc-tooltip","scripts/verify/toc-tooltip-acceptance.mjs"],
   ["card-title-fallback","scripts/verify/card-title-fallback-acceptance.mjs"],
+  ["workspace-chrome-visual","scripts/verify/workspace-chrome-visual-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -206,6 +207,7 @@ const BROWSER_SUITES=new Set([
   "toc-mindmap-dedup",
   "toc-tooltip",
   "card-title-fallback",
+  "workspace-chrome-visual",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[
@@ -217,6 +219,7 @@ const BROWSER_LPT_ORDER=[
   "reader-goto-race",
   "review-ui",
   "study-home-visual",
+  "workspace-chrome-visual",
   "ai-ui",
   "mindmap-ink-export",
   "yan-r2-r10-surfaces",

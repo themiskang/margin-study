@@ -46,6 +46,10 @@ const glyphs: Record<string, string> = {
   reset: '<path d="M20 9a8 8 0 0 0-14-3.2L3.5 8.5M3.5 3.5v5h5M4 15a8 8 0 0 0 14 3.2l2.5-2.7M20.5 20.5v-5h-5"/>',
   "sliders-horizontal": '<path d="M3 6h5M12 6h9M3 12h11M18 12h3M3 18h4M11 18h10" stroke-width="1.8"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
   "settings-2": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/>',
+  "chevrons-down-up": '<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>',
+  "chevrons-up-down": '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
+  ellipsis: '<circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  "grip-vertical": '<circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1.1" fill="currentColor" stroke="none"/>',
 };
 export function setNativeIcon(host: HTMLElement, name: string): void {
   host.dataset.nativeIcon = name;

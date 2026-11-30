@@ -202,7 +202,8 @@ export class DocumentNavigation {
       if (this.editingOutline) {
         const select = el("input", {type:"checkbox", "aria-label":"选择目录 "+item.title});select.checked=selected.has(item.id);
         select.addEventListener("change",()=>{select.checked?selected.add(item.id):selected.delete(item.id);});row.append(select);
-        const drag = el("button", {class:"ms-toc-drag",text:"⠿","aria-label":"拖动目录 "+item.title,"data-tooltip-position":"left"});
+        const drag = el("button", {class:"ms-toc-drag clickable-icon","aria-label":"拖动目录 "+item.title,"data-tooltip-position":"left"});
+        setNativeIcon(drag, "grip-vertical");
         drag.addEventListener("pointerdown",event=>{
           if(event.button!==0)return;event.preventDefault();drag.setPointerCapture(event.pointerId);
           const y=event.clientY;
@@ -242,10 +243,12 @@ export class DocumentNavigation {
       if(!this.editingOutline&&this.reader.toggleOutlineFold&&item.page>0){
         const next=items.slice(items.indexOf(item)+1).find(entry=>entry.level<=item.level&&entry.page>0),end=next?.page??(this.reader.getDoc?.()?.numPages??0)+1;
         const folded=new Set(notebookMeta(this.plugin.store.getDocMeta(this.reader.getFilePath()!)).foldedPages??[]),expanded=end>item.page&&Array.from({length:end-item.page},(_,offset)=>item.page+offset).every(page=>folded.has(page));
-        const toggle=el("button",{text:expanded?"展开":"折叠","aria-label":`${expanded?"展开":"折叠"}章节 ${item.title}`});
+        const toggle=el("button",{class:"ms-toc-fold clickable-icon","aria-label":`${expanded?"展开":"折叠"}章节 ${item.title}`,"aria-pressed":String(expanded)});
+        setNativeIcon(toggle, expanded ? "chevrons-up-down" : "chevrons-down-up");
         toggle.addEventListener("click",()=>{void this.reader.toggleOutlineFold!(item,items).catch(error=>new Notice(String(error)));});row.append(toggle);
       }
-      const more=el("button", {class:"ms-toc-more",text:"…","aria-label":"目录菜单 "+item.title,"data-tooltip-position":"top"});
+      const more=el("button", {class:"ms-toc-more clickable-icon","aria-label":"目录菜单 "+item.title,"data-tooltip-position":"top"});
+      setNativeIcon(more, "ellipsis");
       more.addEventListener("click",event=>{const menu=new Menu();
         menu.addItem(entry=>entry.setTitle("重命名").onClick(()=>this.renameOutline(item)));
         menu.addItem(entry=>entry.setTitle("增加缩进").onClick(()=>this.changeOutlineLevel(new Set([item.id]),1)));
@@ -255,7 +258,7 @@ export class DocumentNavigation {
     }
     if(!items.length)this.empty("文档没有目录");
     const toolbar=el("div", {class:"ms-toc-toolbar"});
-    const action=(label:string,run:()=>void,disabled=false)=>{const b=el("button",{text:label,"aria-label":label});b.disabled=disabled;b.addEventListener("click",run);toolbar.append(b);};
+    const action=(label:string,run:()=>void,disabled=false)=>{const b=el("button",{class:"ms-toc-toolbar-btn clickable-icon",text:label,"aria-label":label});b.disabled=disabled;b.addEventListener("click",run);toolbar.append(b);};
     if(this.editingOutline){
       action("全选",()=>{this.outlineSelection=new Set(items.map(item=>item.id));this.signature="";void this.refresh();},!items.length);
       action("删除",()=>this.deleteOutline(this.outlineSelection),!items.length);
