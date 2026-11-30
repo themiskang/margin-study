@@ -11,6 +11,7 @@ import {fileURLToPath,pathToFileURL} from "node:url";
 import {join,resolve,relative,sep} from "node:path";
 import {availableParallelism,tmpdir} from "node:os";
 import {missingPrivateFixture,missingPrivateFixtureExitCode,privateFixture,requirePrivateFixture} from "./verify/fixtures.mjs";
+import {isEgoBrowserBackend,resolveBrowserBinaryName} from "./verify/browser-backend.mjs";
 const root=fileURLToPath(new URL("../",import.meta.url));
 // 证据护栏：默认写到临时目录，禁止默认覆盖 evidence/（2026-11-06 事故：14 个套件日志被覆盖）。
 const defaultDir=`${tmpdir()}${sep}marginstudy-verify-${Date.now()}`;
@@ -275,17 +276,19 @@ const nodeConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
   defaultNodeConcurrency,
 );
-const defaultBrowserConcurrency=process.env.MARGINSTUDY_BROWSER==="ego"?1:3;
+const browserBackend=resolveBrowserBinaryName();
+const defaultBrowserConcurrency=isEgoBrowserBackend()?1:3;
 const browserConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_BROWSER_CONCURRENCY,
   defaultBrowserConcurrency,
 );
+if(!replay)console.log(`browser backend: ${browserBackend} (concurrency=${browserConcurrency})`);
 const result={
   startedAt:new Date().toISOString(),
   scope:replay?"saved native evidence":"automated acceptance",
   mode,
   completeRun:!selected.length,
-  scheduling:{serial,nodeConcurrency,browserConcurrency},
+  scheduling:{serial,nodeConcurrency,browserConcurrency,browserBackend},
   suites:[],
 };
 const executable=replay?"python3":process.execPath;

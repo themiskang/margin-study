@@ -1,13 +1,14 @@
 /**
- * [INPUT]: 环境变量 MARGINSTUDY_BROWSER 与 ego-harness.mjs 的统一路径解析器。
+ * [INPUT]: scripts/verify/browser-backend.mjs 的统一后端解析器与 ego-harness.mjs 的统一路径解析器。
  * [OUTPUT]: 后端名称、实际解析路径、版本，以及是否为仓库外稳定安装。
  * [POS]: 在跑验收前确认浏览器后端路径口径与 harness 一致且未落入临时 worktree/node_modules。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { spawnSync } from "node:child_process";
+import { resolveBrowserBinaryName } from "./browser-backend.mjs";
 import { resolveBrowserExecutable } from "./ego-harness.mjs";
 
-const backend = process.env.MARGINSTUDY_BROWSER === "ego" ? "ego-browser" : "agent-browser";
+const backend = resolveBrowserBinaryName();
 const found = resolveBrowserExecutable(backend);
 if (!found) {
   console.error(

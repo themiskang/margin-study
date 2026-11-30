@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 浏览器后端环境变量、验收脚本的会话和命令参数，以及 agent-browser 的 CDP 地址。
+ * [INPUT]: scripts/verify/browser-backend.mjs 的后端解析结果、验收脚本的会话和命令参数，以及 agent-browser 的 CDP 地址。
  * [OUTPUT]: resolveBrowserExecutable、getEgoHarnessStats、runBrowser 和 runBrowserSync，返回兼容验收脚本的标准输出。
- * [POS]: 验收脚本与 agent-browser 或 ego TaskSpace 之间的统一命令适配层与会话级持久桥接。
+ * [POS]: 验收脚本与默认 ego TaskSpace 或回退 agent-browser 之间的统一命令适配层与会话级持久桥接。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -10,6 +10,7 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isEgoBrowserBackend, resolveBrowserBinaryName } from "./browser-backend.mjs";
 
 const exec = promisify(execFile);
 const bridges = new Map();
@@ -26,9 +27,7 @@ function isExecutableFile(candidate) {
   }
 }
 
-export function resolveBrowserExecutable(
-  backend = process.env.MARGINSTUDY_BROWSER === "ego" ? "ego-browser" : "agent-browser",
-) {
+export function resolveBrowserExecutable(backend = resolveBrowserBinaryName()) {
   const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
   for (const dir of pathEntries) {
     const candidate = join(dir, backend);
@@ -1015,7 +1014,7 @@ function runEgoSync(session, ...args) {
 }
 
 export async function runBrowser(session, ...args) {
-  if (process.env.MARGINSTUDY_BROWSER === "ego") return runEgo(session, ...args);
+  if (isEgoBrowserBackend()) return runEgo(session, ...args);
   if (args[0] === "cdp" && (args[1] === "Input.dispatchMouseEvent" || args[1] === "Input.dispatchTouchEvent")) {
     const browserUrl = (await exec("agent-browser", ["--session", session, "get", "cdp-url"])).stdout.trim();
     const pageUrl = (await exec("agent-browser", ["--session", session, "get", "url"])).stdout.trim();
@@ -1054,7 +1053,7 @@ export async function runBrowser(session, ...args) {
 }
 
 export function runBrowserSync(session, ...args) {
-  if (process.env.MARGINSTUDY_BROWSER === "ego") return runEgoSync(session, ...args);
+  if (isEgoBrowserBackend()) return runEgoSync(session, ...args);
   const result = spawnSync("agent-browser", ["--session", session, ...args], {
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,

@@ -24,8 +24,8 @@ import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "../verify/ego-harness.mjs";
 
-// 强制使用默认 agent-browser 后端，禁用 ego 后端
-delete process.env.MARGINSTUDY_BROWSER;
+// 强制使用 agent-browser 后端录制动图（默认后端已切为 ego-browser）
+process.env.MARGINSTUDY_BROWSER = "agent-browser";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));

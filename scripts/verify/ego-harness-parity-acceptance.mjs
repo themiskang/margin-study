@@ -1,7 +1,7 @@
 /**
- * [INPUT]: scripts/verify/ego-harness.mjs（runBrowser、runBrowserSync、getEgoHarnessStats）。
- * [OUTPUT]: 双后端（agent-browser / ego）适配层契约验收结果（DPR/主题/焦点、选择器、命令全集、鼠标拖拽、单进程复用与零泄漏）。
- * [POS]: 常驻公开验收套件（GAP-EGO-01a），锁定 ego-harness.mjs 与默认后端的行为等效契约。
+ * [INPUT]: scripts/verify/browser-backend.mjs（isEgoBrowserBackend）与 scripts/verify/ego-harness.mjs（runBrowser、runBrowserSync、getEgoHarnessStats）。
+ * [OUTPUT]: 双后端（默认 ego / 回退 agent-browser）适配层契约验收结果（DPR/主题/焦点、选择器、命令全集、鼠标拖拽、单进程复用与零泄漏）。
+ * [POS]: 常驻公开验收套件（GAP-EGO-01a），锁定 ego-harness.mjs 与双后端的行为等效契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from "node:assert/strict";
@@ -9,9 +9,10 @@ import { createServer } from "node:http";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { isEgoBrowserBackend } from "./browser-backend.mjs";
 import { getEgoHarnessStats, runBrowser, runBrowserSync } from "./ego-harness.mjs";
 
-const isEgo = process.env.MARGINSTUDY_BROWSER === "ego";
+const isEgo = isEgoBrowserBackend();
 const scratch = await mkdtemp(join(tmpdir(), "marginstudy-ego-parity-"));
 
 const page1Html = `<!doctype html>
