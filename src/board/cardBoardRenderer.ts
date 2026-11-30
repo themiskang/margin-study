@@ -241,7 +241,9 @@ export class CardBoardRenderer {
         void MarkdownRenderer.render(this.plugin.app, value, body, card.docPath || card.sources?.find(source => source.docPath)?.docPath || "", this.markdown!)
           .catch(() => { body.textContent = value; });
       };
-      text(card.title, "ms-board-card-title"); text(card.front, "ms-board-card-excerpt"); text(card.back, "ms-board-card-note");
+      const linkedNodes = this.plugin.store.nodes.filter((node) => node.cardId === card.id);
+      const skipDuplicateTocExcerpt = linkedNodes.length > 0 && linkedNodes.every((node) => node.kind === "toc") && !!card.title?.trim() && card.front?.trim() === card.title.trim();
+      text(card.title, "ms-board-card-title"); if (!skipDuplicateTocExcerpt) text(card.front, "ms-board-card-excerpt"); text(card.back, "ms-board-card-note");
       if (!card.title && !card.front && !card.back && !cardImages(card).length) item.append(el("span", { class: "ms-muted", text: "空白卡片" }));
       for (const source of cardImages(card)) item.append(el("img", { src: imageUrl(this.plugin, source), alt: "卡片图片", loading: "lazy", draggable: false }));
     }

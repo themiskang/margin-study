@@ -15,10 +15,11 @@ export function nodeContent(store: Store, node: MindNode): {
   images: string[];
 } {
   const card = node.cardId ? store.getCard(node.cardId) : undefined;
+  const duplicateTocExcerpt = node.kind === "toc" && !!card?.title?.trim() && card.front?.trim() === card.title.trim();
   return {
     title: card ? card.title || card.front : node.title,
     heading: card ? card.title ?? "" : node.title,
-    excerpt: card?.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed)?"":card?.front ?? "",
+    excerpt: duplicateTocExcerpt || card?.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed)?"":card?.front ?? "",
     note: card?.back ?? "",
     comments: [...(card?.extendText??[]).map(item=>item.text).filter(Boolean),...(node.comments ?? [])],
     docPath: card?.docPath ?? node.docPath ?? "",

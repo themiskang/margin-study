@@ -309,7 +309,7 @@ export class DocumentNavigation {
       for(const [index,item] of items.entries()){
         const cardId=uid("card"),nodeId=uid("node"),anchorAnnId=item.page>0&&item.rects?.length?uid("ann"):undefined;
         if(anchorAnnId)next.push({id:anchorAnnId,docPath:path,docKind:"pdf",page:item.page,type:"highlight",rects:structuredClone(item.rects!),pdfCoordinateSpace:"pdf",pdfReferencePages:item.pageId?[{id:item.pageId,page:item.page}]:undefined,documentNotebookId:notebook,text:item.title,color:"#ffff00",cardId,createdAt:new Date().toISOString()});
-        this.plugin.store.addCard({id:cardId,docPath:path,documentNotebookId:notebook,page:item.page||undefined,anchorAnnId,type:"excerpt",front:item.title,title:item.title,tags:[],links:[],createdAt:new Date().toISOString()});
+        this.plugin.store.addCard({id:cardId,docPath:path,documentNotebookId:notebook,page:item.page||undefined,anchorAnnId,type:"excerpt",front:"",title:item.title,tags:[],links:[],createdAt:new Date().toISOString()});
         this.plugin.store.addNode({id:nodeId,cardId,canvasId,parentId:item.level?parents[item.level-1]??null:null,title:item.title,kind:"toc",collapsed:false,x:80+item.level*260,y:80+index*100});
         parents.length=item.level;parents[item.level]=nodeId;
       }

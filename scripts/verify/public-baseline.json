@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 123,
-  "source": "At f3fe57c (OPT-VERIFY-01), scripts/verify.mjs registers 123 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 124,
+  "source": "At R2-BUG-01, scripts/verify.mjs registers 124 public automated suites (including toc-mindmap-dedup) with zero private fixture dependencies."
 }
