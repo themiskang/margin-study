@@ -74,9 +74,10 @@ const crypto = await import("node:crypto");
 const task = await taskSpace(cfg.sessionName);
 const page = task.page("p1");
 const state = {
-  viewport: { width: 1280, height: 720 },
+  viewport: { width: 1280, height: 720, dpr: 1 },
   mouse: { x: 0, y: 0, buttons: 0 },
   physicalDpr: 1,
+  keepAliveStarted: false,
 };
 
 let bridgePort = 0;
@@ -111,37 +112,185 @@ function buildCaptureHookSource(port) {
   const suppressExt = () => {
     const style = document.createElement("style");
     style.setAttribute("data-ms-ego-ext-guard", "1");
-    style.textContent = "doubao-ai-csui, [id^='doubao-'], [class^='doubao-'] { display: none !important; pointer-events: none !important; visibility: hidden !important; } html, body { scrollbar-width: none !important; } ::-webkit-scrollbar { width: 0 !important; height: 0 !important; }";
+    style.textContent = "html > :not(head):not(body), doubao-ai-csui, [id^='doubao-'], [class^='doubao-'], [id^='immersive-translate-'], body > div[style*='z-index: 200000'][style*='width: 0px'] { display: none !important; pointer-events: none !important; visibility: hidden !important; } html, body { scrollbar-width: none !important; } ::-webkit-scrollbar { width: 0 !important; height: 0 !important; }";
     (document.head || document.documentElement)?.appendChild(style);
   };
   if (document.documentElement) suppressExt();
   else window.addEventListener("DOMContentLoaded", suppressExt, { once: true });
+  // On macOS Retina (physicalDpr > 1), Chromium's Emulation.setDeviceMetricsOverride(deviceScaleFactor: 1)
+  // still quantizes scrollTop/scrollLeft to 0.5px physical pixels instead of 1px CSS pixels.
+  // Align scrollTop/scrollLeft setter quantization with DPR=1 Chromium (Math.round).
+  for (const prop of ["scrollTop", "scrollLeft"]) {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop);
+    if (!desc?.get || !desc?.set) continue;
+    Object.defineProperty(Element.prototype, prop, {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get() { return desc.get.call(this); },
+      set(value) {
+        const num = Number(value);
+        return desc.set.call(this, Number.isFinite(num) && Math.abs(window.devicePixelRatio - 1) < 1e-4 ? Math.round(num) : value);
+      },
+    });
+  }
+  // On macOS headed Chromium when occluded, compositor-driven smooth scrollTo() can stay parked
+  // indefinitely at startTop/startLeft; schedule passive rAF reads to wake BeginMainFrame, and if
+  // the compositor still has not moved a single pixel after 80ms, fall back to instant scroll.
+  const origScrollTo = Element.prototype.scrollTo;
+  if (typeof origScrollTo === "function") {
+    Element.prototype.scrollTo = function (...args) {
+      const opts = args[0] && typeof args[0] === "object" ? args[0] : null;
+      const isSmooth = opts?.behavior === "smooth";
+      const startTop = isSmooth ? this.scrollTop : 0;
+      const startLeft = isSmooth ? this.scrollLeft : 0;
+      const res = origScrollTo.apply(this, args);
+      if (isSmooth) {
+        let framesLeft = 12;
+        const nudge = () => {
+          void this.scrollTop;
+          if (--framesLeft > 0) requestAnimationFrame(nudge);
+        };
+        requestAnimationFrame(nudge);
+        const wantTop = typeof opts.top === "number" && Number.isFinite(opts.top) ? opts.top : null;
+        const wantLeft = typeof opts.left === "number" && Number.isFinite(opts.left) ? opts.left : null;
+        const needsTop = wantTop !== null && Math.abs(wantTop - startTop) > 2;
+        const needsLeft = wantLeft !== null && Math.abs(wantLeft - startLeft) > 2;
+        if (needsTop || needsLeft) {
+          setTimeout(() => {
+            if (!this.isConnected) return;
+            if (this.scrollTop === startTop && this.scrollLeft === startLeft) {
+              origScrollTo.call(this, { ...opts, behavior: "instant" });
+            }
+          }, 80);
+        }
+      }
+      return res;
+    };
+  }
 })();\`;
 }
 
 async function evaluate(expression) {
-  const result = await page.cdp("Runtime.evaluate", {
+  const initial = await page.cdp("Runtime.evaluate", {
     expression,
-    returnByValue: true,
-    awaitPromise: true,
+    returnByValue: false,
+    awaitPromise: false,
   });
-  if (result.exceptionDetails) {
+  if (initial.exceptionDetails) {
     throw new Error(
-      result.exceptionDetails.exception?.description ||
-        result.exceptionDetails.text ||
-        JSON.stringify(result.exceptionDetails),
+      initial.exceptionDetails.exception?.description ||
+        initial.exceptionDetails.text ||
+        JSON.stringify(initial.exceptionDetails),
     );
   }
-  return result.result.value;
+  const remote = initial.result;
+  if (!remote) return undefined;
+  if (remote.subtype !== "promise") {
+    if (!remote.objectId) return remote.value;
+    try {
+      const val = await page.cdp("Runtime.callFunctionOn", {
+        objectId: remote.objectId,
+        functionDeclaration: "function() { return this; }",
+        returnByValue: true,
+      });
+      if (val.exceptionDetails) {
+        throw new Error(
+          val.exceptionDetails.exception?.description ||
+            val.exceptionDetails.text ||
+            JSON.stringify(val.exceptionDetails),
+        );
+      }
+      return val.result?.value;
+    } finally {
+      await page.cdp("Runtime.releaseObject", { objectId: remote.objectId }).catch(() => {});
+    }
+  }
+  const slotId = crypto.randomUUID();
+  try {
+    await page.cdp("Runtime.callFunctionOn", {
+      objectId: remote.objectId,
+      functionDeclaration: \`function(id) {
+        const slots = (window.__msEgoEvalSlots = window.__msEgoEvalSlots || Object.create(null));
+        slots[id] = { done: false };
+        Promise.resolve(this).then(
+          (value) => { slots[id] = { done: true, ok: true, value }; },
+          (err) => { slots[id] = { done: true, ok: false, error: err?.stack || err?.message || String(err) }; },
+        );
+      }\`,
+      arguments: [{ value: slotId }],
+      returnByValue: true,
+    });
+  } finally {
+    await page.cdp("Runtime.releaseObject", { objectId: remote.objectId }).catch(() => {});
+  }
+  const deadline = Date.now() + 120000;
+  const pollExpr = \`(() => {
+    const slots = window.__msEgoEvalSlots;
+    const entry = slots && slots[\${JSON.stringify(slotId)}];
+    if (!entry || !entry.done) return { done: false };
+    delete slots[\${JSON.stringify(slotId)}];
+    return entry;
+  })()\`;
+  while (true) {
+    const polled = await page.cdp("Runtime.evaluate", {
+      expression: pollExpr,
+      returnByValue: true,
+      awaitPromise: false,
+    });
+    const entry = polled.result?.value;
+    if (entry && entry.done) {
+      if (!entry.ok) throw new Error(entry.error || "Async evaluation rejected");
+      return entry.value;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for async Runtime.evaluate");
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
 }
 
 async function applyEmulation() {
+  const { width, height } = state.viewport;
+  const targetDpr = state.viewport.dpr || 1;
+  await page.cdp("Page.bringToFront").catch(() => {});
+  if (!state.keepAliveStarted) {
+    state.keepAliveStarted = true;
+    // Keep Chromium's compositor active when the headed window is occluded on macOS,
+    // preventing rAF and ResizeObserver from throttling to ~1Hz.
+    await page.cdp("Page.startScreencast", {
+      format: "jpeg",
+      quality: 1,
+      maxWidth: 16,
+      maxHeight: 16,
+      everyNthFrame: 60,
+    }).catch(() => {
+      state.keepAliveStarted = false;
+    });
+  }
   await page.cdp("Emulation.setDeviceMetricsOverride", {
-    width: state.viewport.width,
-    height: state.viewport.height,
-    deviceScaleFactor: 1,
+    width,
+    height,
+    screenWidth: width,
+    screenHeight: height,
+    deviceScaleFactor: targetDpr,
     mobile: false,
   });
+  // Compensate for per-host browser zoom stored in the headed user profile (e.g. localhost at 80%).
+  const actualDpr = Number(await evaluate("window.devicePixelRatio").catch(() => targetDpr)) || targetDpr;
+  if (Math.abs(actualDpr - targetDpr) > 1e-4) {
+    const zoom = actualDpr / targetDpr;
+    await page.cdp("Emulation.setDeviceMetricsOverride", {
+      width: Math.round(width * zoom),
+      height: Math.round(height * zoom),
+      screenWidth: width,
+      screenHeight: height,
+      deviceScaleFactor: targetDpr / zoom,
+      mobile: false,
+    });
+    await evaluate(
+      \`(() => { const t = \${targetDpr}; if (Math.abs(window.devicePixelRatio - t) > 0 && Math.abs(window.devicePixelRatio - t) < 1e-4) { Object.defineProperty(window, 'devicePixelRatio', { value: t, configurable: true }); } })()\`,
+    ).catch(() => {});
+  }
   await page.cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: "light" }],
   });
@@ -306,6 +455,9 @@ async function executeCommand(command, args, cwd) {
     case "click":
       await page.click(firstSelector(args[0]));
       break;
+    case "hover":
+      await page.hover(firstSelector(args[0]));
+      break;
     case "dblclick":
       await page.dblclick(firstSelector(args[0]));
       break;
@@ -352,8 +504,9 @@ async function executeCommand(command, args, cwd) {
       output = String((await evaluate("(window.__msEgoErrors || []).join(String.fromCharCode(10))")) ?? "");
       break;
     case "get":
-      if (args[0] !== "url") throw new Error("Unsupported get command: " + args[0]);
-      output = await page.url();
+      if (args[0] === "url") output = await page.url();
+      else if (args[0] === "cdp-url") output = \`ws://127.0.0.1:\${bridgePort}/cdp-browser\`;
+      else throw new Error("Unsupported get command: " + args[0]);
       break;
     case "scrollintoview":
       await page.evaluate((selector) => {
@@ -431,7 +584,11 @@ async function executeCommand(command, args, cwd) {
       break;
     case "set":
       if (args[0] !== "viewport") throw new Error("Unsupported set command: " + args[0]);
-      state.viewport = { width: Number(args[1]), height: Number(args[2]) };
+      state.viewport = {
+        width: Number(args[1]),
+        height: Number(args[2]),
+        dpr: args[3] != null && Number.isFinite(Number(args[3])) && Number(args[3]) > 0 ? Number(args[3]) : 1,
+      };
       await applyEmulation();
       break;
     case "cdp": {
@@ -444,6 +601,10 @@ async function executeCommand(command, args, cwd) {
       break;
     }
     case "close":
+      if (state.keepAliveStarted) {
+        state.keepAliveStarted = false;
+        await page.cdp("Page.stopScreencast").catch(() => {});
+      }
       await task.finish({ keep: [] });
       break;
     default:
@@ -453,7 +614,22 @@ async function executeCommand(command, args, cwd) {
 }
 
 let queue = Promise.resolve();
+const auxPages = new Map();
 const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/json/list") {
+    queue = queue.then(async () => {
+      try {
+        const url = await page.url();
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify([{ id: "main-target", type: "page", url, webSocketDebuggerUrl: \`ws://127.0.0.1:\${bridgePort}/cdp\` }]));
+      } catch (err) {
+        res.statusCode = 500;
+        res.end(String(err));
+      }
+    });
+    return;
+  }
   if (req.method !== "POST" || req.url !== "/cmd" || req.headers["x-ego-token"] !== cfg.token) {
     res.statusCode = 403;
     res.end("forbidden");
@@ -481,6 +657,118 @@ const server = http.createServer((req, res) => {
         res.end(JSON.stringify({ ok: false, error: err?.stack || err?.message || String(err) }));
       }
     });
+  });
+});
+
+function sendWsText(socket, text) {
+  const data = Buffer.from(text, "utf8");
+  const len = data.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x81, len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  socket.write(Buffer.concat([header, data]));
+}
+
+server.on("upgrade", (req, socket) => {
+  if ((req.url !== "/cdp" && req.url !== "/cdp-browser") || !req.headers["sec-websocket-key"]) {
+    socket.destroy();
+    return;
+  }
+  const isBrowserSocket = req.url === "/cdp-browser";
+  const accept = crypto
+    .createHash("sha1")
+    .update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\\r\\n" +
+      "Upgrade: websocket\\r\\n" +
+      "Connection: Upgrade\\r\\n" +
+      "Sec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n",
+  );
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let payloadLen = buf[1] & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) {
+        if (buf.length < 4) return;
+        payloadLen = buf.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (buf.length < 10) return;
+        payloadLen = Number(buf.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (buf.length < offset + maskLen + payloadLen) return;
+      const mask = masked ? buf.subarray(offset, offset + 4) : null;
+      const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + payloadLen));
+      if (mask) {
+        for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+      }
+      buf = buf.subarray(offset + maskLen + payloadLen);
+      if (opcode === 0x8) {
+        socket.end();
+        return;
+      }
+      if (opcode === 0x9) {
+        socket.write(Buffer.from([0x8a, 0x00]));
+        continue;
+      }
+      if (opcode !== 0x1) continue;
+      let msg;
+      try { msg = JSON.parse(payload.toString("utf8")); } catch { continue; }
+      queue = queue.then(async () => {
+        try {
+          let result;
+          if (isBrowserSocket && msg.method === "Target.createTarget") {
+            const targetId = "aux-" + crypto.randomUUID().slice(0, 8);
+            const auxPage = await task.newPage();
+            await auxPage.goto(msg.params?.url || "about:blank");
+            auxPages.set(targetId, auxPage);
+            result = { targetId };
+          } else if (isBrowserSocket && msg.method === "Target.activateTarget") {
+            const targetId = msg.params?.targetId;
+            if (targetId && auxPages.has(targetId)) {
+              await page.cdp("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+              await auxPages.get(targetId).cdp("Page.bringToFront").catch(() => {});
+            } else {
+              await page.cdp("Page.bringToFront").catch(() => {});
+  await page.cdp("Page.setWebLifecycleState", { state: "active" }).catch(() => {});
+              await page.cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+            }
+            result = {};
+          } else if (isBrowserSocket && msg.method === "Target.closeTarget") {
+            const targetId = msg.params?.targetId;
+            if (targetId && auxPages.has(targetId)) {
+              const auxPage = auxPages.get(targetId);
+              auxPages.delete(targetId);
+              await auxPage.close().catch(() => {});
+            }
+            result = { success: true };
+          } else {
+            result = await page.cdp(msg.method, msg.params || {});
+          }
+          sendWsText(socket, JSON.stringify({ id: msg.id, result: result ?? {} }));
+        } catch (err) {
+          sendWsText(socket, JSON.stringify({ id: msg.id, error: { message: err?.message || String(err) } }));
+        }
+      });
+    }
   });
 });
 

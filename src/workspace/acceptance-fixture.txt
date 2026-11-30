@@ -373,7 +373,7 @@ try{
     handle.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,isPrimary:true,pointerId:9}));
     await wait(520);
     handle.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,button:0,isPrimary:true,pointerId:9}));
-    await frame();
+    await wait(0);await frame();
     assert(p.root.classList.contains('is-clean-view')&&p.root.dataset.cleanView==='true','long press did not enter clean view');
     assert(handle.getAttribute('aria-label')==='恢复全部按钮','clean-view handle did not update accessible name');
     assert(!toolbar.checkVisibility(),'toolbar still visible in clean view');
@@ -629,7 +629,7 @@ try{
     const p=await fresh();await p.view.openFile(p.delta);const primary=p.view.getReader()!;
     const open=()=>{button(p.root,'文档：Delta.pdf').click();return document.querySelector<HTMLElement>('#test-menu')!;};
     const host=p.root.querySelector<HTMLElement>('.ms-workspace-reader-host')!;
-    button(open(),'双视图').click();await until(()=>host.querySelectorAll('.ms-workspace-child-view').length===2,'dual view did not create a second reader');
+    button(open(),'双视图').click();await until(()=>host.querySelectorAll('.ms-workspace-child-view').length===2&&host.dataset.viewCount==='2','dual view did not create a second reader');
     button(open(),'三视图').click();await until(()=>host.querySelectorAll('.ms-workspace-child-view').length===3&&host.dataset.viewCount==='3','triple view did not create two comparison readers');
     assert(host.dataset.viewCount==='3'&&host.querySelectorAll('[aria-label="对照阅读面板"]').length===2,'triple view count or panel identity is wrong');
     button(open(),'上下排列').click();assert(host.style.flexDirection==='column'&&host.dataset.comparisonDirection==='vertical','vertical comparison direction did not apply');
@@ -721,7 +721,7 @@ try{
     const stroke=p.store.canvases.find((canvas:any)=>canvas.id===p.canvasId)!.handwriting!.layers[0].strokes[0] as any,original=structuredClone(stroke);await p.store.flush();const reopened=await p.reloadStore(),saved=reopened.canvases.find((canvas:any)=>canvas.id===p.canvasId)!.handwriting!.layers[0].strokes[0] as any;assert(JSON.stringify(saved)===JSON.stringify(original),'binding/frame lost after reopening');
     const oldNode=p.store.getNode('beta-node')!,oldHeight=mapCard(p,'beta-node').offsetHeight;p.store.updateCard('beta-card',{front:'Much taller card content '.repeat(80)});p.view.refresh(true);await frame();const taller=mapCard(p,'beta-node'),newHeight=taller.offsetHeight;assert(newHeight>oldHeight,'fixture card did not resize');
     const path=graph.querySelector<SVGPathElement>('[data-map-ink-stroke] path')!,match=path.getAttribute('d')!.match(/^M\s+([\d.]+)\s+([\d.]+)/)!;assert(Math.abs(Number(match[1])-(oldNode.x+(original.points[0].x-original.targetFrame.x)))<=1&&Math.abs(Number(match[2])-(oldNode.y+(original.points[0].y-original.targetFrame.y)*newHeight/oldHeight))<=1,'resize did not preserve relative ink position');
-    const before=graph.querySelector<SVGGElement>('[data-map-ink-stroke]')!.getBoundingClientRect(),box=taller.getBoundingClientRect(),scroll=graph.querySelector<HTMLElement>('.ms-mindmap')!;ctrlPixelWheel(scroll,-8,box.left+20,box.top+20);await frame();const after=graph.querySelector<SVGGElement>('[data-map-ink-stroke]')!.getBoundingClientRect(),zoomed=taller.getBoundingClientRect();assert(Math.abs((before.left-box.left)/scale-(after.left-zoomed.left)/mindmapScale(world))<=1,'zoom changed relative world offset');
+    const before=graph.querySelector<SVGGElement>('[data-map-ink-stroke]')!.getBoundingClientRect(),box=taller.getBoundingClientRect(),scroll=graph.querySelector<HTMLElement>('.ms-mindmap')!;ctrlPixelWheel(scroll,-8,box.left+20,box.top+20);await frame();const after=graph.querySelector<SVGGElement>('[data-map-ink-stroke]')!.getBoundingClientRect(),zoomed=mapCard(p,'beta-node').getBoundingClientRect();assert(Math.abs((before.left-box.left)/scale-(after.left-zoomed.left)/mindmapScale(world))<=1,'zoom changed relative world offset');
     assert(p.store.undoLibraryChange(),'card resize undo failed');assert(p.store.undoLibraryChange(),'node move undo failed');p.view.refresh(true);await frame();assert(p.store.getNode('beta-node')!.x===40,'undo did not restore node');assert(p.store.redoLibraryChange(),'node move redo failed');p.view.refresh(true);await frame();assert(Math.abs(p.store.getNode('beta-node')!.x-140)<=1,'redo did not restore node');
   });
   await test('A14 PDF attachment ink snapshot reopens source and returns across documents',async()=>{
@@ -842,7 +842,7 @@ try{
     }finally{p.store.settings.theme=originalTheme;applyTheme(p.plugin);}
   });
   await test('Dark theme renders home and workspace surfaces darker than light',async()=>{
-    const p=await fresh(),originalTheme=p.store.settings.theme;
+    const p=await fresh(),originalTheme=p.store.settings.theme,originalReadingTheme=p.store.settings.readingTheme;
     const color=(node:Element|null)=>{assert(node,'missing theme surface');return getComputedStyle(node!).backgroundColor;};
     const dark=(value:string)=>{const channels=value.match(/[\d.]+/g)?.map(Number);return !!channels&&channels.length>=3&&(channels[3]??1)>=.9&&channels.slice(0,3).every(channel=>channel<100);};
     const luminance=(value:string)=>{const channels=value.match(/[\d.]+/g)!.slice(0,3).map(Number).map(channel=>{const part=channel/255;return part<=.04045?part/12.92:((part+.055)/1.055)**2.4;});return .2126*channels[0]+.7152*channels[1]+.0722*channels[2];};
@@ -866,8 +866,8 @@ try{
       button(p.root,'大纲').click();await frame();assert(dark(color(p.root.querySelector('.ms-map-floating-header'))),'outline header is not dark');
       const surface=p.root.querySelector<HTMLElement>('.ms-study-workspace')??p.root;
       await p.view.openFile(p.delta);await until(()=>!!surface.querySelector('.ms-page'),'PDF paper missing');
-      for(const [theme,paper] of [['sepia','rgb(245, 239, 223)'],['green','rgb(237, 250, 204)']]){surface.dataset.readingTheme=theme;await frame();for(const selector of ['.ms-workspace-toolbar','.ms-workspace-tabs','.ms-workspace-map','.ms-mindmap','.ms-workspace-context','.ms-bottom-primary'])assert(dark(color(surface.querySelector(selector))),`${theme} shell not dark: ${selector} ${color(surface.querySelector(selector))}`);assert(color(surface.querySelector('.ms-page'))===paper,`${theme} paper ${color(surface.querySelector('.ms-page'))} differs from ${paper}`);}
-    } finally {p.store.settings.theme=originalTheme;applyTheme(p.plugin);}
+      for(const [theme,paper] of [['sepia','rgb(245, 239, 223)'],['green','rgb(237, 250, 204)']]){p.store.settings.readingTheme=theme as any;surface.dataset.readingTheme=theme;await frame();for(const selector of ['.ms-workspace-toolbar','.ms-workspace-tabs','.ms-workspace-map','.ms-mindmap','.ms-workspace-context','.ms-bottom-primary'])assert(dark(color(surface.querySelector(selector))),`${theme} shell not dark: ${selector} ${color(surface.querySelector(selector))}`);assert(color(surface.querySelector('.ms-page'))===paper,`${theme} paper ${color(surface.querySelector('.ms-page'))} differs from ${paper}`);}
+    } finally {p.store.settings.theme=originalTheme;p.store.settings.readingTheme=originalReadingTheme;applyTheme(p.plugin);}
   });
   await test('MN5 outline stays inside map and matches both interface geometries',async()=>{
     const p=await fresh();

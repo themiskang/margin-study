@@ -2,7 +2,7 @@ import { readFile, writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dirname, resolve, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { publicFixture } from "./verify/fixtures.mjs";
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,7 +51,8 @@ const audit = {
 const temp = await mkdtemp(join(project, "node_modules", ".px-gap-"));
 const fixture = await readFile("src/workspace/acceptance.mjs", "utf8");
 const prefix = fixture.slice(0, fixture.indexOf("async function pageCdp()"))
-  .replace('dirname(fileURLToPath(import.meta.url))', JSON.stringify(join(project, "src/workspace")));
+  .replace('dirname(fileURLToPath(import.meta.url))', JSON.stringify(join(project, "src/workspace")))
+  .replace('"../../scripts/verify/ego-harness.mjs"', JSON.stringify(pathToFileURL(join(project, "scripts/verify/ego-harness.mjs")).href));
 const output = join(temp, "measurements.json");
 const runner = `${prefix}
 const anchors=${JSON.stringify(table.anchors)};

@@ -65,6 +65,7 @@ export async function runReaderAcceptance({test,assert,wait,plugin,add,app}:any)
    v.setScale(.3);await v.setPageLayout('single',true);await v.setEditableOutline([{id:'first',title:'First chapter',page:1,level:0},{id:'last',title:'Last chapter',page:6,level:0}]);
    const outline=await v.getEditableOutline();v.navigateToOutline(outline[1]);await wait(100);
    const scroll=v.getScrollContainer(),last=v.getPageRecord(6)!.wrapper;
+   for(let t=0;t<100&&Math.abs(last.getBoundingClientRect().top-scroll.getBoundingClientRect().top)>=2;t++)await wait(20);
    assert(Math.abs(last.getBoundingClientRect().top-scroll.getBoundingClientRect().top)<2,'last chapter was clamped below viewport top: '+(last.getBoundingClientRect().top-scroll.getBoundingClientRect().top));
    assert(v.getCurrentDisplayPage()===6,'last chapter navigation selected a preceding visible page');
    const saved=v.getState(),reopened=new ReaderView({app} as any,p);await reopened.setState(saved);await reopened.onOpen();await wait(70);
@@ -74,8 +75,8 @@ export async function runReaderAcceptance({test,assert,wait,plugin,add,app}:any)
  });
  await test('TOC chapter start survives host chrome resizing after an instant navigation',async()=>{
   add('toc-chrome-resize.pdf',{name:'TOC chrome resize',pages:6});const p=plugin(),v=new ReaderView({app} as any,p);await v.onOpen();await v.loadFileByPath('toc-chrome-resize.pdf');
-  try{v.setScale(.3);await v.setPageLayout('single',true);v.navigateToOutline({id:'last',title:'Last chapter',page:6,level:0});await wait(70);
-   v.containerEl.style.height='550px';await wait(100);const top=v.getPageRecord(6)!.wrapper.getBoundingClientRect().top-v.getScrollContainer().getBoundingClientRect().top;
+  try{v.setScale(.3);await v.setPageLayout('single',true);v.navigateToOutline({id:'last',title:'Last chapter',page:6,level:0});const scroll=v.getScrollContainer(),last=v.getPageRecord(6)!.wrapper;for(let t=0;t<100&&(Math.abs(last.getBoundingClientRect().top-scroll.getBoundingClientRect().top)>=2||v.getCurrentDisplayPage()!==6);t++)await wait(20);
+   v.containerEl.style.height='550px';await wait(100);for(let t=0;t<50&&(Math.abs(last.getBoundingClientRect().top-scroll.getBoundingClientRect().top)>=2||v.getCurrentDisplayPage()!==6);t++)await wait(20);const top=last.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
    assert(Math.abs(top)<2&&v.getCurrentDisplayPage()===6,'chrome resizing restored a pre-navigation offset: '+JSON.stringify({top,state:v.getState()}));
   }finally{await v.onClose();v.containerEl.remove();}
  });
@@ -84,8 +85,8 @@ export async function runReaderAcceptance({test,assert,wait,plugin,add,app}:any)
   await v.onOpen();await v.loadFileByPath('clamped-layout.pdf');v.setScale(.3);await v.setPageLayout('single',false);await v.navigateToReference(3,[]);await wait(100);
   assert((v.getState() as any).position.page===3,'paged final page was not selected');await v.setPageLayout('single',true);await wait(50);
   const saved=v.getState();assert((saved as any).position.page===3,'returning to scroll saved an earlier visible page: '+JSON.stringify(saved));
-  const reopened=new ReaderView({app} as any,p);await reopened.setState(saved);await reopened.onOpen();await wait(50);
-  try{assert((reopened.getState() as any).position.page===3&&reopened.isFittedToWidth()&&reopened.getPageLayout().continuous,'reloading lost the selected final page or fitted vertical mode');reopened.getScrollContainer().scrollTo({top:0,behavior:'instant' as ScrollBehavior});await wait(50);assert((reopened.getState() as any).position.page===1,'an explicit final-page anchor ignored later manual scrolling');}finally{await reopened.onClose();await v.onClose();}
+  const reopened=new ReaderView({app} as any,p);await reopened.setState(saved);await reopened.onOpen();for(let t=0;t<100&&(reopened as any).pendingLocation;t++)await wait(20);await wait(50);await new Promise(r=>requestAnimationFrame(r));
+  try{assert((reopened.getState() as any).position.page===3&&reopened.isFittedToWidth()&&reopened.getPageLayout().continuous,'reloading lost the selected final page or fitted vertical mode');reopened.getScrollContainer().scrollTo({top:0,behavior:'instant' as ScrollBehavior});for(let t=0;t<100&&(reopened.getState() as any).position.page!==1;t++)await wait(10);assert((reopened.getState() as any).position.page===1,'an explicit final-page anchor ignored later manual scrolling');}finally{await reopened.onClose();await v.onClose();}
  });
  await test('PDF layouts preserve shells, group odd final page, persist modes and restore location',async()=>{
   add('layout.pdf',{name:'Layout',pages:5});const p=plugin();const v:any=new ReaderView({app} as any,p);
