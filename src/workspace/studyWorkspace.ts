@@ -845,13 +845,14 @@ export class StudyWorkspaceView extends ItemView {
     this.root.dataset.statusBar = sceneHeader ? (template?.statusBar ?? "full") : "full";
     const canvas=store.canvases.find(item=>item.id===store.activeCanvasId);
     const context=el("div",{class:"ms-workspace-context", "aria-label":"当前工作区信息"});
-    const contextIcon=(icon:string,label:string,action:()=>void)=>{const button=this.toolbarButton(icon,label,action);button.classList.add("ms-workspace-context-icon");return button;};
+    const contextIcon=(icon:string,label:string,action:()=>void)=>{const button=this.toolbarButton(icon,label,action);button.classList.add("ms-workspace-context-icon","clickable-icon");return button;};
     context.append(contextIcon("house","打开学习集与文档",()=>this.showStudyHome()));
     const contextItem=(label:string,value:string,icon:string|undefined,action:(item:HTMLButtonElement,event:MouseEvent)=>void)=>{
-      const item=el("button",{type:"button",class:"ms-workspace-context-item","aria-label":label+"："+value,title:value}) as HTMLButtonElement;
+      const item=el("button",{type:"button",class:"ms-workspace-context-item clickable-icon","aria-label":label+"："+value,title:value}) as HTMLButtonElement;
       if(icon){const glyph=el("span",{class:"ms-workspace-context-glyph","aria-hidden":"true"});setNativeIcon(glyph,icon);item.append(glyph);}
       const text=el("span",{class:"ms-workspace-context-text"});text.append(el("span",{class:"ms-workspace-context-label",text:label}),el("span",{class:"ms-workspace-context-value",text:value}));
-      item.append(text,el("span",{class:"ms-workspace-context-chevron","aria-hidden":"true",text:"⌄"}));item.addEventListener("click",event=>action(item,event));context.append(item);
+      const chevron=el("span",{class:"ms-workspace-context-chevron","aria-hidden":"true"});setNativeIcon(chevron,"chevron-down");
+      item.append(text,chevron);item.addEventListener("click",event=>action(item,event));context.append(item);
     };
     contextItem("学习集",activeSet?.name??"未选择",undefined,()=>this.openStudyMenu());
     contextItem("场景模板",template?.name??"传统界面",undefined,item=>this.openSceneTemplateMenu(item));
@@ -859,7 +860,9 @@ export class StudyWorkspaceView extends ItemView {
     contextItem("脑图",canvas?.name??"未选择","share-2",(_item,event)=>this.renderer?.openCanvasMenu(event));
     const favoritesButton=contextIcon("star","收藏",()=>this.openFavoritesMenu(favoritesButton));
     const searchButton=contextIcon("search","全局搜索",()=>openGlobalSearch(this.plugin,()=>this.reader,true));
-    const followButton=el("button",{type:"button",class:"ms-workspace-follow-selection",text:"跟着选中 ▾","aria-label":"跟着选中",title:"跟着选中，没选中时，新卡放在当前画面"});
+    const followButton=el("button",{type:"button",class:"ms-workspace-follow-selection clickable-icon","aria-label":"跟着选中",title:"跟着选中，没选中时，新卡放在当前画面"});
+    const followChevron=el("span",{class:"ms-workspace-follow-selection-chevron","aria-hidden":"true"});setNativeIcon(followChevron,"chevron-down");
+    followButton.append(el("span",{class:"ms-workspace-follow-selection-label",text:"跟着选中"}),followChevron);
     followButton.addEventListener("click",()=>this.openExcerptDestinationMenu(followButton));
     context.append(favoritesButton, searchButton);
     this.toolbar.append(context);this.toolbar.append(followButton);
@@ -868,7 +871,8 @@ export class StudyWorkspaceView extends ItemView {
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
       const label=destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
-      const button=el("button",{type:"button",class:"ms-excerpt-destination","aria-label":"摘录落点："+label,title:label,text:label+" ▾"});
+      const button=el("button",{type:"button",class:"ms-excerpt-destination clickable-icon","aria-label":"摘录落点："+label,title:label});
+      setNativeIcon(button,"crosshair");
       button.addEventListener("click",()=>this.openExcerptDestinationMenu(button));
       this.toolbar.append(button);
     }else{
@@ -2393,20 +2397,36 @@ export class StudyWorkspaceView extends ItemView {
     return {both:"Two-way Sync", document:"Doc → Mind Map", mindmap:"Mind Map → Doc", off:"Sync Off"}[this.state.linkMode];
   }
   private drawTabs(): void {
-    if (!this.tabBar) return; this.tabBar.replaceChildren();
-    this.tabBar.append(this.toolbarButton("panel-left", "选择文档与笔记本", () => { this.state.library=!this.state.library;this.layoutChanged(); }));
-    const strip = el("div", { class: "ms-workspace-tab-strip", role: "presentation" });
-    this.tabBar.append(strip);
+    if (!this.tabBar) return;
     let visible = this.state.tabs.slice(0, this.state.tabLimit);
     const current = this.state.tabs.find(tab => tab.path === this.state.activePath);
     if (current && !visible.includes(current)) visible = [...visible.slice(0, Math.max(0,this.state.tabLimit - 1)),current];
+    const set = this.plugin.store.studySets.find(item => item.id === this.plugin.store.activeStudySetId);
+    const activeAttachments = set?.documentAttachments?.[this.state.activePath ?? ""] ?? [];
+    const tabSig = JSON.stringify([
+      visible.map(t => t.path),
+      this.state.activePath ?? "",
+      set?.id ?? "",
+      activeAttachments.map(p => [p, this.app.vault.getAbstractFileByPath(p) instanceof TFile]),
+      this.root.classList.contains("has-scene-header"),
+    ]);
+    if (this.tabBar.dataset.tabSig === tabSig && this.tabBar.childElementCount > 0) {
+      this.revealActiveTab();
+      return;
+    }
+    this.tabBar.dataset.tabSig = tabSig;
+    this.tabBar.replaceChildren();
+    const tabIcon=(icon:string,label:string,callback:()=>void)=>{const b=this.toolbarButton(icon,label,callback);b.classList.add("clickable-icon");return b;};
+    this.tabBar.append(tabIcon("panel-left", "选择文档与笔记本", () => { this.state.library=!this.state.library;this.layoutChanged(); }));
+    const strip = el("div", { class: "ms-workspace-tab-strip", role: "presentation" });
+    this.tabBar.append(strip);
     for (const tab of visible) {
       const item = el("div", { class: "ms-workspace-tab" + (tab.path === this.state.activePath ? " is-active" : ""), draggable: "true", "data-path": tab.path });
-      const open = el("button", { role: "tab", "aria-selected": String(tab.path === this.state.activePath), title: tab.path, text: (tab.path.split("/").pop() ?? tab.path).replace(/\.[^.]+$/, "") });
+      const open = el("button", { type: "button", class: "clickable-icon", role: "tab", "aria-selected": String(tab.path === this.state.activePath), title: tab.path, text: (tab.path.split("/").pop() ?? tab.path).replace(/\.[^.]+$/, "") });
       open.addEventListener("click", () => this.openPath(tab.path));
-      const close = this.toolbarButton("x", "关闭文档标签：" + (tab.path.split("/").pop() ?? ""), () => { void this.closeTab(tab.path); });
+      const close = tabIcon("x", "关闭文档标签：" + (tab.path.split("/").pop() ?? ""), () => { void this.closeTab(tab.path); });
       item.append(open, close);
-      const relation = this.toolbarButton("chevron-down", "文档附件：" + tab.path, () => {
+      const relation = tabIcon("chevron-down", "文档附件：" + tab.path, () => {
         const store = this.plugin.store, set = store.studySets.find(s => s.id === store.activeStudySetId);
         if (!set) { new Notice("请先选择学习集"); return; }
         const menu = new Menu();
@@ -2429,13 +2449,12 @@ export class StudyWorkspaceView extends ItemView {
         if (old < 0 || target < 0) return; this.state.tabs.splice(target,0,this.state.tabs.splice(old,1)[0]); this.drawTabs(); this.saveLayout();
       }); strip.append(item);
     }
-    const set = this.plugin.store.studySets.find(item => item.id === this.plugin.store.activeStudySetId);
-    for (const path of set?.documentAttachments?.[this.state.activePath ?? ""] ?? []) {
-      const attachment = this.toolbarButton("paperclip", "附件：" + path, () => { void this.openPath(path); });
+    for (const path of activeAttachments) {
+      const attachment = tabIcon("paperclip", "附件：" + path, () => { void this.openPath(path); });
       const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) attachment.setAttribute("disabled", "");
       this.tabBar.append(attachment);
     }
-    this.tabBar.append(this.toolbarButton("library", "书脊：滚动与检索文档", () => this.openDocumentSpine()), this.toolbarButton("chevrons-up-down", "管理文档标签", () => this.manageTabs()), this.toolbarButton("plus", "打开或添加文档", () => this.chooseDocument()));
+    this.tabBar.append(tabIcon("library", "书脊：滚动与检索文档", () => this.openDocumentSpine()), tabIcon("chevrons-up-down", "管理文档标签", () => this.manageTabs()), tabIcon("plus", "打开或添加文档", () => this.chooseDocument()));
     this.drawReaderAttachmentCapsule();
     this.revealActiveTab();
   }

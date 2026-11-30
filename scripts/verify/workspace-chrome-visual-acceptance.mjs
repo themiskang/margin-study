@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（当前覆盖 R2-UI-01 toc-panel 段，后续 R2-UI-02/03 在同套件内递增段落），可选输出 JSON 报告与真实 Chromium 截图。
+ * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段与 R2-UI-02 top-chrome 段，后续 R2-UI-03 在同套件内递增段落），可选输出 JSON 报告与真实 Chromium 截图。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,6 +41,161 @@ const TOC_SCOPE_RE =
 
 const workspaceCssSource = await readFile(join(project, "src/styles/styles-workspace.css"), "utf8");
 const tocHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => TOC_SCOPE_RE.test(sel));
+
+// ============================================================
+// Static Audit (R2-UI-02): Top Chrome / Tabs / Floating CSS audit
+// ============================================================
+const TOP_CHROME_SCOPE_RE =
+  /\.ms-workspace-toolbar\b|\.ms-workspace-context\b|\.ms-workspace-context-|\.ms-workspace-follow-selection\b|\.ms-excerpt-destination\b|\.ms-workspace-tabs\b|\.ms-workspace-tab\b|\.ms-workspace-tab-|\.ms-tb-btn\b|\.ms-native-text-tool\b|\.ms-native-tool-divider\b|\.ms-workspace-attachment-capsule\b|\.ms-workspace-floating-action/;
+const topHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => TOP_CHROME_SCOPE_RE.test(sel));
+
+function parseCssRules(cssText) {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+  const rules = [];
+  function parseBlock(source, startIdx) {
+    let i = startIdx;
+    while (i < source.length) {
+      while (i < source.length && /\s/.test(source[i])) i++;
+      if (i >= source.length || source[i] === "}") return i + 1;
+      const selStart = i;
+      let braceIdx = -1;
+      let semiIdx = -1;
+      let inStr = null;
+      while (i < source.length) {
+        const ch = source[i];
+        if (inStr) {
+          if (ch === "\\" && i + 1 < source.length) { i += 2; continue; }
+          if (ch === inStr) inStr = null;
+          i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { inStr = ch; i++; continue; }
+        if (ch === "{") { braceIdx = i; break; }
+        if (ch === ";") { semiIdx = i; break; }
+        if (ch === "}") return i + 1;
+        i++;
+      }
+      if (semiIdx >= 0) { i = semiIdx + 1; continue; }
+      if (braceIdx < 0) break;
+      const selector = source.slice(selStart, braceIdx).trim();
+      const lineOf = (pos) => source.slice(0, pos).split("\n").length;
+      if (selector.startsWith("@")) {
+        i = parseBlock(source, braceIdx + 1);
+        continue;
+      }
+      let depth = 1;
+      let j = braceIdx + 1;
+      inStr = null;
+      while (j < source.length && depth > 0) {
+        const ch = source[j];
+        if (inStr) {
+          if (ch === "\\" && j + 1 < source.length) { j += 2; continue; }
+          if (ch === inStr) inStr = null;
+          j++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { inStr = ch; j++; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        j++;
+      }
+      const body = source.slice(braceIdx + 1, j - 1);
+      const decls = [];
+      let declStart = 0;
+      let pDepth = 0;
+      let q = null;
+      for (let k = 0; k <= body.length; k++) {
+        const c = body[k];
+        if (q) {
+          if (c === "\\" && k + 1 < body.length) { k++; continue; }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === '"' || c === "'") { q = c; continue; }
+        if (c === "(") pDepth++;
+        else if (c === ")") pDepth = Math.max(0, pDepth - 1);
+        if ((c === ";" && pDepth === 0) || k === body.length) {
+          const decl = body.slice(declStart, k).trim();
+          const absPos = braceIdx + 1 + declStart;
+          declStart = k + 1;
+          if (!decl || !decl.includes(":")) continue;
+          const colon = decl.indexOf(":");
+          decls.push({
+            line: lineOf(absPos),
+            prop: decl.slice(0, colon).trim(),
+            val: decl.slice(colon + 1).trim(),
+          });
+        }
+      }
+      rules.push({ line: lineOf(selStart), selector, decls });
+      i = j;
+    }
+    return i;
+  }
+  parseBlock(cleaned, 0);
+  return rules;
+}
+
+const parsedWorkspaceRules = parseCssRules(workspaceCssSource);
+const topBareCssContent = [];
+const broadHostVarRemappings = [];
+const topPrivateTokenDecls = [];
+const topPrivateTokenOutOfScope = [];
+const BASELINE_BROAD_HOST_VARS = new Set([
+  "--background-primary",
+  "--background-secondary",
+  "--text-normal",
+  "--text-muted",
+  "--background-modifier-border",
+]);
+
+function splitTopLevelSelectors(sel) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      parts.push(sel.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const last = sel.slice(start).trim();
+  if (last) parts.push(last);
+  return parts;
+}
+
+function isBroadWorkspaceSelector(sel) {
+  const parts = splitTopLevelSelectors(sel);
+  return parts.some((p) => {
+    if (!/\.ms-study-workspace\b/.test(p)) return false;
+    // Broad if selector ends at .ms-study-workspace (with optional attrs/pseudos) or `> :not(.ms-study-home)`
+    const tail = p.replace(/^.*\.ms-study-workspace(?:\[[^\]]*\]|\.[a-zA-Z0-9_-]+|:[a-zA-Z0-9_-]+(?:\([^)]*\))?)*\s*/, "");
+    return tail === "" || /^>\s*:not\(\.ms-study-home\)$/.test(tail);
+  });
+}
+
+for (const rule of parsedWorkspaceRules) {
+  const isTopScope = TOP_CHROME_SCOPE_RE.test(rule.selector);
+  const isBroad = isBroadWorkspaceSelector(rule.selector);
+  for (const d of rule.decls) {
+    if (isTopScope && d.prop === "content" && /[⌖⌄▾]/.test(d.val)) {
+      topBareCssContent.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+    }
+    if (isBroad && /^--(?:background|text|interactive)-/.test(d.prop)) {
+      broadHostVarRemappings.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+    }
+    if (d.prop.startsWith("--ms-top-")) {
+      topPrivateTokenDecls.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+      const everyPartInTop = splitTopLevelSelectors(rule.selector).every((part) => TOP_CHROME_SCOPE_RE.test(part));
+      if (!everyPartInTop) {
+        topPrivateTokenOutOfScope.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+      }
+    }
+  }
+}
 
 const obsidianCss = await loadRealObsidianAppCss();
 
@@ -125,6 +280,12 @@ async function initWorkspace() {
     content: "",
     binary: new TextEncoder().encode(JSON.stringify({ name: "Delta", pages: 3 })).buffer,
   });
+  const alpha = new TFile("Alpha.pdf", 128);
+  sources.set(alpha.path, {
+    file: alpha,
+    content: "",
+    binary: new TextEncoder().encode(JSON.stringify({ name: "Alpha", pages: 2 })).buffer,
+  });
 
   const events = new Map<string, Set<(...args: any[]) => void>>();
   const workspaceEvents = new Map<string, Set<(...args: any[]) => void>>();
@@ -170,8 +331,18 @@ async function initWorkspace() {
   } as any);
   await store.load();
   store.settings.scale = 0.8;
-  const set = store.createStudySet("刑法总则精读", [delta.path]);
+  const set = store.createStudySet("刑法总则精读", [delta.path, alpha.path]);
   set.scene = { templateId: "standard", sceneId: "excerpt", interfaceMode: "traditional" };
+  store.addCard({
+    id: "card-visual-probe",
+    docPath: delta.path,
+    type: "excerpt",
+    front: "罪刑法定原则",
+    back: "法无明文规定不为罪",
+    tags: ["法考重点"],
+    links: [],
+    createdAt: "2026-11-30T00:00:00Z",
+  });
 
   let view: StudyWorkspaceView;
   const plugin: any = {
@@ -204,7 +375,7 @@ async function initWorkspace() {
   await until(() => nav.querySelectorAll(".ms-document-outline-entry").length === TOC_ITEMS.length, "TOC entries did not render");
   await frame();
 
-  activeCtx = { app, store, plugin, view, root, reader, nav };
+  activeCtx = { app, store, plugin, view, root, reader, nav, set, delta, alpha };
   applyChromeTheme("light-normal");
   await frame();
   return { ok: true };
@@ -498,6 +669,416 @@ async function initWorkspace() {
       activeCtx = null;
     }
     return { ok: true };
+  },
+
+  // ---- Segment 2: top-chrome (R2-UI-02) helpers ----
+  enterTopChromeMode: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      library: false,
+      auxiliary: "none",
+      reader: true,
+      mindmap: true,
+      documentNavigation: false,
+      showTabs: true,
+      cleanView: false,
+    });
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    await frame();
+    await frame();
+    applyChromeTheme("light-normal");
+    await frame();
+    return {
+      hasSceneHeader: !!root.querySelector(".ms-workspace-toolbar.has-scene-header"),
+      tabCount: root.querySelectorAll(".ms-workspace-tab").length,
+      contextButtonCount: root.querySelectorAll(".ms-workspace-context button").length,
+    };
+  },
+
+  getBodyInlineOverrideCount: () => {
+    const keys: string[] = [];
+    for (let i = 0; i < document.body.style.length; i++) {
+      const k = document.body.style.item(i);
+      if (k.startsWith("--")) keys.push(k);
+    }
+    return { count: keys.length, keys };
+  },
+
+  inspectTopChromeState: () => {
+    const root = activeCtx.root as HTMLElement;
+    const toolbar = root.querySelector<HTMLElement>(".ms-workspace-toolbar.has-scene-header");
+    const context = root.querySelector<HTMLElement>(".ms-workspace-context");
+    const follow = root.querySelector<HTMLButtonElement>(".ms-workspace-follow-selection");
+    const dest = root.querySelector<HTMLButtonElement>(".ms-excerpt-destination");
+    const tabBar = root.querySelector<HTMLElement>(".ms-workspace-tabs");
+
+    const ctxItems = [...(context?.querySelectorAll<HTMLButtonElement>("button.ms-workspace-context-item") ?? [])];
+    const ctxIcons = [...(context?.querySelectorAll<HTMLButtonElement>("button.ms-workspace-context-icon") ?? [])];
+    const ctxAll = [...(context?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const tabBarBtns = [...(tabBar?.querySelectorAll<HTMLButtonElement>(":scope > .ms-tb-btn") ?? [])];
+    const tabInnerBtns = [...(tabBar?.querySelectorAll<HTMLButtonElement>(".ms-workspace-tab > .ms-tb-btn") ?? [])];
+    const tabs = [...(tabBar?.querySelectorAll<HTMLElement>(".ms-workspace-tab") ?? [])];
+
+    const topText = (toolbar?.textContent || "") + " " + (tabBar?.textContent || "");
+    const bareSymbolMatches = [...topText.matchAll(/[⌖⌄▾]/gu)].map((m) => m[0]);
+
+    const contextChevrons = [...(context?.querySelectorAll<HTMLElement>(".ms-workspace-context-chevron") ?? [])].map((el) => ({
+      hasSvg: !!el.querySelector("svg"),
+      text: (el.textContent || "").trim(),
+      icon: el.dataset.nativeIcon || el.dataset.icon || "",
+    }));
+    const followHasSvg = !!follow?.querySelector("svg");
+    const followText = (follow?.textContent || "").trim();
+    const followAria = follow?.getAttribute("aria-label") || "";
+    const destHasSvg = !!dest?.querySelector("svg");
+    const destText = (dest?.textContent || "").trim();
+    const destAria = dest?.getAttribute("aria-label") || "";
+    const destBeforeContent = dest ? getComputedStyle(dest, "::before").content : "none";
+
+    const ctxBoxes = ctxAll.map((b) => ({
+      className: b.className,
+      ariaLabel: b.getAttribute("aria-label") || "",
+      box: toBox(b.getBoundingClientRect()),
+    }));
+    const ctxCenters = ctxBoxes.map((b) => b.box.centerY);
+    const ctxCenterSpread = ctxCenters.length ? Number((Math.max(...ctxCenters) - Math.min(...ctxCenters)).toFixed(2)) : 999;
+
+    const followBox = follow ? toBox(follow.getBoundingClientRect()) : null;
+    const destBox = dest ? toBox(dest.getBoundingClientRect()) : null;
+    const rightCenterDiff = followBox && destBox ? Number(Math.abs(followBox.centerY - destBox.centerY).toFixed(2)) : 999;
+    const rightGap = followBox && destBox ? Number((followBox.left - destBox.right).toFixed(2)) : -999;
+    const rightOverlap = !!(
+      followBox &&
+      destBox &&
+      followBox.left < destBox.right &&
+      destBox.left < followBox.right &&
+      followBox.top < destBox.bottom &&
+      destBox.top < followBox.bottom
+    );
+
+    const tabBoxes = tabs.map((t) => toBox(t.getBoundingClientRect()));
+    const tabBarBtnBoxes = tabBarBtns.map((b) => ({ ariaLabel: b.getAttribute("aria-label") || "", box: toBox(b.getBoundingClientRect()) }));
+    const tabInnerBtnBoxes = tabInnerBtns.map((b) => ({ ariaLabel: b.getAttribute("aria-label") || "", box: toBox(b.getBoundingClientRect()) }));
+    const rightTabBtns = tabBarBtnBoxes.slice(1);
+    const tabAndRightCenters = [...tabBoxes.map((b) => b.centerY), ...rightTabBtns.map((b) => b.box.centerY)];
+    const tabBarCenterSpread = tabAndRightCenters.length
+      ? Number((Math.max(...tabAndRightCenters) - Math.min(...tabAndRightCenters)).toFixed(2))
+      : 999;
+
+    return {
+      headerHeight: toolbar ? Number(toolbar.getBoundingClientRect().height.toFixed(2)) : 999,
+      bareSymbolMatches,
+      destBeforeContent,
+      contextChevrons,
+      followHasSvg,
+      followText,
+      followAria,
+      destHasSvg,
+      destText,
+      destAria,
+      ctxItemBoxes: ctxItems.map((b) => ({ ariaLabel: b.getAttribute("aria-label") || "", box: toBox(b.getBoundingClientRect()) })),
+      ctxIconBoxes: ctxIcons.map((b) => ({ ariaLabel: b.getAttribute("aria-label") || "", box: toBox(b.getBoundingClientRect()) })),
+      ctxCenterSpread,
+      followBox,
+      destBox,
+      rightCenterDiff,
+      rightGap,
+      rightOverlap,
+      tabBoxes,
+      tabBarBtnBoxes,
+      tabInnerBtnBoxes,
+      tabBarCenterSpread,
+    };
+  },
+
+  getTopTargetCenter: (selector: string, index = 0) => {
+    const list = [...(activeCtx.root as HTMLElement).querySelectorAll<HTMLElement>(selector)];
+    const el = list[index];
+    if (!el) return null;
+    el.scrollIntoView({ inline: "nearest", block: "nearest" });
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      box: toBox(r),
+    };
+  },
+
+  focusTopTargetPredecessor: (selector: string, index = 0) => {
+    const root = activeCtx.root as HTMLElement;
+    const list = [...root.querySelectorAll<HTMLElement>(selector)];
+    const el = list[index];
+    if (!el) return { found: false, hasPrev: false };
+    const focusables = [...document.querySelectorAll<HTMLElement>("button:not(:disabled), [tabindex]:not([tabindex='-1'])")].filter((n) => {
+      const r = n.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden";
+    });
+    const pos = focusables.indexOf(el);
+    if (pos > 0) {
+      focusables[pos - 1].focus();
+      return { found: true, hasPrev: true };
+    }
+    el.focus();
+    return { found: true, hasPrev: false };
+  },
+
+  measureTopSelector: async (selector: string, index = 0) => {
+    const query = () => [...(activeCtx.root as HTMLElement).querySelectorAll<HTMLElement>(selector)][index] ?? null;
+    let el = query();
+    if (!el) return null;
+    await frame();
+    const settleDeadline = performance.now() + 500;
+    for (;;) {
+      el = query();
+      if (!el) return null;
+      const animations = el.getAnimations ? el.getAnimations() : [];
+      if (animations.length) {
+        await Promise.all(animations.map((a) => a.finished.catch(() => {})));
+        await frame();
+        continue;
+      }
+      const probe = getComputedStyle(el);
+      if ((probe.color.startsWith("oklab(") || probe.backgroundColor.startsWith("oklab(")) && performance.now() < settleDeadline) {
+        await wait(24);
+        await frame();
+        continue;
+      }
+      break;
+    }
+    const m = measureElementContrast(el);
+    const cs = getComputedStyle(el);
+    const bg = effectiveBackground(el);
+    const parentBg = el.parentElement ? effectiveBackground(el.parentElement) : bg;
+    const outlineColor = parseColor(cs.outlineColor);
+    const outlineOffset = parseFloat(cs.outlineOffset || "0") || 0;
+    const outlineBg = outlineOffset < 0 ? bg : parentBg;
+    const outlineRatio = outlineColor && cs.outlineStyle !== "none" ? Number(contrastRatio(outlineColor, outlineBg).toFixed(2)) : 0;
+    const borderWidth = parseFloat(cs.borderTopWidth || "0") || 0;
+    const borderColor = parseColor(cs.borderTopColor);
+    const borderRatio = borderWidth > 0 && borderColor && borderColor.a > 0 ? Number(contrastRatio(borderColor, parentBg).toFixed(2)) : 0;
+
+    // Also inspect child text contrast for context items (label + value)
+    const labelEl = el.querySelector<HTMLElement>(".ms-workspace-context-label");
+    const valueEl = el.querySelector<HTMLElement>(".ms-workspace-context-value");
+    const labelRatio = labelEl ? measureElementContrast(labelEl).ratio : null;
+    const valueRatio = valueEl ? measureElementContrast(valueEl).ratio : null;
+
+    return {
+      ...m,
+      labelRatio,
+      valueRatio,
+      borderColor: cs.borderTopColor,
+      borderWidth,
+      borderRatio,
+      matchesHover: el.matches(":hover"),
+      matchesFocusVisible: el.matches(":focus-visible"),
+      matchesActive: el.matches(":active"),
+      outlineRatio,
+    };
+  },
+
+  checkTopVariableFollow: async () => {
+    applyChromeTheme("light-normal");
+    await frame();
+    const root = activeCtx.root as HTMLElement;
+    const toolbar = root.querySelector<HTMLElement>(".ms-workspace-toolbar")!;
+    const context = root.querySelector<HTMLElement>(".ms-workspace-context")!;
+    const tabs = root.querySelector<HTMLElement>(".ms-workspace-tabs")!;
+    const follow = root.querySelector<HTMLElement>(".ms-workspace-follow-selection")!;
+    const dest = root.querySelector<HTMLElement>(".ms-excerpt-destination")!;
+
+    const read = () => ({
+      toolbarBg: getComputedStyle(toolbar).backgroundColor,
+      contextBg: getComputedStyle(context).backgroundColor,
+      tabsBg: getComputedStyle(tabs).backgroundColor,
+      followBg: getComputedStyle(follow).backgroundColor,
+      destBg: getComputedStyle(dest).backgroundColor,
+      focusRing: getComputedStyle(toolbar).getPropertyValue("--ms-top-focus-ring").trim(),
+    });
+    const before = read();
+    document.body.style.setProperty("--background-primary", "#eef3ff");
+    document.body.style.setProperty("--background-secondary", "#dfe7fb");
+    document.body.style.setProperty("--interactive-accent", "#b91c1c");
+    await frame();
+    const after = read();
+    applyChromeTheme("light-normal");
+    await frame();
+    return {
+      before,
+      after,
+      toolbarFollowed: before.toolbarBg !== after.toolbarBg,
+      contextFollowed: before.contextBg !== after.contextBg,
+      tabsFollowed: before.tabsBg !== after.tabsBg,
+      followFollowed: before.followBg !== after.followBg,
+      destFollowed: before.destBg !== after.destBg,
+      accentFollowed: before.focusRing !== after.focusRing,
+    };
+  },
+
+  checkTopDarkShellInReadingThemes: async () => {
+    applyChromeTheme("dark-low-contrast");
+    const root = activeCtx.root as HTMLElement;
+    const isDark = (raw: string) => {
+      const c = parseColor(raw);
+      return !!c && c.a >= 0.9 && c.r < 100 && c.g < 100 && c.b < 100;
+    };
+    const results: Record<string, Record<string, { bg: string; dark: boolean }>> = {};
+    for (const rt of ["white", "sepia", "green"]) {
+      activeCtx.plugin.store.settings.readingTheme = rt;
+      root.dataset.readingTheme = rt;
+      await frame();
+      results[rt] = {};
+      for (const sel of [".ms-workspace-toolbar", ".ms-workspace-tabs", ".ms-workspace-context"]) {
+        const bg = getComputedStyle(root.querySelector<HTMLElement>(sel)!).backgroundColor;
+        results[rt][sel] = { bg, dark: isDark(bg) };
+      }
+    }
+    activeCtx.plugin.store.settings.readingTheme = "white";
+    root.dataset.readingTheme = "white";
+    applyChromeTheme("light-normal");
+    await frame();
+    const passed = Object.values(results).every((group) => Object.values(group).every((item) => item.dark));
+    return { results, passed };
+  },
+
+  checkTopTokenDyeIsolation: async () => {
+    const { view, root } = activeCtx;
+    // Open auxiliary cards panel and document navigation via layoutChanged so all outer modules render real DOM nodes
+    (view as any).state.auxiliary = "cards";
+    (view as any).state.documentNavigation = true;
+    (view as any).layoutChanged();
+    await until(() => !!root.querySelector(".ms-document-outline-entry") && !!root.querySelector(".ms-board-card .ms-tag"), "Outer modules (TOC / Board card tag) did not mount for dye isolation test");
+    await frame();
+    await frame();
+
+    applyChromeTheme("dark-low-contrast");
+    activeCtx.plugin.store.settings.readingTheme = "sepia";
+    root.dataset.readingTheme = "sepia";
+    await frame();
+
+    const dyeColor = "rgb(255, 0, 128)";
+    const tokenNames = new Set<string>();
+    const mutations: { style: CSSStyleDeclaration; prop: string; prev: string }[] = [];
+
+    const visitRuleList = (ruleList: CSSRuleList | undefined) => {
+      if (!ruleList) return;
+      for (const rule of [...ruleList]) {
+        if ("style" in rule && (rule as CSSStyleRule).style) {
+          const st = (rule as CSSStyleRule).style;
+          for (let i = 0; i < st.length; i++) {
+            const prop = st.item(i);
+            if (prop.startsWith("--ms-top-")) {
+              tokenNames.add(prop);
+              mutations.push({ style: st, prop, prev: st.getPropertyValue(prop) });
+            }
+          }
+        }
+        if ("cssRules" in rule) visitRuleList((rule as CSSGroupingRule).cssRules);
+      }
+    };
+    for (const sheet of [...document.styleSheets]) {
+      try {
+        visitRuleList(sheet.cssRules);
+      } catch {}
+    }
+
+    const sampleNode = (el: Element | null) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const tokenVals: Record<string, string> = {};
+      for (const t of tokenNames) {
+        const v = cs.getPropertyValue(t).trim();
+        if (v) tokenVals[t] = v;
+      }
+      return {
+        color: cs.color,
+        backgroundColor: cs.backgroundColor,
+        borderColor: cs.borderTopColor,
+        tokenVals,
+      };
+    };
+
+    const outerSelectors: Record<string, string> = {
+      tocPanel: ".ms-document-navigation",
+      tocEntry: ".ms-document-outline-entry",
+      mindmap: ".ms-mindmap",
+      boardCard: ".ms-board-card",
+      boardTag: ".ms-board-card .ms-tag",
+    };
+
+    const readGroup = () => {
+      const outer: Record<string, any> = {};
+      for (const [k, sel] of Object.entries(outerSelectors)) outer[k] = sampleNode(root.querySelector(sel));
+      const inner = {
+        toolbar: sampleNode(root.querySelector(".ms-workspace-toolbar")),
+        context: sampleNode(root.querySelector(".ms-workspace-context")),
+        tabs: sampleNode(root.querySelector(".ms-workspace-tabs")),
+      };
+      return { outer, inner };
+    };
+
+    const before = readGroup();
+    // Apply dye to all real --ms-top-* stylesheet declarations
+    for (const m of mutations) m.style.setProperty(m.prop, dyeColor);
+    await frame();
+    const after = readGroup();
+
+    // Also test study-home while dyed
+    view.showStudyHome();
+    await frame();
+    const homeDyed = sampleNode(root.querySelector(".ms-study-home-screen"));
+    const homeCardDyed = sampleNode(root.querySelector(".ms-study-home-card"));
+
+    // Restore rules
+    for (const m of mutations) m.style.setProperty(m.prop, m.prev);
+    await frame();
+    const homeRestored = sampleNode(root.querySelector(".ms-study-home-screen"));
+    const homeCardRestored = sampleNode(root.querySelector(".ms-study-home-card"));
+
+    // Close study home & restore scene workspace
+    const closeHomeBtn = root.querySelector<HTMLButtonElement>('.ms-study-home-screen [aria-label="关闭工具面板"]');
+    if (closeHomeBtn) closeHomeBtn.click();
+    await frame();
+    (view as any).state.auxiliary = "none";
+    (view as any).state.documentNavigation = false;
+    (view as any).layoutChanged();
+    activeCtx.plugin.store.settings.readingTheme = "white";
+    root.dataset.readingTheme = "white";
+    applyChromeTheme("light-normal");
+    await frame();
+
+    const outerUnchanged = Object.keys(outerSelectors).every(
+      (k) =>
+        before.outer[k] != null &&
+        JSON.stringify(before.outer[k]) === JSON.stringify(after.outer[k]) &&
+        Object.keys(after.outer[k].tokenVals).length === 0,
+    );
+    const homeUnchanged =
+      homeDyed != null &&
+      JSON.stringify(homeDyed) === JSON.stringify(homeRestored) &&
+      Object.keys(homeDyed.tokenVals).length === 0 &&
+      (homeCardDyed == null || (JSON.stringify(homeCardDyed) === JSON.stringify(homeCardRestored) && Object.keys(homeCardDyed.tokenVals).length === 0));
+    const innerChanged =
+      JSON.stringify(before.inner) !== JSON.stringify(after.inner) &&
+      Object.values(after.inner).some((n) => n && Object.values(n.tokenVals).some((v) => v === dyeColor));
+
+    return {
+      mutatedRuleCount: mutations.length,
+      tokenNames: [...tokenNames],
+      outerUnchanged,
+      homeUnchanged,
+      innerChanged,
+      beforeOuter: before.outer,
+      afterOuter: after.outer,
+      homeDyed,
+      passed: mutations.length > 0 && innerChanged && outerUnchanged && homeUnchanged,
+    };
   },
 };
 
@@ -798,6 +1379,150 @@ try {
   const sepiaCheck = await evalJson("window.__chromeApi.checkSepiaTheme()");
   const boardTagCheck = await evalJson("window.__chromeApi.checkDarkHostBoardTagInReadingThemes()");
   const functionalCheck = await evalJson("window.__chromeApi.checkFunctionalInteractions()");
+
+  // ---- Segment 2: top-chrome (R2-UI-02) ----
+  const topModeInit = await evalJson("window.__chromeApi.enterTopChromeMode()");
+  const lightInlineOverrides = await evalJson("window.__chromeApi.getBodyInlineOverrideCount()");
+
+  const topContrastTargets = [
+    { name: "context-item-study", selector: ".ms-workspace-context button.ms-workspace-context-item:nth-of-type(2)", kind: "text", minRatio: 4.5, checkHoverChange: true, checkLabelValue: true },
+    { name: "context-item-doc", selector: ".ms-workspace-context button.ms-workspace-context-item:nth-of-type(4)", kind: "text", minRatio: 4.5, checkHoverChange: true, checkLabelValue: true },
+    { name: "context-icon-home", selector: ".ms-workspace-context button.ms-workspace-context-icon", kind: "icon", minRatio: 3.0, checkHoverChange: true },
+    { name: "follow-selection", selector: ".ms-workspace-follow-selection", kind: "text", minRatio: 4.5, checkHoverChange: true, checkBorder: true },
+    { name: "excerpt-destination", selector: ".ms-excerpt-destination", kind: "icon", minRatio: 3.0, checkHoverChange: true, checkBorder: true },
+    { name: "tab-active", selector: '.ms-workspace-tab.is-active > button[role="tab"]', kind: "text", minRatio: 4.5, checkHoverChange: false },
+    { name: "tab-inactive", selector: '.ms-workspace-tab:not(.is-active) > button[role="tab"]', kind: "text", minRatio: 4.5, checkHoverChange: true },
+    { name: "tab-bar-btn", selector: ".ms-workspace-tabs > .ms-tb-btn", kind: "icon", minRatio: 3.0, checkHoverChange: true },
+    { name: "tab-close-btn", selector: ".ms-workspace-tab.is-active > .ms-tb-btn", kind: "icon", minRatio: 3.0, checkHoverChange: true },
+  ];
+
+  async function measureTopTargetsForCurrentTheme(captureTag) {
+    await browser("mouse", "move", "10", "880");
+    await browser("eval", "document.activeElement?.blur?.()");
+    const normalSnapshot = await evalJson("window.__chromeApi.inspectTopChromeState()");
+    if (screenshotDir && captureTag) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-top-${captureTag}-normal.png`));
+    }
+    const states = {};
+    for (const target of topContrastTargets) {
+      const center = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(target.selector)}, 0)`);
+      if (!center) {
+        states[target.name] = { missing: true, passed: false };
+        continue;
+      }
+
+      // Normal
+      await browser("mouse", "move", "10", "880");
+      await browser("eval", "document.activeElement?.blur?.()");
+      const normal = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(target.selector)}, 0)`);
+
+      // Real :focus-visible via forward keyboard Tab from immediate preceding focusable button
+      const prep = await evalJson(`window.__chromeApi.focusTopTargetPredecessor(${JSON.stringify(target.selector)}, 0)`);
+      let focusVisible = null;
+      if (prep.hasPrev) {
+        for (let step = 0; step < 5; step++) {
+          await browser("press", "Tab");
+          focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(target.selector)}, 0)`);
+          if (focusVisible?.matchesFocusVisible) break;
+        }
+      }
+      if (!focusVisible?.matchesFocusVisible) {
+        await browser("press", "Tab");
+        await browser("eval", `document.querySelectorAll(${JSON.stringify(target.selector)})[0]?.focus?.()`);
+        focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(target.selector)}, 0)`);
+      }
+      if (screenshotDir && captureTag && target.name === "excerpt-destination") {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-top-${captureTag}-focus-dest.png`));
+      }
+      if (screenshotDir && captureTag && target.name === "follow-selection") {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-top-${captureTag}-focus-follow.png`));
+      }
+      await browser("eval", "document.activeElement?.blur?.()");
+
+      // Real :hover
+      await browser("mouse", "move", String(center.x), String(center.y));
+      const hover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(target.selector)}, 0)`);
+      if (screenshotDir && captureTag && target.name === "follow-selection") {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-top-${captureTag}-hover-follow.png`));
+      }
+      if (screenshotDir && captureTag && target.name === "excerpt-destination") {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-top-${captureTag}-hover-dest.png`));
+      }
+
+      // Real :active
+      await browser("mouse", "down", "left");
+      const active = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(target.selector)}, 0)`);
+      await browser("mouse", "move", "10", "880");
+      await browser("mouse", "up", "left");
+      await browser("press", "Escape");
+
+      const minRatio = target.minRatio;
+      const normalOk = normal.ratio >= minRatio;
+      const hoverOk = hover.ratio >= minRatio;
+      const focusOk = focusVisible.ratio >= minRatio;
+      const activeOk = active.ratio >= minRatio;
+      const focusRingOk = focusVisible.matchesFocusVisible && focusVisible.outlineRatio >= 3.0;
+      const borderOk = target.checkBorder ? normal.borderRatio >= 3.0 && hover.borderRatio >= 3.0 : true;
+      const labelValueOk = target.checkLabelValue
+        ? (normal.labelRatio ?? 99) >= 4.5 &&
+          (normal.valueRatio ?? 99) >= 4.5 &&
+          (hover.labelRatio ?? 99) >= 4.5 &&
+          (hover.valueRatio ?? 99) >= 4.5 &&
+          (active.labelRatio ?? 99) >= 4.5 &&
+          (active.valueRatio ?? 99) >= 4.5
+        : true;
+      const hoverChanged = target.checkHoverChange
+        ? hover.matchesHover && (hover.ownBg !== normal.ownBg || hover.fg !== normal.fg || hover.bg !== normal.bg)
+        : true;
+
+      states[target.name] = {
+        kind: target.kind,
+        minRatio,
+        normal,
+        hover,
+        focusVisible,
+        active,
+        focusRingOk,
+        borderOk,
+        labelValueOk,
+        hoverChanged,
+        passed: normalOk && hoverOk && focusOk && activeOk && focusRingOk && borderOk && labelValueOk && hoverChanged,
+      };
+    }
+    return { normalSnapshot, states };
+  }
+
+  const topThemeResults = {};
+  for (const theme of themeNames) {
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(theme)})`);
+    await evalJson('window.__chromeApi.setReadingTheme("white")');
+    topThemeResults[theme] = await measureTopTargetsForCurrentTheme(theme);
+  }
+
+  const topCrossReadingConfigs = [
+    { key: "light-gray", hostTheme: "light-normal", readingTheme: "gray" },
+    { key: "light-dark", hostTheme: "light-normal", readingTheme: "dark" },
+    { key: "dark-sepia", hostTheme: "dark-low-contrast", readingTheme: "sepia" },
+    { key: "dark-green", hostTheme: "dark-low-contrast", readingTheme: "green" },
+  ];
+  const topCrossReadingResults = {};
+  for (const cfg of topCrossReadingConfigs) {
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(cfg.hostTheme)})`);
+    await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(cfg.readingTheme)})`);
+    topCrossReadingResults[cfg.key] = await measureTopTargetsForCurrentTheme(cfg.key);
+  }
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+
+  // Verify desktop gap consistency at 1131x800 as well as 1440x900
+  await browser("set", "viewport", "1131", "800");
+  const topGeo1131 = await evalJson("window.__chromeApi.inspectTopChromeState()");
+  await browser("set", "viewport", "1440", "900");
+
+  const topVarFollow = await evalJson("window.__chromeApi.checkTopVariableFollow()");
+  const topDarkShellCheck = await evalJson("window.__chromeApi.checkTopDarkShellInReadingThemes()");
+  const topDyeIsolation = await evalJson("window.__chromeApi.checkTopTokenDyeIsolation()");
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -917,6 +1642,150 @@ try {
     a9Failures.push(`dark-host board .ms-tag contrast regression: ${JSON.stringify(boardTagCheck.results)}`);
   }
 
+  // ---- Evaluate Binary Assertions (R2-UI-02: top-chrome) ----
+  const t1Failures = [];
+  if (Object.keys(CHROME_THEME_PRESETS["light-normal"].vars).length !== 0) {
+    t1Failures.push("light-normal preset must have vars: {}");
+  }
+  if (lightInlineOverrides.count !== 0) {
+    t1Failures.push(`light-normal body had inline custom vars: ${lightInlineOverrides.keys.join(",")}`);
+  }
+  if (obsidianCss.appCssReal && obsidianCss.appCssBytes !== 600178) {
+    t1Failures.push(`expected real obsidian-1.15.1 app.css 600178 bytes, got ${obsidianCss.appCssBytes}`);
+  }
+
+  const t2Failures = [];
+  if (topHardcodedColors.length !== 0) {
+    t2Failures.push(`top-chrome hardcoded colors=${topHardcodedColors.length} (expected 0)`);
+  }
+  if (topBareCssContent.length !== 0) {
+    t2Failures.push(`top-chrome CSS bare symbols=${topBareCssContent.map((x) => `L${x.line}:${x.val}`).join(", ")}`);
+  }
+  const topLightSnap = topThemeResults["light-normal"].normalSnapshot;
+  if (topLightSnap.bareSymbolMatches.length !== 0) {
+    t2Failures.push(`top-chrome DOM bare symbols=${topLightSnap.bareSymbolMatches.join(",")}`);
+  }
+  if (/[⌖⌄▾]/.test(topLightSnap.destBeforeContent || "")) {
+    t2Failures.push(`excerpt-destination ::before still has bare symbol: ${topLightSnap.destBeforeContent}`);
+  }
+  if (topLightSnap.contextChevrons.length !== 4 || !topLightSnap.contextChevrons.every((c) => c.hasSvg && !c.text)) {
+    t2Failures.push(`context chevrons not Lucide SVG: ${JSON.stringify(topLightSnap.contextChevrons)}`);
+  }
+  if (!topLightSnap.followHasSvg || topLightSnap.followText !== "跟着选中" || topLightSnap.followAria !== "跟着选中") {
+    t2Failures.push(
+      `follow-selection icon/label mismatch: svg=${topLightSnap.followHasSvg} text=${JSON.stringify(topLightSnap.followText)} aria=${JSON.stringify(topLightSnap.followAria)}`,
+    );
+  }
+  if (!topLightSnap.destHasSvg || topLightSnap.destText !== "" || !topLightSnap.destAria.startsWith("摘录落点：")) {
+    t2Failures.push(
+      `excerpt-destination icon/aria mismatch: svg=${topLightSnap.destHasSvg} text=${JSON.stringify(topLightSnap.destText)} aria=${JSON.stringify(topLightSnap.destAria)}`,
+    );
+  }
+  const unexpectedBroadHost = broadHostVarRemappings.filter((r) => !BASELINE_BROAD_HOST_VARS.has(r.prop));
+  if (broadHostVarRemappings.length !== 5 || unexpectedBroadHost.length !== 0) {
+    t2Failures.push(
+      `broad-scope host variable remappings=${broadHostVarRemappings.length} (expected baseline 5, +0 new): ${JSON.stringify(broadHostVarRemappings)}`,
+    );
+  }
+  if (topPrivateTokenDecls.length === 0) {
+    t2Failures.push("no --ms-top-* private tokens declared in styles-workspace.css");
+  }
+  if (topPrivateTokenOutOfScope.length !== 0) {
+    t2Failures.push(`--ms-top-* declared outside top-chrome subtree: ${JSON.stringify(topPrivateTokenOutOfScope)}`);
+  }
+  if (!topDyeIsolation.passed) {
+    t2Failures.push(
+      `high-saturation dye isolation failed: mutated=${topDyeIsolation.mutatedRuleCount} innerChanged=${topDyeIsolation.innerChanged} outerUnchanged=${topDyeIsolation.outerUnchanged} homeUnchanged=${topDyeIsolation.homeUnchanged}`,
+    );
+  }
+
+  const t3Failures = [];
+  for (const theme of themeNames) {
+    for (const [name, s] of Object.entries(topThemeResults[theme].states)) {
+      if (!s.passed) {
+        t3Failures.push(
+          `${theme} ${name}: normal=${s.normal?.ratio} hover=${s.hover?.ratio}(chg=${s.hoverChanged}) focus=${s.focusVisible?.ratio}(ring=${s.focusVisible?.outlineRatio},fv=${s.focusVisible?.matchesFocusVisible}) active=${s.active?.ratio} border=${s.normal?.borderRatio}/${s.hover?.borderRatio} lv=${s.labelValueOk}`,
+        );
+      }
+    }
+  }
+  for (const cfg of topCrossReadingConfigs) {
+    for (const [name, s] of Object.entries(topCrossReadingResults[cfg.key].states)) {
+      if (!s.passed) {
+        t3Failures.push(
+          `cross[${cfg.key}] ${name}: normal=${s.normal?.ratio} hover=${s.hover?.ratio}(chg=${s.hoverChanged}) focus=${s.focusVisible?.ratio}(ring=${s.focusVisible?.outlineRatio},fv=${s.focusVisible?.matchesFocusVisible}) active=${s.active?.ratio} border=${s.normal?.borderRatio}/${s.hover?.borderRatio} lv=${s.labelValueOk}`,
+        );
+      }
+    }
+  }
+  if (
+    !topVarFollow.toolbarFollowed ||
+    !topVarFollow.contextFollowed ||
+    !topVarFollow.tabsFollowed ||
+    !topVarFollow.followFollowed ||
+    !topVarFollow.destFollowed ||
+    !topVarFollow.accentFollowed
+  ) {
+    t3Failures.push(`live theme variable follow failed: ${JSON.stringify(topVarFollow)}`);
+  }
+
+  const t4Failures = [];
+  if (topLightSnap.headerHeight > 46) {
+    t4Failures.push(`headerHeight=${topLightSnap.headerHeight} > 46`);
+  }
+  if (topLightSnap.ctxItemBoxes.length !== 4) {
+    t4Failures.push(`expected 4 context items, got ${topLightSnap.ctxItemBoxes.length}`);
+  }
+  for (const item of topLightSnap.ctxItemBoxes) {
+    if (Math.abs(item.box.height - 40) > 0.5) {
+      t4Failures.push(`context-item "${item.ariaLabel}" height=${item.box.height} (expected 40)`);
+    }
+  }
+  if (topLightSnap.ctxIconBoxes.length !== 3) {
+    t4Failures.push(`expected 3 context icons, got ${topLightSnap.ctxIconBoxes.length}`);
+  }
+  for (const icon of topLightSnap.ctxIconBoxes) {
+    if (Math.abs(icon.box.width - 44) > 0.5 || Math.abs(icon.box.height - 40) > 0.5) {
+      t4Failures.push(`context-icon "${icon.ariaLabel}" size=${icon.box.width}x${icon.box.height} (expected 44x40)`);
+    }
+  }
+  if (!topLightSnap.destBox || topLightSnap.destBox.width < 32 || topLightSnap.destBox.height < 32) {
+    t4Failures.push(`excerpt-destination size=${topLightSnap.destBox?.width}x${topLightSnap.destBox?.height} (< 32x32)`);
+  }
+  if (!topLightSnap.followBox || topLightSnap.followBox.height < 32 || topLightSnap.followBox.width < 88) {
+    t4Failures.push(`follow-selection desktop size=${topLightSnap.followBox?.width}x${topLightSnap.followBox?.height} (expected >=88x32)`);
+  }
+  for (const btn of topLightSnap.tabBarBtnBoxes) {
+    if (Math.abs(btn.box.width - 32) > 0.5 || Math.abs(btn.box.height - 32) > 0.5) {
+      t4Failures.push(`tab-bar button "${btn.ariaLabel}" size=${btn.box.width}x${btn.box.height} (expected 32x32)`);
+    }
+  }
+  for (const btn of topLightSnap.tabInnerBtnBoxes) {
+    if (btn.box.width < 26 || btn.box.width > 28 || btn.box.height < 26 || btn.box.height > 28) {
+      t4Failures.push(`tab inner button "${btn.ariaLabel}" size=${btn.box.width}x${btn.box.height} (expected 26..28)`);
+    }
+  }
+  if (topLightSnap.ctxCenterSpread > 1) {
+    t4Failures.push(`context 7-item vertical center spread=${topLightSnap.ctxCenterSpread} > 1px`);
+  }
+  if (topLightSnap.rightCenterDiff > 1) {
+    t4Failures.push(`top-right dest/follow vertical center diff=${topLightSnap.rightCenterDiff} > 1px`);
+  }
+  if (topLightSnap.rightOverlap || topLightSnap.rightGap <= 0) {
+    t4Failures.push(`top-right dest/follow overlap or non-positive gap=${topLightSnap.rightGap}`);
+  }
+  if (Math.abs(topLightSnap.rightGap - topGeo1131.rightGap) > 0.5) {
+    t4Failures.push(`top-right gap inconsistent across desktop widths: 1440=${topLightSnap.rightGap}, 1131=${topGeo1131.rightGap}`);
+  }
+  if (topLightSnap.tabBarCenterSpread > 1) {
+    t4Failures.push(`tab bar vertical center spread=${topLightSnap.tabBarCenterSpread} > 1px`);
+  }
+
+  const t5Failures = [];
+  if (!topDarkShellCheck.passed) {
+    t5Failures.push(`dark shell check failed: ${JSON.stringify(topDarkShellCheck.results)}`);
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -963,16 +1832,59 @@ try {
       passed: a9Failures.length === 0,
       details: { failures: a9Failures, allToolbarChecks, boardTagCheck },
     },
+    {
+      name: "R2-UI-02 T1: Real Obsidian app.css (600178 B) & zero-override light-normal (vars: {})",
+      passed: t1Failures.length === 0,
+      details: { failures: t1Failures, appCssReal: obsidianCss.appCssReal, appCssBytes: obsidianCss.appCssBytes, lightInlineOverrides },
+    },
+    {
+      name: "R2-UI-02 T2: Top-chrome hardcoded colors === 0, Lucide SVGs (0 bare ⌖/⌄/▾), 0 new broad host remaps & --ms-top-* dye isolation",
+      passed: t2Failures.length === 0,
+      details: {
+        failures: t2Failures,
+        topHardcodedColorCount: topHardcodedColors.length,
+        topBareCssContent,
+        broadHostVarRemappingCount: broadHostVarRemappings.length,
+        topPrivateTokenCount: topPrivateTokenDecls.length,
+        topDyeIsolation,
+      },
+    },
+    {
+      name: "R2-UI-02 T3: Top-chrome 3-theme x cross-reading-theme real Chromium :hover/:focus-visible/:active contrast & live variable follow",
+      passed: t3Failures.length === 0,
+      details: { failures: t3Failures, topVarFollow },
+    },
+    {
+      name: "R2-UI-02 T4: Top-chrome sizes & alignment (40px capsule, >=32x32 dest, >=88x32 follow, 32x32 tab-bar btns, 26-28px tab inner btns, <=1px centers)",
+      passed: t4Failures.length === 0,
+      details: { failures: t4Failures, desktop1440: topLightSnap, desktop1131: topGeo1131 },
+    },
+    {
+      name: "R2-UI-02 T5: Top-chrome dark shell surfaces stay dark (alpha>=0.9, RGB<100) across white/sepia/green reading themes",
+      passed: t5Failures.length === 0,
+      details: { failures: t5Failures, topDarkShellCheck },
+    },
   ];
 
   const fullReport = {
     suite: "workspace-chrome-visual",
-    segments: ["toc-panel"],
+    segments: ["toc-panel", "top-chrome"],
     appCssReal: obsidianCss.appCssReal,
     appCssBytes: obsidianCss.appCssBytes,
     appCssSource: obsidianCss.source,
     tocHardcodedColorCount: tocHardcodedColors.length,
     tocHardcodedColors,
+    topHardcodedColorCount: topHardcodedColors.length,
+    topHardcodedColors,
+    broadHostVarRemappings,
+    topPrivateTokenDecls,
+    topModeInit,
+    topVarFollow,
+    topDarkShellCheck,
+    topDyeIsolation,
+    topThemeResults,
+    topCrossReadingResults,
+    topGeo1131,
     varFollow,
     sepiaCheck,
     boardTagCheck,
@@ -990,7 +1902,7 @@ try {
   }
 
   console.log(`Obsidian app.css: real=${obsidianCss.appCssReal} bytes=${obsidianCss.appCssBytes}`);
-  console.log(`TOC hardcoded colors: ${tocHardcodedColors.length}`);
+  console.log(`TOC hardcoded colors: ${tocHardcodedColors.length} | Top-chrome hardcoded colors: ${topHardcodedColors.length}`);
   for (const item of assertions) {
     console.log(`${item.passed ? "PASS" : "FAIL"} ${item.name}`);
     if (!item.passed) {
