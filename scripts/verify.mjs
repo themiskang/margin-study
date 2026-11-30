@@ -276,19 +276,30 @@ const nodeConcurrency=serial||replay?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_CONCURRENCY??process.env.MARGINSTUDY_VERIFY_JOBS,
   defaultNodeConcurrency,
 );
-const browserBackend=resolveBrowserBinaryName();
-const defaultBrowserConcurrency=isEgoBrowserBackend()?1:3;
-const browserConcurrency=serial||replay?1:parseConcurrency(
+const hasBrowserSuites=!replay&&suites.some(([name])=>BROWSER_SUITES.has(name));
+let browserBackend=null;
+let defaultBrowserConcurrency=1;
+if(hasBrowserSuites){
+  try {
+    browserBackend=resolveBrowserBinaryName();
+    defaultBrowserConcurrency=isEgoBrowserBackend()?1:3;
+  } catch {
+    // 浏览器不可用时不在调度启动期提前中止，交由具体浏览器套件执行时按契约报错
+    browserBackend="unavailable";
+    defaultBrowserConcurrency=1;
+  }
+}
+const browserConcurrency=serial||replay||!hasBrowserSuites?1:parseConcurrency(
   process.env.MARGINSTUDY_VERIFY_BROWSER_CONCURRENCY,
   defaultBrowserConcurrency,
 );
-if(!replay)console.log(`browser backend: ${browserBackend} (concurrency=${browserConcurrency})`);
+if(hasBrowserSuites)console.log(`browser backend: ${browserBackend} (concurrency=${browserConcurrency})`);
 const result={
   startedAt:new Date().toISOString(),
   scope:replay?"saved native evidence":"automated acceptance",
   mode,
   completeRun:!selected.length,
-  scheduling:{serial,nodeConcurrency,browserConcurrency,browserBackend},
+  scheduling:{serial,nodeConcurrency,browserConcurrency,...(hasBrowserSuites?{browserBackend}:{})},
   suites:[],
 };
 const executable=replay?"python3":process.execPath;
