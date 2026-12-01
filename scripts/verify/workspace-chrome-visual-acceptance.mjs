@@ -1,6 +1,6 @@
 /**
- * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、工作区样式、宿主主题、浏览器后端和顶栏玻璃专项。
- * [OUTPUT]: 验收目录、顶栏、底栏、脑图选择器与分栏控件。B9-8 检查分栏，T10 检查顶栏玻璃、滚动与键盘焦点。
+ * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、工作区样式、宿主主题、浏览器后端、顶栏玻璃与复习侧栏专项。
+ * [OUTPUT]: 验收目录、顶栏、底栏、脑图选择器、分栏控件与传统复习侧栏。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "./ego-harness.mjs";
 import { isEgoBrowserBackend } from "./browser-backend.mjs";
+import { AUX_CARDS_PROBE, AUX_CARDS_SCOPE, verifyAuxCards } from "./workspace-aux-cards.mjs";
 import { TOP_GLASS_PROBE, verifyTopGlass } from "./workspace-top-glass.mjs";
 import {
   loadRealObsidianAppCss,
@@ -35,6 +36,7 @@ const reportPath = argValue("--report") ? resolve(argValue("--report")) : null;
 const screenshotDir = argValue("--screenshots") ? resolve(argValue("--screenshots")) : null;
 const screenshotPrefix = argValue("--prefix") || "after";
 const dividerOnly = process.argv.includes("--divider-only");
+const auxOnly = process.argv.includes("--aux-only");
 const topOnly = process.argv.includes("--top-only");
 
 // ============================================================
@@ -4098,6 +4100,7 @@ async function initWorkspace() {
 };
 
 ${TOP_GLASS_PROBE}
+${AUX_CARDS_PROBE}
 (window as any).__ready = true;
 `;
 
@@ -4197,6 +4200,18 @@ const runTopGlass = () => verifyTopGlass({
   cssAudit: { hardcoded: topHardcodedColors.length, broad: broadHostVarRemappings.length,
     outside: topPrivateTokenOutOfScope.length },
   realCss: topOnly || obsidianCss.appCssReal ? obsidianCss.appCssReal && obsidianCss.appCssBytes === 600178 : null,
+});
+const runAuxCards = () => verifyAuxCards({
+  browser, evalJson, screenshotDir, screenshotPrefix,
+  staticAudit: {
+    colors: scanHardcodedColorsInCss(workspaceCssSource, selector => AUX_CARDS_SCOPE.test(selector)),
+    broad: broadHostVarRemappings.length,
+    outside: parsedWorkspaceRules.filter(rule =>
+      rule.decls.some(decl => decl.prop.startsWith("--ms-aux-card-")) &&
+      splitTopLevelSelectors(rule.selector).some(selector => !selector.endsWith(".ms-workspace-auxiliary"))
+    ).map(rule => rule.selector),
+  },
+  realCss: auxOnly || obsidianCss.appCssReal ? obsidianCss.appCssReal && obsidianCss.appCssBytes === 600178 : null,
 });
 async function measureDividerMatrix() {
   const matrix = [];
@@ -4512,8 +4527,8 @@ try {
     if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n");
     console.log(`B9-8 divider controls: ${report.geometry.matrix.length} geometry combinations, ${report.failures.length} failures`);
     process.exitCode = report.failures.length ? 1 : 0;
-  } else if (topOnly) {
-    const assertions = await runTopGlass();
+  } else if (topOnly || auxOnly) {
+    const assertions = await (auxOnly ? runAuxCards() : runTopGlass());
     await evalJson("window.__chromeApi.cleanup()");
     const passed = assertions.every(item => item.passed);
     if (reportPath) await writeFile(reportPath, JSON.stringify({
@@ -5782,6 +5797,9 @@ async function runFullSuite() {
   const m1 = await measureMapMatrix();
   const m1Isolation = await evalJson('window.__chromeApi.checkTokenDyeIsolation("--ms-map-menu-")');
   const topGlass = await runTopGlass();
+  await evalJson("window.__chromeApi.cleanup()");
+  await evalJson("window.__chromeApi.init()");
+  const auxCards = await runAuxCards();
 
   await evalJson("window.__chromeApi.cleanup()");
 
@@ -6721,6 +6739,7 @@ async function runFullSuite() {
       details: { failures: t9Failures, mindmapMenuClickRace },
     },
     ...topGlass,
+    ...auxCards,
     {
       name: "R2-UI-03 B1: Bottom-capsule AST hardcoded colors === 0, 0 new broad host remaps & --ms-bottom-* subtree dye isolation",
       passed: b1Failures.length === 0,
@@ -6825,7 +6844,7 @@ async function runFullSuite() {
 
   const fullReport = {
     suite: "workspace-chrome-visual",
-    segments: ["toc-panel", "top-chrome", "bottom-capsule", "map-menu"],
+    segments: ["toc-panel", "top-chrome", "bottom-capsule", "map-menu", "aux-cards"],
     appCssReal: obsidianCss.appCssReal,
     appCssBytes: obsidianCss.appCssBytes,
     appCssSource: obsidianCss.source,

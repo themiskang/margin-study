@@ -1,6 +1,6 @@
 /*
  * [INPUT]: studyWorkspace.ts 输出的工作区和主页类名，以及宿主主题变量。
- * [OUTPUT]: 工作区和主页样式。顶栏用滚动状态控制玻璃边缘遮罩。分栏控件使用底栏净空。
+ * [OUTPUT]: 工作区和主页样式。顶栏读取滚动状态，分栏控件读取底栏净空，传统复习侧栏使用局部配色。
  * [POS]: 工作区视觉层，与阅读和复习样式并列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -347,26 +347,84 @@ body:not(.theme-light):not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace 
 .ms-study-workspace .ms-workspace-empty .ms-btn.primary {background:#1692fe;color:#fff;}
 .ms-study-workspace .ms-workspace-empty .ms-btn.primary:hover {background:#0f86ec;color:#fff;}
 .ms-workspace-loading {padding:20px;font-size:13px;color:#8c8c93;}
-.ms-workspace-auxiliary {display:flex;flex-direction:column;width:var(--ms-auxiliary-width,316px);flex:none;min-height:0;min-width:0;order:6;background:#fdfdfd;}
+.ms-workspace-auxiliary {display:flex;flex-direction:column;width:var(--ms-auxiliary-width,316px);flex:none;min-height:0;min-width:0;order:6;background:var(--ms-aux-card-surface,#fdfdfd);}
 .ms-workspace-auxiliary>.ms-card-board {width:100%;height:100%;}
-.ms-native-deck-head {display:flex;align-items:center;height:32px;flex:none;border-bottom:1px solid var(--ms-workspace-border);background:#fff;color:var(--ms-native-ink);}
+.ms-native-deck-head {display:flex;align-items:center;height:32px;flex:none;border-bottom:1px solid var(--ms-aux-card-divider,var(--ms-workspace-border));background:var(--ms-aux-card-surface,#fff);color:var(--ms-native-ink);}
 .ms-native-deck-head .ms-tb-btn {width:33px;height:30px;}
 .ms-native-deck-name {flex:1;min-width:0;background:none!important;box-shadow:none!important;border:0!important;color:var(--ms-native-ink)!important;font-size:13px;font-weight:650;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;text-align:center;}
-.ms-native-deck-controls {display:flex;align-items:center;height:50px;padding:0 12px;flex:none;background:#fafafa;}
+.ms-native-deck-controls {display:flex;align-items:center;height:50px;padding:0 12px;flex:none;background:var(--ms-aux-card-controls,#fafafa);}
 .ms-native-deck-controls .ms-tb-btn {width:auto;gap:9px;border-radius:20px;color:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 50%,var(--text-normal));background:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 14%,var(--background-primary));padding:4px 10px;}
 .ms-native-deck-controls .ms-tb-btn svg {width:18px;}
 .ms-native-quiet {height:30px;background:none!important;border:0!important;box-shadow:none!important;color:var(--ms-native-ink)!important;font-size:14px;padding:3px 0;}
 .ms-native-deck-search {margin:8px 12px;width:calc(100% - 24px);}
 .ms-native-deck-list {flex:1;min-height:0;overflow:auto;padding:4px 15px 15px;}
-.ms-native-list-card {position:relative;background:#fff;border:1px solid #b8b8b8;border-bottom:9px solid var(--card-color,#ffffad);border-radius:10px;padding:10px 20px 14px;margin:0 0 11px;color:#111;font:16px/1.2 Arial,"PingFang SC",sans-serif;overflow:hidden;cursor:pointer;}
+.ms-native-list-card {position:relative;background:var(--ms-aux-card-face,#fff);border:1px solid var(--ms-aux-card-edge,#b8b8b8);border-bottom:9px solid var(--card-color,#ffffad);border-radius:10px;padding:10px 20px 14px;margin:0 0 11px;color:var(--ms-aux-card-ink,#111);font:16px/1.2 Arial,"PingFang SC",sans-serif;overflow:hidden;cursor:pointer;}
 .ms-native-list-card strong {display:block;font-weight:600;margin:0 0 7px;}
 .ms-native-list-card img {max-width:100%;height:auto;}
 .ms-native-list-card>.ms-tb-btn {position:absolute;bottom:0;right:0;width:20px;height:22px;opacity:0;}
 .ms-native-list-card:hover>.ms-tb-btn {opacity:1;}
 .ms-native-add-deck {display:block;margin:25px auto;background:transparent!important;box-shadow:none!important;border:0!important;color:var(--ms-native-blue)!important;font-size:14px;}
-.ms-native-deck-footer {display:flex;align-items:center;gap:9px;flex:none;height:40px;margin-bottom:var(--ms-capsule-bottom);padding:3px 9px;color:var(--ms-native-ink);background:#fff;}
+.ms-native-deck-footer {display:flex;align-items:center;gap:9px;flex:none;height:40px;margin-bottom:var(--ms-capsule-bottom);padding:3px 9px;color:var(--ms-native-ink);background:var(--ms-aux-card-surface,#fff);}
 @media (max-width:850px), (max-height:500px) {.ms-native-deck-footer {margin-bottom:calc(var(--ms-capsule-bottom) + 63px);}}
 .ms-native-deck-footer .ms-native-quiet {font-weight:650;}
+
+/* 复习侧栏配色只在传统布局的复习面板内继承。 */
+:where(.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header)) .ms-workspace-auxiliary {
+  --ms-aux-card-paper:var(--background-primary,var(--ms-reading-paper));
+  --ms-aux-card-base:var(--background-secondary,var(--ms-reading-canvas));
+  --ms-aux-card-ink:var(--text-normal,var(--ms-reading-text));
+  --ms-aux-card-surface:color-mix(in srgb,var(--ms-aux-card-paper) 65%,var(--ms-aux-card-base));
+  --ms-aux-card-controls:color-mix(in srgb,var(--ms-aux-card-paper) 45%,var(--ms-aux-card-surface));
+  --ms-aux-card-face:color-mix(in srgb,var(--ms-aux-card-ink) 4%,var(--ms-aux-card-paper));
+  --ms-aux-card-edge:color-mix(in srgb,var(--ms-aux-card-ink) 14%,var(--ms-aux-card-face));
+  --ms-aux-card-divider:color-mix(in srgb,var(--ms-aux-card-ink) 12%,var(--ms-aux-card-surface));
+  --ms-aux-card-input-edge:color-mix(in srgb,var(--ms-aux-card-ink) 62%,var(--ms-aux-card-paper));
+  --ms-aux-card-placeholder:color-mix(in srgb,var(--ms-aux-card-ink) 80%,var(--ms-aux-card-paper));
+  --ms-aux-card-selection:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 14%,var(--ms-aux-card-controls));
+  --ms-aux-card-hover:color-mix(in srgb,var(--ms-aux-card-ink) 9%,transparent);
+  --ms-aux-card-active:color-mix(in srgb,var(--ms-aux-card-ink) 15%,transparent);
+  --ms-aux-card-focus:color-mix(in srgb,var(--ms-aux-card-ink) 82%,var(--interactive-accent,var(--ms-native-blue)));
+}
+:is(body.ms-theme-dark,body.theme-dark) :where(.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header):not([data-reading-theme=gray],[data-reading-theme=dark])) .ms-workspace-auxiliary {
+  --ms-aux-card-paper:var(--background-primary-alt,var(--background-primary));
+  --ms-aux-card-base:var(--background-secondary-alt,var(--background-secondary));
+  --ms-aux-card-ink:var(--text-on-accent,var(--text-normal));
+}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary :is(.ms-native-deck-head,.ms-native-deck-controls,.ms-native-deck-list,.ms-native-deck-footer) button {
+  color:var(--ms-aux-card-ink)!important;
+  background:transparent!important;
+  box-shadow:none;
+}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary .ms-native-deck-controls .is-active {background:var(--ms-aux-card-selection)!important;}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary :is(.ms-native-deck-head,.ms-native-deck-controls,.ms-native-deck-list,.ms-native-deck-footer) button:not(:disabled):hover {
+  background:var(--ms-aux-card-hover)!important;
+}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary :is(.ms-native-deck-head,.ms-native-deck-controls,.ms-native-deck-list,.ms-native-deck-footer) button:not(:disabled):active {
+  background:var(--ms-aux-card-active)!important;
+}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary .ms-native-list-card:hover {
+  background:color-mix(in srgb,var(--ms-aux-card-ink) 7%,var(--ms-aux-card-paper));
+}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary .ms-native-list-card:active {
+  background:color-mix(in srgb,var(--ms-aux-card-ink) 10%,var(--ms-aux-card-paper));
+}
+:where(.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header)) .ms-workspace-auxiliary .ms-native-list-card:focus-within>.ms-tb-btn {opacity:1;}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary input.ms-native-deck-search {
+  background:var(--ms-aux-card-paper);
+  color:var(--ms-aux-card-ink);
+  border:1px solid var(--ms-aux-card-input-edge);
+  box-shadow:none;
+}
+:where(.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header)) .ms-workspace-auxiliary .ms-native-deck-search::placeholder {color:var(--ms-aux-card-placeholder);opacity:1;}
+.ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary :is(button,.ms-native-deck-search,.ms-native-list-card):focus-visible {
+  outline:2px solid var(--ms-aux-card-focus);
+  outline-offset:-3px;
+  box-shadow:none;
+}
+@media (prefers-reduced-motion:reduce) {
+  .ms-study-workspace[data-auxiliary=review]:not(.has-scene-header) .ms-workspace-auxiliary :is(button,.ms-native-deck-search,.ms-native-list-card) {transition:none;}
+}
+
 .ms-native-popover {position:absolute;top:68px;left:12px;z-index:45;width:min(350px,calc(100% - 24px));max-height:calc(100% - 85px);overflow:auto;background:#fffffff7;border:1px solid #e4e4e7;border-radius:13px;box-shadow:0 7px 30px #0002;backdrop-filter:blur(16px);padding:5px 0;}
 .ms-native-popover-head {display:flex;align-items:center;justify-content:space-between;height:36px;padding:2px 9px 2px 16px;border-bottom:1px solid #ececef;color:var(--ms-native-ink);}
 .ms-native-popover-head strong {font-size:13px;font-weight:600;}
@@ -601,8 +659,11 @@ body.ms-study-host-space .claudian-container.claudian-zen {display:none!importan
 .ms-study-workspace[data-reading-theme=white] {background:var(--ms-reading-paper);color:var(--ms-reading-text);}
 .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) {background:var(--ms-reading-paper);color:var(--ms-reading-text);}
 .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) > :not(.ms-study-home) {--background-primary:var(--ms-reading-paper);--background-secondary:var(--ms-reading-canvas);--text-normal:var(--ms-reading-text);--text-muted:var(--ms-native-ink);--background-modifier-border:var(--ms-workspace-border);}
-.ms-study-workspace[data-reading-theme] :is(.ms-workspace-toolbar,.ms-workspace-reader,.ms-workspace-auxiliary,.ms-native-deck-head,.ms-native-deck-footer,.ms-workspace-child-view .ms-scroll,.ms-workspace-child-view .ms-word-body,.ms-native-list-card,.ms-board-card) {background:var(--ms-reading-paper);color:var(--ms-reading-text);}
-.ms-study-workspace[data-reading-theme] :is(.ms-workspace-library,.ms-native-deck-controls) {background:var(--ms-reading-raised);}
+.ms-study-workspace[data-reading-theme] :is(.ms-workspace-toolbar,.ms-workspace-reader,.ms-workspace-child-view .ms-scroll,.ms-workspace-child-view .ms-word-body,.ms-board-card) {background:var(--ms-reading-paper);color:var(--ms-reading-text);}
+.ms-study-workspace[data-reading-theme] :is(.ms-workspace-auxiliary,.ms-native-deck-head,.ms-native-deck-footer) {background:var(--ms-aux-card-surface,var(--ms-reading-paper));color:var(--ms-aux-card-ink,var(--ms-reading-text));}
+.ms-study-workspace[data-reading-theme] .ms-native-list-card {background:var(--ms-aux-card-face,var(--ms-reading-paper));color:var(--ms-aux-card-ink,var(--ms-reading-text));}
+.ms-study-workspace[data-reading-theme] .ms-workspace-library {background:var(--ms-reading-raised);}
+.ms-study-workspace[data-reading-theme] .ms-native-deck-controls {background:var(--ms-aux-card-controls,var(--ms-reading-raised));}
 body:is(.theme-light,.theme-dark,.ms-theme-dark) .ms-study-workspace[data-reading-theme=white] .ms-workspace-toolbar {background:var(--ms-top-surface);color:var(--ms-top-text);}
 .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) .ms-workspace-toolbar {
   --ms-top-glass-base:var(--ms-reading-paper);
@@ -1050,7 +1111,8 @@ body.ms-theme-dark .ms-study-workspace button:is(.ms-workspace-document,.ms-work
 body.ms-theme-dark .ms-study-workspace button.ms-workspace-document.is-active,body.ms-theme-dark .ms-study-workspace button.ms-workspace-canvas[aria-current=true] {background:#394b60;color:var(--ms-native-blue);}
 body.ms-theme-dark .ms-study-workspace .ms-workspace-empty strong {color:#bfc7d2;}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] {--ms-native-ink:#b6bdc8;--ms-workspace-border:#464b55;background:var(--background-primary);color:var(--text-normal);}
-body.ms-theme-dark .ms-study-workspace[data-reading-theme] :is(.ms-workspace-reader,.ms-workspace-auxiliary,.ms-workspace-map,.ms-mindmap,.ms-workspace-reader-host) {background:#1c1f25;color:#e7e9ed;}
+body.ms-theme-dark .ms-study-workspace[data-reading-theme] :is(.ms-workspace-reader,.ms-workspace-map,.ms-mindmap,.ms-workspace-reader-host) {background:#1c1f25;color:#e7e9ed;}
+body.ms-theme-dark .ms-study-workspace[data-reading-theme] .ms-workspace-auxiliary {background:var(--ms-aux-card-surface,#1c1f25);color:var(--ms-aux-card-ink,#e7e9ed);}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] .ms-workspace-library {background:#30343d;color:#d2d9e2;}
 :is(body.ms-theme-dark, body.theme-dark) .ms-study-workspace[data-reading-theme] .ms-mindmap-root :is(.ms-native-map-rail, .ms-native-map-select:not(.is-active)) {
   background: var(--background-secondary-alt, #30343d);
