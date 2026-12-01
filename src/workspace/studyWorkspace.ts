@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、本地文档选择器与浮动输入框守卫。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调工作区导航、菜单和辅助面板。先应用分栏再挂载阅读器，供 PDF 测量初次适配的宽度。专注时移动视图并提供退出按钮。底栏测量提供阅读区与分栏净空。
+ * [POS]: 协调导航、面板和专注态。先应用分栏再挂载阅读器，供 PDF 测量初次适配的宽度。手机竖屏单独保存比例与顺序，并按需打开抽屉。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -69,6 +69,7 @@ interface WorkspaceState {
   researchUrl?: string;
   researchSession?: ResearchSession;
   reader: boolean; mindmap: boolean; ratio: number;
+  mobileRatio: number; mobileMapFirst: boolean;
   libraryWidth: number; auxiliaryWidth: number; linkMode: LinkMode;
   placement: "left" | "right" | "bottom"; tabLimit: number; showTabs: boolean;
   documentNavigation: boolean; documentNavigationTab: DocumentNavigationTab;
@@ -77,6 +78,7 @@ interface WorkspaceState {
 }
 const defaults = (): WorkspaceState => ({
   tabs: [], library: false, auxiliary: "cards", reader: true, mindmap: true, ratio: 0.5,
+  mobileRatio: 0.5, mobileMapFirst: false,
   libraryWidth: 206, auxiliaryWidth: 320, auxiliaryWidths:{cards:320,review:320,research:440,ai:440}, linkMode: "both", placement: "left", tabLimit: 7, showTabs: true, documentNavigation: false, documentNavigationTab: "contents",
   bottomMode: "reading", bottomCollapsed: false, cleanView: false,
 });
@@ -96,6 +98,9 @@ export class StudyWorkspaceView extends ItemView {
   private bottomCapsule!: HTMLElement;
   private workspaceFloatingActions!: HTMLElement;
   private body!: HTMLElement;
+  private mobileViewport?: MediaQueryList;
+  private mobileLibraryOpen = false;
+  private mobileAuxiliary: AuxiliaryKind = "none";
   private library!: HTMLElement;
   private libraryList!: HTMLElement;
   private libraryQuery = "";
@@ -147,6 +152,11 @@ export class StudyWorkspaceView extends ItemView {
   private deckQuery = "";
   private outsidePopup = (event: PointerEvent) => {
     this.bottomOverflow?.handleOutsidePointerDown(event.target as Node);
+    if (this.isMobileSplit && event.target instanceof Node && this.body.contains(event.target) &&
+        !this.library.contains(event.target) && !this.auxiliary.contains(event.target) &&
+        !this.readerTabRow.contains(event.target) && (this.mobileLibraryOpen || this.mobileAuxiliary !== "none")) {
+      this.closeMobileDrawers();
+    }
     if (this.popup && !this.popup.classList.contains("ms-study-home-screen") && !this.popup.contains(event.target as Node) && !(event.target as HTMLElement).closest("[data-popup-trigger]")) this.dismissPopup();
   };
   private reader: ChildReader | null = null;
@@ -233,6 +243,8 @@ export class StudyWorkspaceView extends ItemView {
     if (["both", "document", "mindmap", "off"].includes(value.linkMode)) next.linkMode = value.linkMode;
     if (["left", "right", "bottom"].includes(value.placement)) next.placement = value.placement;
     if (Number.isFinite(value.ratio)) next.ratio = clamp(value.ratio, 0.2, 0.8);
+    if (Number.isFinite(value.mobileRatio)) next.mobileRatio = clamp(value.mobileRatio, 0.2, 0.8);
+    if (typeof value.mobileMapFirst === "boolean") next.mobileMapFirst = value.mobileMapFirst;
     if (Number.isFinite(value.libraryWidth)) next.libraryWidth = clamp(value.libraryWidth, 160, 420);
     if (Number.isFinite(value.auxiliaryWidth)) next.auxiliaryWidth = clamp(value.auxiliaryWidth, 240, 640);
     for(const kind of ["cards","review","research","ai"] as const)if(Number.isFinite(value.auxiliaryWidths?.[kind]))next.auxiliaryWidths[kind]=clamp(value.auxiliaryWidths[kind],240,640);
@@ -266,6 +278,18 @@ export class StudyWorkspaceView extends ItemView {
     this.plugin.studyWorkspace = this;
     this.root = this.contentEl ?? this.containerEl.children[1] as HTMLElement;
     this.root.replaceChildren(); this.root.classList.add("ms-study-workspace");
+    this.mobileViewport = this.root.ownerDocument.defaultView?.matchMedia("(max-width: 700px) and (orientation: portrait)");
+    if (this.mobileViewport) {
+      const viewport = this.mobileViewport;
+      const updateLayout = () => {
+        this.mobileLibraryOpen = false;
+        this.mobileAuxiliary = "none";
+        this.applyLayout();
+        this.refresh(true);
+      };
+      viewport.addEventListener("change", updateLayout);
+      this.register(() => viewport.removeEventListener("change", updateLayout));
+    }
     this.root.dataset.hideHostTabBar = String(this.plugin.store.settings.hideHostTabBar ?? false);
     this.toolbar = el("header", { class: "ms-workspace-toolbar", "aria-label": "学习工作区" });
     this.body = el("div", { class: "ms-workspace-body" });
@@ -314,7 +338,7 @@ export class StudyWorkspaceView extends ItemView {
     const positionFloatingActions = () => {
       const root = this.root.getBoundingClientRect();
       const map = this.mapPane.getBoundingClientRect();
-      const useWorkspaceCenter = this.root.classList.contains("has-scene-header") && root.width <= 900 &&
+      const useWorkspaceCenter = !this.isMobileSplit && this.root.classList.contains("has-scene-header") && root.width <= 900 &&
         this.state.placement === "left" && this.state.reader && this.state.mindmap && this.state.auxiliary === "none";
       this.workspaceFloatingActions.style.top = useWorkspaceCenter
         ? `${root.top + root.height / 2 - (window.innerHeight <= 600 ? 38 : 62) - map.top}px` : "";
@@ -396,6 +420,7 @@ export class StudyWorkspaceView extends ItemView {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(".ms-modal-bg,.modal-container")) return;
       if (this.bottomOverflow?.handleEscape()) { event.preventDefault(); return; }
       if (this.popup) { event.preventDefault(); this.dismissPopup(); return; }
+      if (this.isMobileSplit && this.closeMobileDrawers()) { event.preventDefault(); return; }
       if (this.reader?.getBlockSelectionMode()) { event.preventDefault();this.reader.setBlockSelectionMode(false);this.drawToolbar();return; }
       const escTarget=event.target;
       if (this.state.cleanView && !(escTarget instanceof Element && escTarget.closest("input,textarea,[contenteditable=true]"))) { event.preventDefault(); this.setCleanView(false); return; }
@@ -724,8 +749,9 @@ export class StudyWorkspaceView extends ItemView {
     const libraryKey = JSON.stringify([store.activeStudySetId, store.activeCanvasId, store.studySets.find(set => set.id === store.activeStudySetId), store.canvases, store.documents, this.state.activePath]);
     if (force || libraryKey !== this.librarySignature) { this.drawLibrary(); this.librarySignature = libraryKey; }
     if (!editing || force) this.renderer?.requestRender();
-    const auxiliaryKey = JSON.stringify([this.state.auxiliary,store.activeStudySetId,store.activeReviewDeckId,store.reviewDecks,store.cards,store.srs]);
-    if ((force || auxiliaryKey !== this.auxiliarySignature) && (this.auxiliaryKind !== this.state.auxiliary || !this.auxiliary.contains(focused))) { this.drawAuxiliary(); this.auxiliarySignature = auxiliaryKey; }
+    const auxiliary = this.activeAuxiliary;
+    const auxiliaryKey = JSON.stringify([auxiliary,store.activeStudySetId,store.activeReviewDeckId,store.reviewDecks,store.cards,store.srs]);
+    if ((force || auxiliaryKey !== this.auxiliarySignature) && (this.auxiliaryKind !== auxiliary || !this.auxiliary.contains(focused))) { this.drawAuxiliary(); this.auxiliarySignature = auxiliaryKey; }
     this.drawTabs(); this.syncDocumentNavigation();
   }
   private syncDocumentNavigation(): void {
@@ -911,7 +937,7 @@ export class StudyWorkspaceView extends ItemView {
       this.undoButton=tool("undo-2","撤销",()=>this.applyHistory(false));
       this.redoButton=tool("redo-2","重做",()=>this.applyHistory(true));
       main.append(
-        tool("panel-left","显示或隐藏学习集列表",()=>{this.state.library=!this.state.library;this.layoutChanged();},this.state.library),
+        tool("panel-left","显示或隐藏学习集列表",()=>this.toggleLibrary(),this.libraryVisible),
         tool("house","学习集与文档",()=>this.showStudyHome()),
         this.undoButton,this.redoButton,
         map,divider(),tool("settings-2","文档与脑图联动设置",()=>this.cycleLinkMode()),
@@ -927,12 +953,13 @@ export class StudyWorkspaceView extends ItemView {
         tool("more-vertical","文档与工作区设置",()=>this.openLayoutMenu())
       );
       const side=el("div",{class:"ms-native-side-tools"});
-      if(this.state.auxiliary!=="none")for(const [key,label] of [["cards","卡片"],["review","复习"]] as const){
-        const button=el("button",{class:"ms-native-text-tool"+(this.state.auxiliary===key?" is-active":""),text:label,"aria-label":key==="cards"?"卡片列表":"复习卡组","aria-pressed":String(this.state.auxiliary===key)});
-        button.addEventListener("click",()=>{this.selectAuxiliary(this.state.auxiliary===key?"none":key);}); side.append(button);
+      const auxiliary = this.activeAuxiliary;
+      if(auxiliary!=="none"||this.isMobileSplit)for(const [key,label] of [["cards","卡片"],["review","复习"]] as const){
+        const button=el("button",{class:"ms-native-text-tool"+(auxiliary===key?" is-active":""),text:label,"aria-label":key==="cards"?"卡片列表":"复习卡组","aria-pressed":String(auxiliary===key)});
+        button.addEventListener("click",()=>{this.selectAuxiliary(auxiliary===key?"none":key);}); side.append(button);
       }
-      side.append(tool("sparkles","AI 学习助手",()=>this.openAuxiliary("ai"),this.state.auxiliary==="ai"));
-      if(this.state.auxiliary!=="none")side.append(tool("globe","研究浏览器",()=>this.openAuxiliary("research"),this.state.auxiliary==="research"));
+      side.append(tool("sparkles","AI 学习助手",()=>this.openAuxiliary("ai"),auxiliary==="ai"));
+      if(auxiliary!=="none")side.append(tool("globe","研究浏览器",()=>this.openAuxiliary("research"),auxiliary==="research"));
       side.append(tool("ellipsis","学习集更多设置",()=>this.openStudyMore()));
       const controlsId=uid("workspace-tools");
       const controls=el("div",{class:"ms-workspace-toolbar-controls",id:controlsId});controls.append(main,side);
@@ -950,7 +977,7 @@ export class StudyWorkspaceView extends ItemView {
   }
   private currentToolbarSignature():string {
     const store=this.plugin.store;
-    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.state.library,this.state.reader,this.state.mindmap,this.state.auxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
+    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
   }
   /** 跟随摘录去向时的“跟着选中”定位；未选中时由调用方回退到当前画面。 */
   public isMindmapVisible(): boolean { return this.state.mindmap; }
@@ -1466,6 +1493,7 @@ export class StudyWorkspaceView extends ItemView {
     return Math.max(0, rootRect.bottom - mapRect.top);
   }
   private hasHorizontalOverlapWithReader(barRect: DOMRect): boolean {
+    if (this.isMobileSplit) return barRect.width > 0;
     if (!this.readerPane) return true;
     const readerRect = this.readerPane.getBoundingClientRect();
     if (readerRect.width <= 0 || barRect.width <= 0) return false;
@@ -1518,11 +1546,11 @@ export class StudyWorkspaceView extends ItemView {
       (typeof this.bottomCapsule.checkVisibility !== "function" ||
         this.bottomCapsule.checkVisibility());
     const rootRect = this.root.getBoundingClientRect();
-    const readerBottomInset = this.getReaderBottomInset(rootRect);
+    const readerBottomInset = this.isMobileSplit ? 0 : this.getReaderBottomInset(rootRect);
     const baseFlags = {
       cleanView: this.state.cleanView,
       statusBarHidden: this.root.dataset.statusBar === "hidden",
-      collapsed: this.state.bottomCollapsed,
+      collapsed: this.state.bottomCollapsed && !this.isMobileSplit,
       readerBottomInset,
       containerHeight: this.root.clientHeight,
     };
@@ -1772,13 +1800,39 @@ export class StudyWorkspaceView extends ItemView {
     }));
     const box=anchor.getBoundingClientRect();menu.showAtPosition({x:box.left,y:box.top-8});
   }
+  private get isMobileSplit(): boolean { return this.mobileViewport?.matches ?? false; }
+  private get libraryVisible(): boolean { return this.isMobileSplit ? this.mobileLibraryOpen : this.state.library; }
+  private get activeAuxiliary(): AuxiliaryKind { return this.isMobileSplit ? this.mobileAuxiliary : this.state.auxiliary; }
+  private toggleLibrary(): void {
+    if (this.isMobileSplit) {
+      this.mobileLibraryOpen = !this.mobileLibraryOpen;
+      this.mobileAuxiliary = "none";
+    } else {
+      this.state.library = !this.state.library;
+    }
+    this.layoutChanged();
+  }
+  private closeMobileDrawers(): boolean {
+    if (!this.mobileLibraryOpen && this.mobileAuxiliary === "none") return false;
+    this.mobileLibraryOpen = false;
+    this.mobileAuxiliary = "none";
+    this.applyLayout();
+    this.refresh(true);
+    return true;
+  }
   private selectAuxiliary(kind:AuxiliaryKind):void {
+    if(this.isMobileSplit){
+      this.mobileAuxiliary=kind;
+      this.mobileLibraryOpen=false;
+      this.layoutChanged();
+      return;
+    }
     if(this.state.auxiliary!=="none")this.state.auxiliaryWidths[this.state.auxiliary]=this.state.auxiliaryWidth;
     this.state.auxiliary=kind;
     if(kind!=="none")this.state.auxiliaryWidth=this.state.auxiliaryWidths[kind];
     this.layoutChanged();
   }
-  openAuxiliary(kind:"ai"|"research"): void { this.selectAuxiliary(this.state.auxiliary===kind?"none":kind); }
+  openAuxiliary(kind:"ai"|"research"): void { this.selectAuxiliary(this.activeAuxiliary===kind?"none":kind); }
   showResearchText(text:string):void {
     const query=text.trim().slice(0,4000);if(!query)return;
     // An explicit paper action must not first navigate a previously selected passage.
@@ -1957,7 +2011,7 @@ export class StudyWorkspaceView extends ItemView {
     const pane=this.popover("学习集");pane.classList.add("ms-native-study-more");
     const action=(text:string,icon:string,callback:()=>void)=>{const row=el("button",{class:"ms-native-menu-row",text});const glyph=el("span",{class:"ms-native-menu-icon"});setIcon(glyph,icon);row.prepend(glyph);row.addEventListener("click",()=>{this.dismissPopup();callback();});pane.append(row);};
     action(this.focusedStage?"退出沉浸模式":"进入沉浸模式","scan-line",()=>this.toggleFocus());
-    action("显示/隐藏学习集侧栏","panel-left",()=>{this.state.library=!this.state.library;this.layoutChanged();});
+    action("显示/隐藏学习集侧栏","panel-left",()=>this.toggleLibrary());
     action("显示/隐藏脑图","share-2",()=>{this.state.mindmap=!this.state.mindmap;if(!this.state.mindmap)this.state.reader=true;this.layoutChanged();});
     action("卡片","panels-top-left",()=>this.selectAuxiliary("cards"));
     action("复习","clipboard-list",()=>this.selectAuxiliary("review"));
@@ -2463,7 +2517,7 @@ export class StudyWorkspaceView extends ItemView {
     this.tabBar.dataset.tabSig = tabSig;
     this.tabBar.replaceChildren();
     const tabIcon=(icon:string,label:string,callback:()=>void)=>{const b=this.toolbarButton(icon,label,callback);b.classList.add("clickable-icon");return b;};
-    this.tabBar.append(tabIcon("panel-left", "选择文档与笔记本", () => { this.state.library=!this.state.library;this.layoutChanged(); }));
+    this.tabBar.append(tabIcon("panel-left", "选择文档与笔记本", () => this.toggleLibrary()));
     const strip = el("div", { class: "ms-workspace-tab-strip", role: "presentation" });
     this.tabBar.append(strip);
     for (const tab of visible) {
@@ -2615,7 +2669,7 @@ export class StudyWorkspaceView extends ItemView {
     const cancel=el("button",{class:"ms-btn",text:"取消"});cancel.addEventListener("click",close);actions.append(cancel);modal.append(actions);
   }
   private drawAuxiliary(): void {
-    const kind=this.state.auxiliary;
+    const kind=this.activeAuxiliary;
     if(kind==="cards"&&this.auxiliaryKind===kind&&this.board){this.board.render();return;}
     if(kind==="research"&&this.auxiliaryKind===kind&&this.research)return;
     if(kind==="ai"&&this.auxiliaryKind===kind&&this.ai)return;
@@ -2764,7 +2818,7 @@ export class StudyWorkspaceView extends ItemView {
       row("文字批注", "type", () => this.readerAction("文字批注"), !reader);
       row("插入图片批注", "image", () => this.readerAction("插入图片批注"), !reader);
       row("双文对照", "columns", () => { if (this.reader instanceof ReaderView) this.reader.compare((file, sync) => this.openMobileComparison(file, sync)); else new Notice("请先打开 PDF 文档"); }, !pdf);
-      row("显示/隐藏学习集侧栏", "panel-left", () => { this.state.library = !this.state.library; this.layoutChanged(); }, false, () => this.state.library);
+      row("显示/隐藏学习集侧栏", "panel-left", () => this.toggleLibrary(), false, () => this.libraryVisible);
       row("显示/隐藏脑图", "share-2", () => { this.state.mindmap = !this.state.mindmap; if (!this.state.mindmap) this.state.reader = true; this.layoutChanged(); }, false, () => this.state.mindmap);
       row("文档与脑图联动设置", "settings-2", () => this.cycleLinkMode(), false);
       row(this.focusedStage ? "退出沉浸模式" : "专注工作区", this.focusedStage ? "minimize" : "scan-line", () => this.toggleFocus(), false);
@@ -3090,11 +3144,24 @@ export class StudyWorkspaceView extends ItemView {
     if(this.reader instanceof ReaderView)menu.addItem(item=>item.setTitle("书页重组…").onClick(()=>{if(this.reader instanceof ReaderView)this.reader.openPageReorganization();}));
     menu.addItem(item=>item.setTitle("新建空白笔记本…").onClick(()=>openNewNotebook(this.plugin)));
     menu.addItem(item=>item.setTitle("导入网页 / 微信文章…").onClick(()=>openWebImport(this.plugin)));
-    for (const [value,label] of [["left","文档置于左侧"],["right","文档置于右侧"],["bottom","文档置于底部"]] as const)
-      menu.addItem(item => item.setTitle((this.state.placement === value ? "✓ " : "") + label).onClick(() => { this.state.placement=value; this.layoutChanged(); }));
+    if (this.isMobileSplit) {
+      for (const [mapFirst, label] of [[false,"上文档下脑图"],[true,"上脑图下文档"]] as const)
+        menu.addItem(item => item.setTitle(label).setChecked(this.state.mobileMapFirst === mapFirst).onClick(() => {
+          this.state.mobileMapFirst = mapFirst;
+          this.setMobilePaneMode("split");
+        }));
+    } else {
+      for (const [value,label] of [["left","文档置于左侧"],["right","文档置于右侧"],["bottom","文档置于底部"]] as const)
+        menu.addItem(item => item.setTitle((this.state.placement === value ? "✓ " : "") + label).onClick(() => { this.state.placement=value; this.layoutChanged(); }));
+    }
     menu.addItem(item => item.setTitle(this.state.showTabs ? "隐藏文档标签" : "显示文档标签").onClick(() => { this.state.showTabs=!this.state.showTabs; this.layoutChanged(); }));
     menu.addItem(item => item.setTitle("管理文档标签与数量").onClick(() => this.manageTabs()));
-    menu.addItem(item => item.setTitle("恢复工作区布局").onClick(() => { this.state={...defaults(),tabs:this.state.tabs,activePath:this.state.activePath}; this.layoutChanged(); }));
+    menu.addItem(item => item.setTitle("恢复工作区布局").onClick(() => {
+      this.mobileLibraryOpen = false;
+      this.mobileAuxiliary = "none";
+      this.state={...defaults(),tabs:this.state.tabs,activePath:this.state.activePath};
+      this.layoutChanged();
+    }));
     const bounds = this.toolbar.lastElementChild?.getBoundingClientRect();
     menu.showAtPosition({x:bounds?.left ?? 0,y:bounds?.bottom ?? 0});
   }
@@ -3139,9 +3206,16 @@ export class StudyWorkspaceView extends ItemView {
     }
   }
   private layoutChanged(): void { this.applyLayout(); this.refresh(true); this.saveLayout(); }
+  private setMobilePaneMode(mode: "split" | "reader" | "mindmap"): void {
+    this.state.reader = mode !== "mindmap";
+    this.state.mindmap = mode !== "reader";
+    this.layoutChanged();
+  }
   private applyLayout(): void {
     if (!this.body) return;
-    this.root.dataset.library=String(this.state.library); this.root.dataset.auxiliary=this.state.auxiliary;
+    this.root.toggleAttribute("data-mobile-split", this.isMobileSplit);
+    this.root.toggleAttribute("data-mobile-map-first", this.isMobileSplit && this.state.mobileMapFirst);
+    this.root.dataset.library=String(this.libraryVisible); this.root.dataset.auxiliary=this.activeAuxiliary;
     this.root.dataset.reader=String(this.state.reader); this.root.dataset.mindmap=String(this.state.mindmap);
     this.root.dataset.placement=this.state.placement; this.root.dataset.tabs=String(this.state.showTabs);
     this.root.dataset.readerTool = this.readerTool;
@@ -3150,9 +3224,27 @@ export class StudyWorkspaceView extends ItemView {
     this.root.dataset.link=this.state.linkMode;
     this.root.style.setProperty("--ms-library-width",this.state.libraryWidth+"px");
     if(this.state.auxiliary!=="none")this.state.auxiliaryWidths[this.state.auxiliary]=this.state.auxiliaryWidth;
-    this.root.style.setProperty("--ms-auxiliary-width",this.state.auxiliaryWidth+"px");
+    const auxiliary = this.activeAuxiliary;
+    const auxiliaryWidth = auxiliary === "none" ? this.state.auxiliaryWidth : this.state.auxiliaryWidths[auxiliary];
+    this.root.style.setProperty("--ms-auxiliary-width",auxiliaryWidth+"px");
     this.root.style.setProperty("--ms-reader-ratio",String(this.state.ratio));
     this.root.style.setProperty("--ms-map-ratio",String(1-this.state.ratio));
+    this.root.style.setProperty("--ms-mobile-reader-ratio",String(this.state.mobileRatio));
+    for (const button of this.body.querySelectorAll<HTMLButtonElement>("[data-mobile-pane-mode]")) {
+      const mode = button.dataset.mobilePaneMode;
+      const current = this.state.reader && this.state.mindmap ? "split" : this.state.reader ? "reader" : "mindmap";
+      const label = this.isMobileSplit ? button.dataset.mobileLabel! : button.dataset.desktopLabel!;
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      if (this.isMobileSplit) button.setAttribute("aria-pressed", String(mode === current));
+      else button.removeAttribute("aria-pressed");
+    }
+    const swap = this.body.querySelector<HTMLButtonElement>(".ms-mobile-split-swap");
+    if (swap) {
+      const label = this.state.mobileMapFirst ? "上文档下脑图" : "上脑图下文档";
+      swap.title = label;
+      swap.setAttribute("aria-label", label);
+    }
     this.scheduleBottomLayoutSync();
   }
   private splitter(kind:"library"|"main"|"auxiliary"): HTMLElement {
@@ -3160,6 +3252,7 @@ export class StudyWorkspaceView extends ItemView {
     const adjust=(delta:number) => {
       if(kind==="library") this.state.libraryWidth=clamp(this.state.libraryWidth+delta,160,420);
       else if(kind==="auxiliary") this.state.auxiliaryWidth=clamp(this.state.auxiliaryWidth-delta,240,640);
+      else if(this.isMobileSplit) this.state.mobileRatio=clamp(this.state.mobileRatio+delta,0.2,0.8);
       else this.state.ratio=clamp(this.state.ratio+delta,0.2,0.8);
       this.applyLayout();
     };
@@ -3167,28 +3260,65 @@ export class StudyWorkspaceView extends ItemView {
       node.setAttribute("role","group");
       const link=el("button",{class:"ms-native-divider-link",text:"⇄","aria-label":"设置文档与脑图联动",title:"联动模式"});link.addEventListener("pointerdown",event=>event.stopPropagation());link.addEventListener("click",()=>this.cycleLinkMode());
       const visibility=el("div",{class:"ms-native-divider-visibility"});
-      const hide=(icon:string,label:string,key:"reader"|"mindmap")=>{const b=this.toolbarButton(icon,label,()=>{this.state[key]=!this.state[key];if(!this.state.reader&&!this.state.mindmap)this.state[key==="reader"?"mindmap":"reader"]=true;this.layoutChanged();});b.addEventListener("pointerdown",event=>event.stopPropagation());return b;};
-      visibility.append(hide("chevron-left","隐藏文档","reader"),el("span",{text:"·"}),hide("chevron-right","隐藏脑图","mindmap"));node.append(link,visibility);
+      const hide = (icon: string, label: string, mobileLabel: string, key: "reader" | "mindmap") => {
+        const mode = key === "reader" ? "mindmap" : "reader";
+        const button = this.toolbarButton(icon, label, () => {
+          if (this.isMobileSplit) { this.setMobilePaneMode(mode); return; }
+          this.state[key] = !this.state[key];
+          if (!this.state.reader && !this.state.mindmap) this.state[mode] = true;
+          this.layoutChanged();
+        });
+        button.dataset.mobilePaneMode = mode;
+        button.dataset.mobileLabel = mobileLabel;
+        button.dataset.desktopLabel = label;
+        return button;
+      };
+      const split = el("button", {type:"button", class:"ms-mobile-split-mode", text:"上下分屏",
+        "data-mobile-pane-mode":"split", "data-mobile-label":"上下分屏", "data-desktop-label":"上下分屏"});
+      split.addEventListener("click", () => this.setMobilePaneMode("split"));
+      const swap = this.toolbarButton("arrow-down-up", "上脑图下文档", () => {
+        this.state.mobileMapFirst = !this.state.mobileMapFirst;
+        this.layoutChanged();
+      });
+      swap.classList.add("ms-mobile-split-swap");
+      visibility.addEventListener("pointerdown", event => event.stopPropagation());
+      visibility.append(hide("chevron-left","隐藏文档","仅脑图","reader"),el("span",{text:"·"}),
+        split,hide("chevron-right","隐藏脑图","仅文档","mindmap"),swap);
+      node.append(link,visibility);
     }
     node.addEventListener("keydown",event => {
       if(event.target!==node||!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)) return;
+      if(kind==="main"&&this.isMobileSplit&&(!this.state.reader||!this.state.mindmap))return;
       event.preventDefault(); const direction=event.key==="ArrowRight"||event.key==="ArrowDown"?1:-1;
-      adjust(direction*(kind==="main"?0.025:10)); this.saveLayout();
+      const reverse = kind === "main" && this.isMobileSplit && this.state.mobileMapFirst;
+      adjust(direction*(kind==="main"?0.025:10)*(reverse?-1:1)); this.saveLayout();
     });
     node.addEventListener("pointerdown",event => {
-      if(event.button!==0)return; event.preventDefault(); node.setPointerCapture(event.pointerId);
-      const startX=event.clientX,startY=event.clientY,original=kind==="library"?this.state.libraryWidth:kind==="auxiliary"?this.state.auxiliaryWidth:this.state.ratio;
+      const mobile = kind === "main" && this.isMobileSplit;
+      if(event.button!==0||mobile&&(!event.isPrimary||!this.state.reader||!this.state.mindmap))return;
+      event.preventDefault(); node.setPointerCapture(event.pointerId);
+      const startX=event.clientX,startY=event.clientY;
+      const original=kind==="library"?this.state.libraryWidth:kind==="auxiliary"?this.state.auxiliaryWidth:mobile?this.state.mobileRatio:this.state.ratio;
       const move=(next:PointerEvent) => {
-        const vertical=kind==="main"&&(this.state.placement==="bottom"||getComputedStyle(this.body).flexDirection==="column"), reverse=kind==="main"&&this.state.placement!=="left";
+        if (next.pointerId !== event.pointerId) return;
+        const vertical=kind==="main"&&(mobile||this.state.placement==="bottom"||getComputedStyle(this.body).flexDirection==="column");
+        const reverse=kind==="main"&&(mobile?this.state.mobileMapFirst:this.state.placement!=="left");
         const size=vertical?this.readerPane.clientHeight+this.mapPane.clientHeight:this.readerPane.clientWidth+this.mapPane.clientWidth;
         const delta=(vertical?next.clientY-startY:next.clientX-startX)*(reverse?-1:1);
-        if(kind==="main")this.state.ratio=clamp(original+delta/Math.max(1,size),0.2,0.8);
+        if(mobile)this.state.mobileRatio=clamp(original+delta/Math.max(1,size),0.2,0.8);
+        else if(kind==="main")this.state.ratio=clamp(original+delta/Math.max(1,size),0.2,0.8);
         else if(kind==="library")this.state.libraryWidth=clamp(original+delta,160,420);
         else this.state.auxiliaryWidth=clamp(original-delta,240,640);
         this.applyLayout();
       };
-      const end=() => { node.removeEventListener("pointermove",move); node.removeEventListener("pointerup",end); node.removeEventListener("pointercancel",end); this.saveLayout(); };
-      node.addEventListener("pointermove",move); node.addEventListener("pointerup",end); node.addEventListener("pointercancel",end);
+      const end=(next: PointerEvent) => {
+        if (next.pointerId !== event.pointerId) return;
+        node.removeEventListener("pointermove",move); node.removeEventListener("pointerup",end);
+        node.removeEventListener("pointercancel",end); node.removeEventListener("lostpointercapture",end);
+        this.saveLayout();
+      };
+      node.addEventListener("pointermove",move); node.addEventListener("pointerup",end);
+      node.addEventListener("pointercancel",end); node.addEventListener("lostpointercapture",end);
     }); return node;
   }
   private saveLayout(): void {

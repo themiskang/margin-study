@@ -10,7 +10,7 @@
 - `styles-review.css` 提供复习界面样式。
 - `styles-import.css` 提供导入界面样式。
 - `styles-organize.css` 提供组织视图样式。
-- `styles-workspace.css` 提供学习集工作区样式。按设置隐藏宿主栏，专注态为无边框宿主预留标题区。窄窗主页导航换行。顶栏渐隐读取横向滚动状态。分栏控件读取底栏净空。传统复习侧栏使用局部配色。
+- `styles-workspace.css` 提供学习集工作区样式。按设置隐藏宿主栏。专注态预留标题区。手机竖屏使用上下分屏与抽屉。分屏主体读取底栏净空。顶栏渐隐读取滚动状态。传统复习侧栏使用局部配色。
 - `styles-ai.css` 提供 AI 面板样式。
 - `styles-research.css` 提供研究视图样式。
 

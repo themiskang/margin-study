@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 131,
-  "source": "At FB-01 + FB-03 + FB-04 + FB-06, scripts/verify.mjs registers 131 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 132,
+  "source": "FB-08 adds mobile-vertical-split to the 131 public automated suites without adding a private fixture dependency."
 }

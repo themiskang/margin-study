@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 工作区和主页类名、宿主栏设置与 Obsidian 窗口变量。
- * [OUTPUT]: 工作区和主页样式。窄窗主页导航换行保留入口。顶栏读取滚动状态，分栏控件读取底栏净空，传统复习侧栏使用局部配色。
+ * [OUTPUT]: 工作区和主页样式。手机竖屏排列上下分屏与抽屉。底栏净空为浮层预留空间。
  * [POS]: 工作区视觉层，与阅读和复习样式并列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -303,6 +303,7 @@ body:not(.theme-light):not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace 
   width:24px;min-width:0;height:30px;padding:0;color:var(--ms-divider-ink);
 }
 .ms-native-divider-visibility span {font-weight:600;}
+.ms-mobile-split-mode,.ms-study-workspace .ms-mobile-split-swap.ms-tb-btn {display:none;}
 .ms-study-workspace button.ms-native-divider-link:hover:not(:disabled),
 .ms-study-workspace .ms-native-divider-visibility button.ms-tb-btn:hover:not(:disabled) {background:var(--ms-divider-hover);color:var(--ms-divider-ink);}
 .ms-study-workspace button.ms-native-divider-link:active:not(:disabled),
@@ -1232,7 +1233,7 @@ body.theme-dark:not(.ms-theme-dark) .ms-study-workspace[data-reading-theme][data
 /* ===== UI-01 底部工具栏安全区与超宽溢出菜单 ===== */
 .ms-study-workspace.is-clean-view:not([data-inline-text-editing="true"]),
 .ms-study-workspace[data-status-bar="hidden"]:not([data-inline-text-editing="true"]),
-.ms-study-workspace:has(> .ms-bottom-capsule-shell[data-collapsed="true"]):not([data-inline-text-editing="true"]) { --ms-bottom-bar-clearance:0px !important; }
+.ms-study-workspace:has(> .ms-bottom-capsule-shell[data-collapsed="true"]):not([data-inline-text-editing="true"],[data-mobile-split]) { --ms-bottom-bar-clearance:0px !important; }
 /* ===== UI-03 文本框格式条底部单槽互斥 ===== */
 .ms-study-workspace[data-inline-text-editing="true"] .ms-bottom-capsule-shell,
 .ms-study-workspace[data-inline-text-editing="true"] .ms-clean-pen-strip { display:none !important; }
@@ -1292,3 +1293,106 @@ body.theme-dark:not(.ms-theme-dark) .ms-study-workspace[data-reading-theme][data
   .ms-study-workspace .ms-workspace-tab>button[role=tab],
   .ms-study-workspace .ms-workspace-floating-action { transition: none; }
 }
+
+/* 手机竖屏将底栏净空留在整个分屏下方。 */
+.ms-study-workspace[data-mobile-split] .ms-workspace-body {
+  display:flex;
+  flex-direction:column;
+  margin-bottom:var(--ms-bottom-bar-clearance,0px);
+}
+.ms-study-workspace[data-mobile-split] .ms-workspace-reader-host {margin-bottom:0;}
+@media (min-height:600px) {
+  .ms-study-workspace[data-mobile-split] .ms-workspace-toolbar.has-scene-header .ms-workspace-context {
+    left:6px;
+    width:calc(100% - 96px);
+    transform:none;
+  }
+  .ms-study-workspace[data-mobile-split].has-scene-header .ms-workspace-context button.ms-workspace-context-item {margin-inline-start:3px;}
+  .ms-study-workspace[data-mobile-split] .has-scene-header .ms-workspace-context button.ms-workspace-context-item:nth-of-type(2) {width:100px;}
+  .ms-study-workspace[data-mobile-split] .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection {
+    top:27px;
+    right:6px;
+    width:78px;
+    min-width:78px;
+    padding-inline:4px;
+  }
+}
+.ms-study-workspace[data-mobile-split] .ms-workspace-reader {order:2;flex:var(--ms-mobile-reader-ratio,.5) 1 0;}
+.ms-study-workspace[data-mobile-split] .ms-workspace-map {order:4;flex:calc(1 - var(--ms-mobile-reader-ratio,.5)) 1 0;}
+.ms-study-workspace[data-mobile-map-first] .ms-workspace-map {order:2;}
+.ms-study-workspace[data-mobile-map-first] .ms-workspace-reader {order:4;}
+.ms-study-workspace[data-mobile-split][data-reader=false] .ms-workspace-map,
+.ms-study-workspace[data-mobile-split][data-mindmap=false] .ms-workspace-reader {flex:1;}
+.ms-study-workspace[data-mobile-split] :is(.ms-workspace-library,.ms-workspace-auxiliary) {
+  position:absolute!important;
+  inset-block:0;
+  z-index:37;
+  max-width:calc(100% - 44px);
+  background:var(--background-primary);
+  box-shadow:0 2px 12px color-mix(in srgb,var(--text-normal) 25%,transparent);
+}
+.ms-study-workspace[data-mobile-split] .ms-workspace-library {left:0;width:var(--ms-library-width);}
+.ms-study-workspace[data-mobile-split] .ms-workspace-auxiliary {right:0;width:var(--ms-auxiliary-width);}
+.ms-study-workspace[data-mobile-split] :is(.ms-workspace-splitter-library,.ms-workspace-splitter-auxiliary) {display:none;}
+.ms-study-workspace[data-mobile-split][data-auxiliary=research] > .ms-bottom-capsule-shell {
+  left:50%;
+  max-width:calc(100% - 16px);
+}
+.ms-study-workspace[data-mobile-split] .ms-native-side-tools {width:auto;}
+.ms-study-workspace[data-mobile-split] button.ms-workspace-attachment-capsule {right:6px;}
+
+.ms-study-workspace[data-mobile-split][data-reader][data-mindmap] .ms-workspace-splitter-main {
+  display:block;
+  width:auto!important;
+  min-width:0!important;
+  height:46px;
+  cursor:row-resize;
+  pointer-events:none;
+  background:linear-gradient(var(--ms-workspace-border),var(--ms-workspace-border)) center / 100% 1px no-repeat;
+}
+.ms-study-workspace[data-mobile-split] .ms-workspace-splitter-main::before {
+  inset:50% 0 auto;
+  width:auto;
+  height:24px;
+  transform:translateY(-50%);
+  pointer-events:auto;
+}
+.ms-study-workspace[data-mobile-split]:is([data-reader=false],[data-mindmap=false]) .ms-workspace-splitter-main {
+  order:1;
+  background:none;
+}
+.ms-study-workspace[data-mobile-split]:is([data-reader=false],[data-mindmap=false]) .ms-workspace-splitter-main::before,
+.ms-study-workspace[data-mobile-split]:is([data-reader=false],[data-mindmap=false]) :is(.ms-native-divider-link,.ms-mobile-split-swap) {display:none;}
+.ms-study-workspace[data-mobile-split] :is(button.ms-native-divider-link,.ms-native-divider-visibility) {
+  top:50%;
+  height:44px;
+  pointer-events:auto;
+}
+.ms-study-workspace[data-mobile-split] button.ms-native-divider-link {left:calc(50% - 138px);width:44px;}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility {
+  width:max-content;
+  padding-inline:3px;
+  gap:2px;
+}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility > span {display:none;}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility button {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:auto;
+  min-width:44px;
+  height:40px;
+  padding:5px;
+  background:transparent;
+  color:var(--ms-divider-ink);
+  border:0;
+  border-radius:18px;
+  box-shadow:none;
+  font:inherit;
+  font-size:12px;
+  white-space:nowrap;
+}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility button[data-mobile-label] svg {display:none;}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility .ms-tb-btn[data-mobile-label]::after {content:attr(data-mobile-label);}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility button[aria-pressed=true] {background:var(--ms-divider-active);font-weight:600;}
+.ms-study-workspace[data-mobile-split] .ms-native-divider-visibility button:focus-visible {outline:2px solid var(--ms-divider-ink);outline-offset:-3px;}

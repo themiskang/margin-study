@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 StudyWorkspaceView、Store、样式表、公开合成夹具（fakePdf/fakeMammoth/obsidian-fixture）与默认 agent-browser 后端。
- * [OUTPUT]: 执行 UI-01（U1-01~U1-04）Pad 工具栏安全区避让与响应式溢出菜单浏览器验收；按需输出 JSON 摘要。
+ * [INPUT]: 依赖 StudyWorkspaceView、Store、样式表、公开合成夹具与浏览器后端。
+ * [OUTPUT]: 验证手机、平板与桌面底栏净空、溢出菜单和工具栏。按需输出 JSON 摘要。
  * [POS]: 公开浏览器验收套件 pad-toolbar-layout，注册于 scripts/verify.mjs。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1521,9 +1521,13 @@ async function openPdfInlineTextBox(h: Awaited<ReturnType<typeof createHarness>>
   const capsule = h.root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")!;
   const capsuleRect = capsule.getBoundingClientRect();
   const capsuleBottomCss = parseFloat(getComputedStyle(capsule).bottom) || 0;
-  const bodyFlexDir = getComputedStyle(h.root.querySelector<HTMLElement>(".ms-workspace-body")!).flexDirection;
+  const bodyStyle = getComputedStyle(h.root.querySelector<HTMLElement>(".ms-workspace-body")!);
+  const bodyFlexDir = bodyStyle.flexDirection;
   const stackedAboveMap = cfg.mindmap && bodyFlexDir === "column";
-  const expectedClearance = stackedAboveMap ? 0 : Math.ceil(capsuleRect.height + capsuleBottomCss + 8);
+  const phonePortrait = window.innerWidth <= 700 && window.innerHeight >= window.innerWidth;
+  const expectedClearance = stackedAboveMap && !phonePortrait ? 0 : Math.ceil(capsuleRect.height + capsuleBottomCss + 8);
+  const bodyClearance = parseFloat(bodyStyle.marginBottom);
+  const bodyClearancePassed = !phonePortrait || Math.abs(bodyClearance - expectedClearance) <= 1;
 
   // 3 scroll positions zero-overlap & bottom last-line visibility check (when reader is not feedback-probed)
   const scrollChecks: any[] = [];
@@ -1574,7 +1578,7 @@ async function openPdfInlineTextBox(h: Awaited<ReturnType<typeof createHarness>>
 
   const finalVal = samples[samples.length - 1];
   const scrollPassed = scrollChecks.every(c => c.maxArea === 0 && c.lastLineOk);
-  const stablePassed = zeroNonZeroFlips === 0 && rangeTail === 0 && Math.abs(finalVal - expectedClearance) <= 1;
+  const stablePassed = zeroNonZeroFlips === 0 && rangeTail === 0 && Math.abs(finalVal - expectedClearance) <= 1 && bodyClearancePassed;
 
   return {
     label: cfg.label,
@@ -1585,6 +1589,7 @@ async function openPdfInlineTextBox(h: Awaited<ReturnType<typeof createHarness>>
     capsuleHeight: Number(capsuleRect.height.toFixed(2)),
     capsuleBottomCss: Number(capsuleBottomCss.toFixed(2)),
     expectedClearance,
+    bodyClearance,
     finalClearance: finalVal,
     minVal,
     maxVal,

@@ -38,6 +38,8 @@
 - `study-home-visual-acceptance.mjs` 使用公开夹具验证学习集主页外观与交互（OPT-UI-HOME-01）。加载宿主样式验证窄窗导航首屏可见与点击（A4d），并输出三种桌面视口的计算几何供基线比对。
 - `html-highlight-contrast-acceptance.mjs` 加载宿主与阅读主题，对正文高亮采样截图像素。验证旧内联背景、自定义颜色、忆模式和参考笔记本覆盖层。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。
+- `mobile-vertical-split-acceptance.mjs` 验证手机竖屏分屏、触控拖动持久化、抽屉与底栏净空。比对平板和桌面冻结几何。
+- `pad-toolbar-layout-acceptance.mjs` 验证工具栏、溢出菜单和底栏净空。手机竖屏校验分屏主体的净空，平板校验阅读区的净空。
 - `workspace-aux-cards.mjs` 为 C11 提供真实宿主下的配色、鼠标与键盘状态及染色隔离检查。
 - `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。
 - `pdf-render-cache-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PDF-01），验证同页多倍率缩放与空闲高清升级的 `imageRects`/`textContent` 去重与 `textLayer` 复用、切文档/页编辑（旋转·删页·插页）/`onClose()` 彻底失效、40 页连续渲染下 `textContent` LRU 缓存 ≤16 页且不突破硬像素预算，以及双留白页连续 3 次升级零漂移、`orderTextColumns` 幂等与未复用基线坐标一致（A1–A7）。
