@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: Store、卡片编辑与删除确认、脑图节点和宿主菜单。
+ * [OUTPUT]: 卡片内容操作、节点引用操作和共用卡片菜单。
+ * [POS]: 脑图和大纲复用同一组卡片操作。删除交给卡片确认流程。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { Menu, Notice } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { MindNode } from "../types";
@@ -12,6 +18,7 @@ import { cardUrl } from "./cardLink";
 import { extendTextFromCard } from "../pdf/extendCardText";
 import { CARD_COLORS } from "../model/cardColors";
 import { openCardInkComment } from "../cards/inkComment";
+import { addCardDeletionItem, confirmCardDeletion } from "../cards/cardDeletion";
 
 export type NodeContentPart = "title" | "excerpt" | "note";
 export type CardInkMode = "snapshot" | "blank";
@@ -182,17 +189,6 @@ export function removeCardFromMindmap(plugin: MarginStudyPlugin, node: MindNode,
   if (plugin.store.removeExcerptFromMindmap(current.id)) { onChange(); new Notice("已从脑图中移除，卡片和源标注保留"); }
 }
 
-export function deleteCardWithNodes(plugin: MarginStudyPlugin, cardId: string, onChange: () => void, onClose: () => void): void {
-  if (!plugin.store.getCard(cardId)) { onClose(); return; }
-  try {
-    plugin.store.libraryTransaction("删除卡片及脑图引用", () => {
-      for (const node of [...plugin.store.nodes].filter(node => node.cardId === cardId)) plugin.store.removeExcerptFromMindmap(node.id);
-      plugin.store.removeCard(cardId);
-    });
-    onClose(); onChange();
-  } catch (error) { new Notice("无法删除卡片：" + String(error)); }
-}
-
 /** Flat card-action list shared by the graph card menu, outline menu and 更多操作…. */
 export function addCommonCardActions(menu: Menu, plugin: MarginStudyPlugin, nodes: MindNode[], onChange: () => void): void {
   const cardId = nodes.length === 1 ? nodes[0].cardId : undefined;
@@ -209,16 +205,7 @@ export function addCommonCardActions(menu: Menu, plugin: MarginStudyPlugin, node
       .then(() => new Notice("已复制卡片链接"))
       .catch(error => new Notice("无法复制卡片链接：" + String(error)));
   }));
-  menu.addItem(item => item.setTitle("删除").setDisabled(!!card.groupId || !!card.mergedCards?.length).onClick(() => {
-    if (!plugin.store.getCard(card.id)) return;
-    const { modal, close } = createModal("删除卡片");
-    modal.append(el("p", { text: "删除卡片及其各脑图引用，并从复习卡组移除。子节点提升到原父节点，源文档和标注保留。" }));
-    const cancel = el("button", { type: "button", text: "取消" });
-    const remove = el("button", { type: "button", text: "确认删除卡片" });
-    cancel.addEventListener("click", close);
-    remove.addEventListener("click", () => { remove.setAttribute("disabled", ""); deleteCardWithNodes(plugin, card.id, onChange, close); });
-    modal.append(cancel, remove);
-  }));
+  addCardDeletionItem(menu, card, () => confirmCardDeletion(plugin.store, card.id, onChange), "删除");
   menu.addItem(item => item.setTitle("颜色").onClick(() => openCardColorPicker(plugin, card.id, onChange)));
   menu.addItem(item => item.setTitle("标签").onClick(() => openCardTagsEditor(plugin, card.id, onChange)));
   menu.addItem(item => item.setTitle("编辑标题").onClick(() => openCardTitleEditor(plugin, card.id, onChange)));

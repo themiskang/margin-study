@@ -148,6 +148,7 @@ const automatedSuites=[
   ["toc-mindmap-dedup","scripts/verify/toc-mindmap-dedup-acceptance.mjs"],
   ["toc-tooltip","scripts/verify/toc-tooltip-acceptance.mjs"],
   ["card-title-fallback","scripts/verify/card-title-fallback-acceptance.mjs"],
+  ["card-delete-and-node-menu","scripts/verify/card-delete-and-node-menu-acceptance.mjs"],
   ["workspace-chrome-visual","scripts/verify/workspace-chrome-visual-acceptance.mjs"],
   ["html-highlight-contrast","scripts/verify/html-highlight-contrast-acceptance.mjs"],
 ];
@@ -210,6 +211,7 @@ const BROWSER_SUITES=new Set([
   "toc-mindmap-dedup",
   "toc-tooltip",
   "card-title-fallback",
+  "card-delete-and-node-menu",
   "workspace-chrome-visual",
   "html-highlight-contrast",
 ]);

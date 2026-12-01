@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 合成 Obsidian 宿主、内存卡片库和真实浏览器输入。
+ * [OUTPUT]: 复习交互、评分与卡片编辑的验收结果。
+ * [POS]: 装配复习组件依赖，运行键盘和指针交互检查。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 /** Real browser input over a synthetic Store; never reads an Obsidian vault. */
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdtemp, realpath, mkdir } from "node:fs/promises";
@@ -19,7 +25,7 @@ const nativeOnly = process.argv.includes("--native-only");
 await mkdir(evidence, { recursive: true });
 await writeFile(join(temporary, "fixture.ts"), (await readFile(join(here, "ui-fixture.txt"), "utf8")).replaceAll("__PROJECT__", project));
 await writeFile(join(temporary, "obsidian.ts"), [
-  "export class Component {} export class App {} export class TFile {} export function setIcon() {} export class Notice { constructor(message: string) { ((window as any).notices ??= []).push(message); } }",
+  "export class Component {} export class App {} export class TFile {} export class Menu {} export function setIcon() {} export class Notice { constructor(message: string) { ((window as any).notices ??= []).push(message); } }",
   "const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');",
   "export class MarkdownRenderer { static async render(app: any, markdown: string, host: HTMLElement) {",
   "host.innerHTML = markdown.split(/(`[^`]*`)/g).map(part => part.startsWith('`') ? '<code>' + escape(part.slice(1,-1)) + '</code>' : escape(part).replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>').replace(/==(.+?)==/g, '<mark>$1</mark>')).join(''); } }",

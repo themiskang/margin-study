@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 合成宿主、脑图和卡片操作。
+ * [OUTPUT]: L4 脑图交互验收结果。
+ * [POS]: 记录选区、菜单、分支和卡片操作的浏览器契约。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { Store } from '__PROJECT__/src/model/store';
 import { MindmapRenderer } from '__PROJECT__/src/mindmap/mindmapRenderer';
 import { SidebarView } from '__PROJECT__/src/sidebar/sidebarView';
@@ -100,13 +106,14 @@ try {
     button(menu, '展开到层级').click(); button(document.querySelector('#test-menu')!, '全部展开').click();
     assert(card(wrap, 'child') && !p.store.getNode('one')!.collapsed, 'expand all did not restore branch');
   });
-  await test('MN5: multi-select toolbar order and selected-node right click', async () => {
+  await test('Multi-select keeps toolbar order and selection on node right click', async () => {
     const p = await fresh(); p.addNode('one'); p.addNode('two'); const { wrap } = p.mount();
     button(wrap, '多选').click(); card(wrap, 'one').click(); card(wrap, 'two').click();
     const labels = [...wrap.querySelectorAll('.ms-selection-actions button')].map(item => item.getAttribute('aria-label'));
     assert(labels.join(',') === '剪切,复制,颜色,标签,链接,概要,重组,合并,对话,删除,更多', `toolbar differs: ${labels}`);
     card(wrap, 'one').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    assert(!document.querySelector('#test-menu') && !wrap.querySelector('.ms-node.is-selected'), 'selected node right click opened a menu or retained selection');
+    assert(document.querySelector('#test-menu')?.textContent?.includes('仅从脑图移除'), 'selected node right click did not open the node menu');
+    assert(wrap.querySelectorAll('.ms-node.is-selected').length === 2, 'node menu changed the selection');
   });
   await test('L4: explicit multi-select accumulates ordinary clicks, enables Merge for pairs, and exits', async () => {
     const p = await fresh(); p.addCard('a', 'Alpha'); p.addCard('b', 'Beta'); p.addNode('one', 'a'); p.addNode('two', 'b'); const { wrap } = p.mount();

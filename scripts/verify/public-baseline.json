@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 129,
-  "source": "At FB-01 + FB-03, scripts/verify.mjs registers 129 public automated suites (including plugin-install-resilience and html-highlight-contrast) with zero private fixture dependencies."
+  "minimumPassed": 130,
+  "source": "At FB-01 + FB-03 + FB-04, scripts/verify.mjs registers 130 public automated suites with zero private fixture dependencies."
 }

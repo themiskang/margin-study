@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 阅读器、文档批注、卡片和笔迹默认颜色。
- * [OUTPUT]: 文档导航面板及其交互。
- * [POS]: 工作区的目录、缩略图和批注导航入口。
+ * [INPUT]: 阅读器、文档标注、卡片操作与笔迹默认颜色。
+ * [OUTPUT]: 文档导航面板、原文定位与卡片操作入口。
+ * [POS]: 工作区的目录、缩略图、标注和卡片导航入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { INK_DEFAULT_COLOR } from "../annot/pen";
@@ -18,6 +18,8 @@ import { aiErrorText } from "../ai/contracts";
 import { aiServiceFor } from "../ai/panel";
 import { uid } from "../utils/id";
 import { createModal, openTextModal } from "../utils/modal";
+import { addCardDeletionItem, confirmCardDeletion, confirmNodeDeletion, isDeleteShortcut } from "../cards/cardDeletion";
+import { appendCardAnnotation, openCardEditor, trackCardActionMenu } from "../study/nodeActions";
 import { getOutline } from "../pdf/outline";
 import { annotationNotebook, documentNotebookState, notebookMeta } from "../annot/documentNotebooks";
 import { annotationTextRuns, renderTextRuns } from "../annot/textRuns";
@@ -185,10 +187,36 @@ export class DocumentNavigation {
           void MarkdownRenderer.render(this.plugin.app, card.front || card.title || "", body, path, this.markdownOwner)
             .catch(() => { if (current()) body.textContent = card.front; })
             .then(() => { if (current() && card.image) body.append(el("img", { src: imageUrl(this.plugin, card.image), alt: "卡片图片" })); });
+          const revealSource = () => {
+            if (source.anchorAnnId) this.reader.flashAnnotation(source.anchorAnnId);
+            else if (source.page && this.reader.gotoSourcePage) this.reader.gotoSourcePage(source.page);
+            else if (source.page) this.reader.gotoPage?.(source.page);
+          };
+          const refresh = () => { void this.refresh(); };
+          const remove = () => confirmCardDeletion(this.plugin.store, card.id, refresh);
           row.addEventListener("click", () => {
-            if (source.anchorAnnId) this.reader.flashAnnotation(source.anchorAnnId); else if (source.page) { if (this.reader.gotoSourcePage) this.reader.gotoSourcePage(source.page); else this.reader.gotoPage?.(source.page); }
+            revealSource();
             this.markSelected(row); this.plugin.viewEvents.onDocumentCardSelect?.(card.id);
-          }); this.list.append(row);
+          });
+          row.addEventListener("contextmenu", event => {
+            event.preventDefault(); event.stopPropagation();
+            const menu = new Menu();
+            trackCardActionMenu(menu);
+            const nodeIds = this.plugin.store.getScopedNodes().filter(node => node.cardId === card.id).map(node => node.id);
+            menu.addItem(item => item.setTitle("编辑卡片").onClick(() => openCardEditor(this.plugin, card.id, refresh)));
+            menu.addItem(item => item.setTitle("追加批注").onClick(() => appendCardAnnotation(this.plugin, card.id, refresh)));
+            menu.addItem(item => item.setTitle("定位原文").setDisabled(!source.anchorAnnId && !source.page).onClick(revealSource));
+            menu.addItem(item => item.setTitle("从当前脑图移除").setDisabled(!nodeIds.length)
+              .onClick(() => confirmNodeDeletion(this.plugin.store, nodeIds, refresh, "remove")));
+            addCardDeletionItem(menu, card, remove);
+            menu.showAtMouseEvent(event);
+          });
+          row.addEventListener("keydown", event => {
+            if (event.target !== row || !isDeleteShortcut(event)) return;
+            event.preventDefault(); event.stopPropagation();
+            remove();
+          });
+          this.list.append(row);
         }
       }
       this.list.scrollTop = scroll;

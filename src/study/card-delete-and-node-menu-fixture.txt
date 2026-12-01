@@ -1,0 +1,271 @@
+/**
+ * [INPUT]: 内存库、录入的原文标注和三个正式视图入口。
+ * [OUTPUT]: 右键、按键、删除确认及单次撤销的浏览器断言。
+ * [POS]: FB-04 验收夹具，检查当前脑图、其他脑图和侧栏之间的数据一致性。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { TFile } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { DocumentNavigation } from "__PROJECT__/src/workspace/documentNavigation";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+import { renderCardList } from "__PROJECT__/src/cards/cardView";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const root = document.querySelector("#fixtures")!;
+const results: { name: string; passed: boolean; error?: string }[] = [];
+const report = window as any;
+report.results = results;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+function element(selector: string, host: ParentNode = document): HTMLElement {
+  const found = host.querySelector<HTMLElement>(selector);
+  assert(found, `缺少 ${selector}`);
+  return found;
+}
+function button(label: string, host: ParentNode): HTMLButtonElement {
+  const found = [...host.querySelectorAll("button")].find(item => (item.getAttribute("aria-label") ?? item.textContent) === label);
+  assert(found, `缺少按钮「${label}」`);
+  return found;
+}
+const menu = () => element("#test-menu");
+const modal = () => element(".ms-modal-bg:last-of-type .ms-modal");
+const documentRow = '[role="tabpanel"][aria-label="卡片"] [data-card-id="excerpt"]';
+const sidebarRow = '.ms-card[data-card-id="excerpt"]';
+const node = (id: string) => element(`.ms-node[data-id="${id}"]`);
+const selected = () => [...root.querySelectorAll(".ms-node.is-selected")].map(item => item.getAttribute("data-id")).sort().join(",");
+const removeOnly = "仅从脑图移除（保留卡片与标注）";
+const deleteEverywhere = "彻底删除卡片（同步移除脑图引用，保留原文标注）";
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+function rightClick(target: HTMLElement) {
+  target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+}
+function press(target: HTMLElement, key: string) {
+  target.focus();
+  assert(document.activeElement === target, `无法聚焦 ${target.className}`);
+  return target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+function closeOverlay() {
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+}
+const selectNode = (id: string) => node(id).click();
+
+async function fresh() {
+  let disk = {};
+  const files = new Map<string, string>();
+  const source = new TFile("source.pdf");
+  const app = { vault: {
+    configDir: ".obsidian",
+    getAbstractFileByPath: (path: string) => path === source.path ? source : null,
+    getFiles: () => [source],
+    adapter: {
+      exists: async (path: string) => files.has(path),
+      mkdir: async (path: string) => files.set(path, ""),
+      write: async (path: string, value: string) => files.set(path, value),
+      read: async (path: string) => files.get(path),
+    },
+  } };
+  const store = new Store({ app, loadData: async () => structuredClone(disk),
+    saveData: async (value: object) => { disk = structuredClone(value); } } as any);
+  await store.load();
+  const set = store.createStudySet("FB-04", [source.path]);
+  const canvasId = store.activeCanvasId!;
+  const other = store.createCanvas(set.id, "另一脑图");
+  const addCard = (id: string, title: string, anchorAnnId?: string) =>
+    store.addCard({ id, type: "excerpt", docPath: source.path, anchorAnnId, page: 1,
+      title, front: title, back: "已有批注", tags: [], links: [], createdAt: "2026-12-02T00:00:00Z" });
+  addCard("excerpt", "摘录卡", "source-mark");
+  addCard("other", "其他卡");
+  store.addNode({ id: "primary", cardId: "excerpt", title: "摘录卡", canvasId, parentId: null, x: 80, y: 90, collapsed: false });
+  store.addNode({ id: "child", cardId: "other", title: "其他卡", canvasId, parentId: "primary", x: 350, y: 160, collapsed: false });
+  store.addNode({ id: "same-map-copy", cardId: "excerpt", reference: true, title: "同脑图引用", canvasId, parentId: null, x: 80, y: 340, collapsed: false });
+  store.addNode({ id: "other-map-copy", cardId: "excerpt", reference: true, title: "跨脑图引用", canvasId: other.id, parentId: null, x: 80, y: 90, collapsed: false });
+  await store.saveAnnotationsNow(source.path, [{ id: "source-mark", cardId: "excerpt", docPath: source.path,
+    type: "highlight", page: 1, text: "原文保留", rects: [], color: "#fff000", createdAt: "2026-12-02T00:00:00Z" }]);
+  const reader = { getFilePath: () => source.path, flashAnnotation() {} };
+  const sidebar = document.createElement("div");
+  const mapHost = document.createElement("div");
+  mapHost.style.height = "400px";
+  const plugin: any = { app, store, activeReader: reader, viewEvents: {},
+    refreshSidebar: () => renderCardList(sidebar, plugin), refreshMindmap() {} };
+  const stopSidebar = store.subscribe(plugin.refreshSidebar);
+  plugin.refreshSidebar();
+  const navigation = new DocumentNavigation(plugin, reader as any, "contents", () => {});
+  root.append(navigation.tabs, navigation.element, sidebar, mapHost);
+  button("卡片", navigation.tabs).click();
+  const map = new MindmapRenderer(plugin);
+  map.mount(mapHost);
+  await frame();
+  assert(root.querySelectorAll(documentRow).length === 1, "文档卡片未加载");
+
+  async function state({ card, primary, localCopy, childParent }: {
+    card: boolean; primary: boolean; localCopy: boolean; childParent: string | null;
+  }) {
+    await frame();
+    assert(!!store.cards.find(item => item.id === "excerpt") === card, "卡片状态错误");
+    assert(!!store.getNode("primary") === primary && !!root.querySelector('.ms-node[data-id="primary"]') === primary, "主节点或脑图视图状态错误");
+    assert(!!store.getNode("same-map-copy") === localCopy && !!store.getNode("other-map-copy") === card, "脑图引用状态错误");
+    assert(store.getNode("child")?.parentId === childParent, "子节点归属错误");
+    assert(!!root.querySelector(documentRow) === card && !!root.querySelector(sidebarRow) === card, "可见列表与库状态不一致");
+    const mark = (await store.loadAnnotations(source.path)).find(ann => ann.id === "source-mark");
+    assert(mark?.text === "原文保留" && (mark.cardId === "excerpt") === card, "原文标注内容或链接状态错误");
+  }
+  const restored = () => state({ card: true, primary: true, localCopy: true, childParent: "primary" });
+  const deleted = () => state({ card: false, primary: false, localCopy: false, childParent: null });
+  async function undo() {
+    assert(store.undoLibraryChange(), "缺少可撤销的事务");
+    await restored();
+  }
+  return { store, state, deleted, undo, dispose() { map.destroy(); navigation.dispose(); stopSidebar(); } };
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+async function test(name: string, run: (fixture: Fixture) => Promise<void>) {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await fresh();
+    await run(fixture);
+    results.push({ name, passed: true });
+  } catch (error) {
+    results.push({ name, passed: false, error: String(error) });
+  } finally {
+    closeOverlay();
+    document.querySelectorAll(".ms-modal-bg,#test-menu").forEach(item => item.remove());
+    fixture?.dispose();
+    root.replaceChildren();
+  }
+}
+
+async function run() {
+  for (const [label, selector] of [["文档导航", documentRow], ["侧栏列表", sidebarRow]]) {
+    await test(`${label}右键删除与单次撤销`, async fixture => {
+      rightClick(element(selector));
+      assert(!button("编辑卡片", menu()).disabled, "编辑入口不可用");
+      button("删除卡片", menu()).click();
+      assert(fixture.store.getCard("excerpt"), "确认前已删除卡片");
+      button("确认删除卡片", modal()).click();
+      await fixture.deleted();
+      await fixture.undo();
+    });
+    await test(`${label}聚焦 Delete 与单次撤销`, async fixture => {
+      assert(!press(element(selector), "Delete"), "Delete 未触发卡片删除");
+      button("确认删除卡片", modal()).click();
+      await fixture.deleted();
+      await fixture.undo();
+    });
+  }
+  await test("文档卡片 Backspace 与 Delete 等效", async fixture => {
+    assert(!press(element(documentRow), "Backspace"), "Backspace 未触发卡片删除");
+    button("确认删除卡片", modal()).click();
+    await fixture.deleted();
+    await fixture.undo();
+  });
+  await test("文档卡片菜单移除当前脑图引用并保留其他脑图", async fixture => {
+    rightClick(element(documentRow));
+    button("追加批注", menu());
+    assert(!button("定位原文", menu()).disabled, "有标注的卡片不能定位原文");
+    button("从当前脑图移除", menu()).click();
+    button(removeOnly, modal()).click();
+    await fixture.state({ card: true, primary: false, localCopy: false, childParent: null });
+    await fixture.undo();
+  });
+  await test("右键未选和已选节点均打开首层操作菜单并保留选区", async () => {
+    rightClick(node("primary"));
+    assert(selected() === "primary", "右键未选节点没有选中");
+    const labels = [...menu().querySelectorAll("button")].map(item => item.textContent);
+    assert(labels.slice(0, 4).join("|") === "编辑卡片 / 批注|节点评论|仅从脑图移除|删除卡片（含脑图引用）", `首层操作菜单错误 ${labels}`);
+    button("编辑卡片 / 批注", menu()).click();
+    element('[aria-label="卡片正面或摘录"]', modal());
+    closeOverlay();
+    rightClick(node("child"));
+    assert(selected() === "child,primary", "右键未选节点清除了已有选区");
+    rightClick(node("primary"));
+    assert(selected() === "child,primary", "右键清空多选");
+    button("仅从脑图移除", menu());
+    assert(!menu().textContent?.includes("新建卡片"), "错误弹出画布菜单");
+  });
+  await test("单选浮动栏直达编辑，垃圾桶打开双选项", async () => {
+    selectNode("primary");
+    const toolbar = element(".ms-node-toolbar");
+    button("编辑", toolbar).click();
+    element('[aria-label="卡片标题"]', modal());
+    closeOverlay();
+    button("删除", toolbar).click();
+    button(removeOnly, modal());
+    button(deleteEverywhere, modal());
+  });
+  await test("脑图 Delete 仅移除选中节点，卡片、其他引用与标注可见", async fixture => {
+    selectNode("primary");
+    assert(!press(node("primary"), "Delete"), "脑图未处理 Delete");
+    button(deleteEverywhere, modal());
+    button(removeOnly, modal()).click();
+    await fixture.state({ card: true, primary: false, localCopy: true, childParent: null });
+    await fixture.undo();
+  });
+  await test("脑图 Backspace 彻底删除卡片，跨脑图引用与两处列表同步", async fixture => {
+    selectNode("primary");
+    assert(!press(node("primary"), "Backspace"), "脑图未处理 Backspace");
+    button(removeOnly, modal());
+    button(deleteEverywhere, modal()).click();
+    await fixture.deleted();
+    await fixture.undo();
+  });
+  await test("移除无卡片节点保留子节点和原文，单次撤销恢复父子关系", async fixture => {
+    fixture.store.updateNode("primary", { cardId: undefined });
+    await frame();
+    assert(!press(node("primary"), "Delete"), "聚焦无卡片节点时未处理 Delete");
+    assert(!modal().textContent?.includes(deleteEverywhere), "无卡片节点出现彻底删除卡片入口");
+    button(removeOnly, modal()).click();
+    await fixture.state({ card: true, primary: false, localCopy: true, childParent: null });
+    await fixture.undo();
+    assert(!fixture.store.getNode("primary")?.cardId, "撤销错误关联了卡片");
+  });
+  await test("脑图右键直接确认删除卡片，聚焦画布可打开双选项", async fixture => {
+    rightClick(node("primary"));
+    button("删除卡片（含脑图引用）", menu()).click();
+    button("确认删除卡片", modal()).click();
+    await fixture.deleted();
+    await fixture.undo();
+    selectNode("primary");
+    assert(!press(element(".ms-mindmap"), "Delete"), "聚焦画布时未处理 Delete");
+    button(removeOnly, modal());
+    button(deleteEverywhere, modal());
+  });
+  await test("脑图内输入框、文本域、可编辑元素和弹窗不拦截 Delete", async fixture => {
+    selectNode("primary");
+    for (const input of [document.createElement("input"), document.createElement("textarea"), document.createElement("div")]) {
+      if (input.tagName === "DIV") input.contentEditable = "true";
+      node("primary").append(input);
+      assert(press(input, "Delete"), "编辑控件的 Delete 被拦截");
+      input.remove();
+    }
+    rightClick(node("primary"));
+    button("节点评论", menu()).click();
+    assert(press(element("textarea", modal()), "Delete"), "节点评论的 Delete 被拦截");
+    assert(document.querySelectorAll(".ms-modal-bg").length === 1, "弹窗内 Delete 打开删除对话框");
+    assert(fixture.store.getNode("primary"), "输入期间节点被删除");
+  });
+  await test("合并卡与组员卡禁删，脑图仍可单独移除", async fixture => {
+    fixture.store.mergeCards("excerpt", ["other"]);
+    rightClick(element(sidebarRow));
+    assert(button("删除卡片", menu()).disabled, "合并卡可从侧栏删除");
+    press(element(sidebarRow), "Delete");
+    assert(modal().textContent?.includes("先解除合并"), "侧栏 Delete 缺少合并保护提示");
+    closeOverlay();
+    selectNode("primary");
+    press(node("primary"), "Delete");
+    assert(!button(removeOnly, modal()).disabled && button(deleteEverywhere, modal()).disabled, "脑图未正确限制合并卡删除");
+    assert(modal().textContent?.includes("先解除合并"), "脑图缺少合并保护提示");
+    assert(fixture.store.getCard("other")?.groupId === "excerpt", "合并组员丢失");
+    closeOverlay();
+    const member = element('[role="tabpanel"][aria-label="卡片"] [data-card-id="other"]');
+    rightClick(member);
+    assert(button("删除卡片", menu()).disabled, "文档列表允许删除合并组员");
+    press(member, "Delete");
+    assert(button("确认删除卡片", modal()).disabled, "按键允许删除合并组员");
+  });
+}
+
+run().then(() => { report.done = true; }).catch(error => { report.fatal = String(error); report.done = true; });

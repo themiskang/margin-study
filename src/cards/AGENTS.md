@@ -1,0 +1,17 @@
+# src/cards/
+
+> L2 | Parent: ../../AGENTS.md
+
+- `cardDeletion.ts` 将节点移除和卡片删除接入同一确认流程。Store 执行事务并保留原文标注。
+- `cardView.ts` 渲染卡片列表与详情。列表和详情共用删除与合并保护。
+- `a16-ui-acceptance.mjs` 转发卡片手写批注验收入口。
+- `commentOrder.ts` 提供卡片评论排序。
+- `dedup.ts` 识别重复摘录卡片。
+- `excerptBlocks.ts` 定义摘录块的内容和显示顺序。
+- `inkComment.ts` 编辑卡片手写批注与快照。
+- `inkPointsMigration.ts` 迁移旧卡片批注的笔迹坐标。
+- `nativeEditor.ts` 渲染卡片编辑界面。
+- `typography.ts` 应用卡片字体与间距。
+- `vocabulary.ts` 提供外刊生词查询入口。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md

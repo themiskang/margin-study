@@ -1,4 +1,9 @@
-/** UI contracts added after the L3 audit. Runs with synthetic data in an isolated browser. */
+/**
+ * [INPUT]: 合成场景、宿主替身和隔离浏览器后端。
+ * [OUTPUT]: 浏览器断言结果与临时目录证据。
+ * [POS]: 在隔离浏览器运行跨视图 UI 验收。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { readFile, writeFile, mkdtemp, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
@@ -84,6 +89,7 @@ try {
   console.log(`Results: ${join(temporary, "results.json")}`);
   console.log(`Screenshot: ${join(temporary, "ui.png")}`);
   if (result.fatal || !result.done || failed.length) { console.error(JSON.stringify({ fatal: result.fatal, failed }, null, 2)); process.exitCode = 1; }
+  return result;
 } finally {
   await browser("close").catch(() => {});
   await new Promise((done) => server.close(done));
