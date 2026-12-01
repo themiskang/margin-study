@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 127,
-  "source": "At R2-UI-01, scripts/verify.mjs registers 127 public automated suites (including workspace-chrome-visual) with zero private fixture dependencies."
+  "minimumPassed": 128,
+  "source": "At FB-04, scripts/verify.mjs registers 128 public automated suites (including card-delete-and-node-menu) with zero private fixture dependencies."
 }

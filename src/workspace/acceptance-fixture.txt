@@ -218,17 +218,17 @@ try{
     assert(!!button(p.root,'导出学习集备份（不含 PDF）'),'backup without PDF entry missing');
     assert(!!button(p.root,'导出到笔记数据库'),'notes export entry missing');
   });
-  await test('MN5 node toolbar exposes icon actions, branch layout, focus, link, review and more in order',async()=>{
+  await test('Node toolbar adds direct editing and preserves the order of the existing actions',async()=>{
     const p=await fresh();p.store.updateNode('parent',{collapsed:false});p.view.refresh(true);await frame();
     mapCard(p,'anchor-node').click();await frame();
     const toolbar=p.root.querySelector<HTMLElement>('.ms-node-toolbar')!;
     const labels=[...toolbar.querySelectorAll<HTMLButtonElement>('button[data-action]')].map(item=>item.getAttribute('aria-label'));
-    assert(labels.join('|')==='剪切|复制|颜色|标签|删除|分支布局|焦点|链接|添加复习|更多|退出多选','node toolbar order differs from MN5: '+labels.join('|'));
+    assert(labels.join('|')==='剪切|复制|颜色|标签|编辑|删除|分支布局|焦点|链接|添加复习|更多|退出多选','node toolbar order differs: '+labels.join('|'));
     assert([...toolbar.querySelectorAll('button[data-action] .ms-selection-icon')].length===labels.length,'node toolbar lost its icon slots');
     const iconOnly=[...toolbar.querySelectorAll<HTMLButtonElement>('button[data-icon-only="true"]')];
     assert(iconOnly.length===7,'icon-only cluster size changed: '+iconOnly.length);
     assert(iconOnly.every(item=>(item.querySelector('.ms-selection-label') as HTMLElement).getBoundingClientRect().width<=1),'icon-only actions still show text labels');
-    for(const label of ['分支布局','焦点','链接','添加复习']){const item=[...toolbar.querySelectorAll<HTMLButtonElement>('button[data-action]')].find(node=>node.getAttribute('aria-label')===label)!;assert(item.getBoundingClientRect().width>34&&(item.querySelector('.ms-selection-label') as HTMLElement).getBoundingClientRect().width>10,'named node action lost its visible label: '+label);}
+    for(const label of ['编辑','分支布局','焦点','链接','添加复习']){const item=[...toolbar.querySelectorAll<HTMLButtonElement>('button[data-action]')].find(node=>node.getAttribute('aria-label')===label)!;assert(item.getBoundingClientRect().width>34&&(item.querySelector('.ms-selection-label') as HTMLElement).getBoundingClientRect().width>10,'named node action lost its visible label: '+label);}
     const boxes=[...toolbar.querySelectorAll<HTMLButtonElement>('button[data-action]')].map(node=>node.getBoundingClientRect());
     assert(Math.max(...boxes.map(box=>box.height))<=34,'node toolbar is taller than the MN5 single-row bar');
     assert(new Set(boxes.map(box=>Math.round(box.top))).size===1,'node toolbar wrapped into multiple rows');
@@ -1013,6 +1013,21 @@ try{
     }
     assert(await business()===before,'navigation menu changed learning data');
     button(p.root,'文档目录与书签').click();assert(!p.root.querySelector('.ms-document-navigation'),'toolbar toggle did not close navigation');
+  });
+  await test('Document card deletion routes the next Ctrl+Z to the library in the active workspace', async () => {
+    const p = await fresh({ tabs: [{ path: 'Alpha.html' }], activePath: 'Alpha.html', documentNavigation: true, documentNavigationTab: 'cards' });
+    p.activate(p.leaf);
+    p.root.querySelector('.ms-workspace-reader-host')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    const selector = '.ms-document-source-card[data-card-id="anchor-card"]';
+    await until(() => p.root.querySelector(selector), 'document card missing');
+    const row = p.root.querySelector<HTMLButtonElement>(selector)!;
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    button(document.querySelector('.ms-modal')!, '确认删除卡片').click();
+    await until(() => !p.root.querySelector(selector), 'deleted card stayed in navigation');
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    await until(() => p.root.querySelector(selector), 'Ctrl+Z did not restore the navigation card');
+    assert(p.store.getCard('anchor-card') && p.store.getNode('anchor-node'), 'Ctrl+Z did not restore card and node together');
   });
   await test('Ordinary rectangle does not pre-detect blocks; explicit block mode only selects temporary candidates',async()=>{
     const p=await fresh();await p.view.openFile(p.delta);const reader=p.view.getReader() as ReaderView;await reader.renderPage(1);const dock=p.root.querySelector<HTMLElement>('[aria-label="MN4 阅读工具栏"]')!;

@@ -1,13 +1,14 @@
 /**
- * [INPUT]: 依赖 Store、保存反馈、卡片编辑组件和 Obsidian 宿主。
- * [OUTPUT]: 提供卡片列表、卡片详情和来源跳转。
+ * [INPUT]: 依赖 Store、保存反馈、卡片编辑与删除确认和 Obsidian 宿主。
+ * [OUTPUT]: 提供卡片列表、卡片详情、删除入口和来源跳转。
  * [POS]: 卡片列表提示已解除登记的来源。详情将修改交给 Store，并显示桌面停写反馈。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "./typography";
 import type MarginStudyPlugin from "../main";
 import { bindInlineCardLinks } from "../study/cardLink";
-import { TFile, Notice } from "obsidian";
+import { Menu, TFile, Notice } from "obsidian";
+import { addCardDeletionItem, cardDeletionBlockReason, confirmCardDeletion, isDeleteShortcut } from "./cardDeletion";
 import { Card, CardType } from "../types";
 import { el, clear } from "../utils/dom";
 import { createModal, openTextModal, openConfirm, openImageLightbox } from "../utils/modal";
@@ -254,7 +255,7 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
   };
 
   const makeItem = (c: Card): HTMLElement => {
-    const item = el("div", { class: "ms-card", "data-card-id": c.id });
+    const item = el("div", { class: "ms-card", "data-card-id": c.id, tabindex: "0" });
     const appendImage = (source: string) => {
       item.append(buildRegionImage(imageUrl(plugin, source), true));
     };
@@ -307,10 +308,33 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       item.append(tg);
     }
     if (c.links.length) item.append(el("div", { class: "ms-card-links", text: `关联 ${c.links.length}` }));
-    item.addEventListener("click", (e) => {
-      if (batchMode && (e.target as HTMLElement).tagName !== "INPUT") return;
-      if (batchMode) return;
-      openDetail(plugin, c, draw);
+    const edit = () => {
+      const current = plugin.store.getCard(c.id);
+      if (current) openDetail(plugin, current, draw);
+    };
+    item.addEventListener("click", () => { if (!batchMode) edit(); });
+    const remove = () => confirmCardDeletion(plugin.store, c.id, () => {
+      selected.delete(c.id);
+      count.textContent = `${plugin.store.cardsForStudySet().length} 张`;
+      refreshBatch();
+      draw();
+    });
+    item.addEventListener("contextmenu", event => {
+      event.preventDefault(); event.stopPropagation();
+      const menu = new Menu().setUseNativeMenu(false);
+      menu.addItem(entry => entry.setTitle("编辑卡片").onClick(edit));
+      addCardDeletionItem(menu, c, remove);
+      menu.showAtMouseEvent(event);
+    });
+    item.addEventListener("keydown", event => {
+      if (event.target !== item) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!batchMode) edit();
+      } else if (isDeleteShortcut(event)) {
+        event.preventDefault(); event.stopPropagation();
+        remove();
+      }
     });
     return item;
   };
@@ -674,13 +698,17 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   const link = el("button", { class: "ms-btn", text: "关联卡片" });
   link.addEventListener("click", () => openLinkPicker(plugin, card));
   const del = el("button", { class: "ms-btn", text: "删除" });
+  const deleteReason = cardDeletionBlockReason(card);
+  del.disabled = !!deleteReason;
+  if (deleteReason) del.title = deleteReason;
   del.addEventListener("click", () => {
-    openConfirm("删除卡片", "确定删除这张卡片？", () => {
-      plugin.store.removeCard(card.id);
+    const finish = () => {
       new Notice("已删除");
       onChanged?.();
       close();
-    });
+    };
+    if (plugin.store.getCard(card.id)) confirmCardDeletion(plugin.store, card.id, finish);
+    else openConfirm("删除卡片", "确定删除这张卡片？", finish);
   });
   const speak = el("button", { class: "ms-btn", text: "朗读" });
   speak.addEventListener("click", () => speakCardText([titleInput.value, front.value, back?.value].filter(Boolean).join("\n\n")));

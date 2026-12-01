@@ -6,7 +6,7 @@
 
 - `styles-base.css` 提供基础布局、控件和通用样式。
 - `styles-reader.css` 提供阅读器和批注样式。
-- `styles-mindmap.css` 提供脑图画布和节点样式。
+- `styles-mindmap.css` 提供画布、节点和浮动栏样式。编辑按钮采用紧凑间距。
 - `styles-review.css` 提供复习界面样式。
 - `styles-import.css` 提供导入界面样式。
 - `styles-organize.css` 提供组织视图样式。

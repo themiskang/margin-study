@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖脑图数据、卡片操作、手写控制器和宿主界面。
- * [OUTPUT]: 提供脑图渲染器及节点交互。
+ * [INPUT]: 依赖脑图数据、卡片操作与删除确认、手写控制器和宿主界面。
+ * [OUTPUT]: 提供脑图渲染器、节点菜单与键盘操作。
  * [POS]: 协调脑图画布、节点选择、连线和工作区操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,6 +14,7 @@ import { el, clear } from "../utils/dom";
 import { openTextModal, openConfirm, createModal, openImageLightbox } from "../utils/modal";
 import { uid } from "../utils/id";
 import { excerptSourceButton, jumpToCardSource } from "../cards/cardView";
+import { addCardDeletionItem, cardDeletionBlockReason, confirmCardDeletion, confirmNodeDeletion, isDeleteShortcut } from "../cards/cardDeletion";
 import { displayedExcerptBlocks } from "../cards/excerptBlocks";
 import { renderMarkdown, hasCloze, clozeHint } from "../utils/markdown";
 import { exportMindmapNodes, exportMindmapPng } from "../export/mindmapExport";
@@ -25,7 +26,7 @@ import { cardCommentItems } from "../cards/commentOrder";
 import { cardCommentImage } from "../cards/inkComment";
 import { notebookMeta, updateNotebookMeta } from "../annot/documentNotebooks";
 import { appendSources, collapsibleCardComment, imageUrl } from "../review/content";
-import { addCardToReview, addCommonCardActions, appendCardAnnotation, clearCardRichFormat, closeCardActionMenu, convertCardTextToTitle, copyCardFragment, deleteCardWithNodes, detachNode, openCardColorPicker, openCardEditor, openCardInk, openCardTagsEditor, openCardTitleEditor, openNodeSplit, removeCardFromMindmap, resetCardTypography, showNodeActions, speakCard, stopCardActionSpeech, toggleCardOcclusion, trackCardActionMenu } from "../study/nodeActions";
+import { addCardToReview, addCommonCardActions, appendCardAnnotation, clearCardRichFormat, closeCardActionMenu, convertCardTextToTitle, copyCardFragment, detachNode, openCardColorPicker, openCardEditor, openCardInk, openCardTagsEditor, openCardTitleEditor, openNodeSplit, removeCardFromMindmap, resetCardTypography, showNodeActions, speakCard, stopCardActionSpeech, toggleCardOcclusion, trackCardActionMenu } from "../study/nodeActions";
 import { ReaderView } from "../pdf/readerView";
 import { maskEmphasis, revealAt } from "../study/reveal";
 import { validOcclusions } from "../review/questions";
@@ -190,6 +191,17 @@ export class MindmapRenderer {
           event.stopPropagation();
           this.exitSelection();
         }
+        if (!isDeleteShortcut(event) || this.handwritingMode !== "off") return;
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target.isContentEditable
+          || target.closest("input,textarea,select,[role=textbox]")
+          || !this.scrollEl?.contains(target)
+          || target.ownerDocument.querySelector(".ms-modal-bg,.modal-container,[aria-modal=true]")) return;
+        const focusedNode = target.closest<HTMLElement>(".ms-node[data-id]")?.dataset.id;
+        if (focusedNode && !this.selectedIds.has(focusedNode)) this.selectSingle(focusedNode);
+        if (!this.selectedIds.size) return;
+        event.preventDefault(); event.stopPropagation();
+        this.deleteSelectedNodes();
       });
 
       if (this.options.showToolbar !== false && !this.options.nativeChrome) {
@@ -204,7 +216,7 @@ export class MindmapRenderer {
         }
       }
 
-      this.scrollEl = el("div", { class: "ms-mindmap", style: "flex:1;min-height:0;min-width:0;touch-action:none" });
+      this.scrollEl = el("div", { class: "ms-mindmap", tabindex: "0", style: "flex:1;min-height:0;min-width:0;touch-action:none" });
       this.canvasWrap = el("div", { class: "ms-mindmap-canvas", style: "position:relative" });
       this.world = el("div", {
         class: "ms-mindmap-world",
@@ -802,7 +814,7 @@ export class MindmapRenderer {
           if (this.plugin.studyWorkspace) this.plugin.studyWorkspace.showAiContext({ text, label: "选中卡片" });
           else new Notice("请在学习工作区中打开对话");
         }),
-        item("delete", "删除", "trash-2", "删除选中卡片和子树", () => this.deleteSelectedNodes(), true),
+        item("delete", "删除", "trash-2", "选择移除脑图节点或删除卡片", () => this.deleteSelectedNodes(), true),
         item("more", "更多", "ellipsis", "更多卡片操作", (event) => this.showSelectionMore(event), true)
       );
       return;
@@ -814,7 +826,11 @@ export class MindmapRenderer {
       item("copy", "复制", "copy", "复制选中卡片和子树", () => this.copyNodes(), true),
       item("color", "颜色", "palette", "设置卡片颜色", () => this.pickColor(), true),
       item("tag", "标签", "tag", "编辑卡片标签", () => this.editTags(), true),
-      item("delete", "删除", "trash-2", "删除选中卡片和子树", () => this.deleteSelectedNodes(), true),
+      item("edit", "编辑", "pencil", "编辑卡片与批注", () => {
+        const cardId = this.selectedCardId();
+        if (cardId) openCardEditor(this.plugin, cardId, () => this.render());
+      }),
+      item("delete", "删除", "trash-2", "选择移除脑图节点或删除卡片", () => this.deleteSelectedNodes(), true),
       item("layout", "分支布局", "git-branch", "选择分支布局样式", (event) => this.openBranchLayoutMenu(event)),
       item("focus", "焦点", "focus", "聚焦选中节点的子树（再次点击退出）", () => this.toggleFocus()),
       item("link", "链接", "link", "添加卡片链接", () => this.addLink()),
@@ -1039,16 +1055,8 @@ export class MindmapRenderer {
     item(nodes[0].titleOnly ? "显示卡片正文" : "仅显示标题", () => {
       this.plugin.store.updateNode(nodes[0].id, { titleOnly: !nodes[0].titleOnly }); refresh();
     }, nodes.length !== 1);
-    item("删除", () => {
-      if (!card) return;
-      const { modal, close } = createModal("删除卡片");
-      modal.append(el("p", { text: "删除卡片及其各脑图引用，并从复习卡组移除。子节点提升到原父节点，源文档和标注保留。" }));
-      const cancel = el("button", { type: "button", text: "取消" });
-      const remove = el("button", { type: "button", text: "确认删除卡片" });
-      cancel.addEventListener("click", close);
-      remove.addEventListener("click", () => { remove.setAttribute("disabled", ""); deleteCardWithNodes(this.plugin, card.id, refresh, close); });
-      modal.append(cancel, remove);
-    }, !card || !!card.groupId || !!card.mergedCards?.length);
+    if (card) addCardDeletionItem(menu, card, () => confirmCardDeletion(this.plugin.store, card.id, refresh), "删除");
+    else item("删除", () => {}, true);
     menu.showAtMouseEvent(event);
   }
 
@@ -1067,7 +1075,11 @@ export class MindmapRenderer {
     this.multiSelectBtn?.classList.toggle("is-active", this.multiSelect);
     this.multiSelectBtn?.setAttribute("aria-pressed", String(this.multiSelect));
     for (const button of this.nodeToolbarEl.querySelectorAll<HTMLButtonElement>("button[data-action]")) {
-      button.disabled = button.dataset.action !== "close" && count === 0;
+      if (button.dataset.action === "edit") {
+        const cardId = this.selectedCardId();
+        button.disabled = !cardId || !this.plugin.store.getCard(cardId);
+        button.style.display = button.disabled ? "none" : "";
+      } else button.disabled = button.dataset.action !== "close" && count === 0;
     }
     this.positionNodeToolbar();
   }
@@ -1738,9 +1750,16 @@ export class MindmapRenderer {
       if (!this.multiSelect) this.editNode(n);
     });
     div.addEventListener("contextmenu", (event) => {
-      event.preventDefault(); event.stopPropagation();
-      if (this.selectedIds.has(n.id)) this.clearSelection();
-      else this.openBackgroundMenu(event);
+      event.stopPropagation();
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select"))) return;
+      event.preventDefault();
+      div.focus({ preventScroll: true });
+      if (!this.selectedIds.has(n.id)) this.toggleSelect(n.id);
+      else if (this.selectionSource === "linked") {
+        this.selectionSource = "direct";
+        this.applySelectionClasses();
+      }
+      this.openNodeContextMenu(event, n);
     });
     div.addEventListener("click", (e) => {
       if(this.isLayeredRecall()&&!this.layeredOpenIds.has(n.id)&&!(e.target instanceof Element && e.target.closest("button,a,input"))){const open=div.querySelector<HTMLButtonElement>('[aria-label="揭开下一层"]');if(open&&!open.disabled)open.click();return;}
@@ -1748,6 +1767,9 @@ export class MindmapRenderer {
       if (this.connectMode) {
         this.onConnectClick(n, div);
         return;
+      }
+      if (e.target instanceof Element && !e.target.closest("button,a,input,textarea,select,[contenteditable=true]")) {
+        div.focus({ preventScroll: true });
       }
       if (this.multiSelect || e.ctrlKey || e.metaKey) {
         this.toggleSelect(n.id);
@@ -2581,14 +2603,49 @@ export class MindmapRenderer {
     return nodes;
   }
 
+  private openNodeContextMenu(event: MouseEvent, node: MindNode): void {
+    const store = this.plugin.store;
+    const nodes = this.selectedNodes();
+    const ids = nodes.map(selected => selected.id);
+    const card = node.cardId ? store.getCard(node.cardId) : undefined;
+    const cards = nodes.flatMap(selected => {
+      const entry = selected.cardId ? store.getCard(selected.cardId) : undefined;
+      return entry ? [entry] : [];
+    });
+    const reason = cards.map(cardDeletionBlockReason).find(Boolean);
+    const menu = new Menu();
+    trackCardActionMenu(menu);
+    const refresh = () => this.render();
+    menu.addItem(item => item.setTitle("编辑卡片 / 批注").setDisabled(!card)
+      .onClick(() => { if (card) openCardEditor(this.plugin, card.id, refresh); }));
+    menu.addItem(item => item.setTitle("节点评论").onClick(() => this.editComments(node)));
+    menu.addItem(item => item.setTitle("仅从脑图移除")
+      .onClick(() => confirmNodeDeletion(store, ids, () => this.finishNodeDeletion(), "remove")));
+    menu.addItem(item => item.setTitle("删除卡片（含脑图引用）").setDisabled(!cards.length || !!reason)
+      .onClick(() => confirmNodeDeletion(store, ids, () => this.finishNodeDeletion(), "delete")));
+    if (reason) menu.addItem(item => item.setTitle(reason).setIsLabel(true));
+    menu.addItem(item => item.setTitle("颜色/标签").setDisabled(!card).onClick(() => {
+      if (!card) return;
+      const appearance = new Menu();
+      trackCardActionMenu(appearance);
+      appearance.addItem(entry => entry.setTitle("颜色").onClick(() => openCardColorPicker(this.plugin, card.id, refresh)));
+      appearance.addItem(entry => entry.setTitle("标签").onClick(() => openCardTagsEditor(this.plugin, card.id, refresh)));
+      appearance.showAtMouseEvent(event);
+    }));
+    menu.addItem(item => item.setTitle("更多…").onClick(() => this.showSelectionMore(event)));
+    menu.showAtMouseEvent(event);
+  }
+
   private deleteSelectedNodes(): void {
     const nodes = this.selectedOrWarn();
     if (!nodes.length) return;
-    openConfirm("删除节点", `删除 ${nodes.length} 个选中节点及其子节点？`, () => {
-      this.plugin.store.removeNodes(nodes.map((node) => node.id));
-      this.clearSelection();
-      this.render();
-    });
+    confirmNodeDeletion(this.plugin.store, nodes.map(node => node.id), () => this.finishNodeDeletion());
+  }
+
+  private finishNodeDeletion(): void {
+    this.clearSelection();
+    this.render();
+    this.scrollEl?.focus({ preventScroll: true });
   }
 
   private pickColor(): void {
@@ -2772,10 +2829,9 @@ export class MindmapRenderer {
     } catch (error) { new Notice("无法合并：" + String(error)); }
   }
 
-  private editComments(): void {
-    const nodes = this.selectedOrWarn();
-    if (!nodes.length) return;
-    const target = nodes[0];
+  private editComments(node = this.selectedOrWarn()[0]): void {
+    const target = node && this.plugin.store.getNode(node.id);
+    if (!target) return;
     const { bg, modal, close } = createModal("节点评论");
     const list = el("div", { style: "max-height:200px;overflow:auto;margin-bottom:10px" });
     const refresh = () => {
