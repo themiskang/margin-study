@@ -1,0 +1,142 @@
+/**
+ * [INPUT]: 接收启动夹具中的 Obsidian 工作区与视图容器。
+ * [OUTPUT]: 提供 Windows 与 macOS 宿主壳、真实鼠标测试目标与窗口几何观测。
+ * [POS]: startup-behavior 的 A4 浏览器侧夹具，窗口按钮记录浏览器命中。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+
+type Leaf = { containerEl: HTMLElement };
+type Dock = { collapsed: boolean; collapse(): void; expand(): void };
+type HostWorkspace = {
+  activeLeaf: Leaf;
+  setActiveLeaf(leaf: Leaf): void;
+  leftSplit: Dock;
+  rightSplit: Dock;
+};
+
+export function mountHostChrome(host: HTMLElement, workspace: HostWorkspace, study: Leaf, note: Leaf, windows: boolean) {
+  const platform = windows ? "mod-windows" : "mod-macos";
+  const hostClasses = ["theme-light", "show-ribbon", "is-frameless", "is-hidden-frameless", platform];
+  document.body.classList.add(...hostClasses);
+  const appCss = document.querySelector<HTMLLinkElement>("#obsidian-host-css")!;
+  appCss.media = "all";
+  const shell = document.createElement("div");
+  shell.className = "app-container host-chrome-fixture";
+  shell.innerHTML = `
+    <div class="titlebar"><div class="titlebar-inner">
+      <div class="titlebar-button-container ${windows ? "mod-right" : "mod-left fixture-traffic-lights"}">
+        <div class="titlebar-button mod-minimize" aria-label="Minimize">−</div>
+        <div class="titlebar-button mod-maximize" aria-label="Maximize">□</div>
+        <div class="titlebar-button mod-close" aria-label="Close">×</div>
+      </div>
+    </div></div>
+    <div class="horizontal-main-container"><div class="workspace">
+      <div class="workspace-ribbon mod-left mod-primary">
+        <div class="sidebar-toggle-button mod-left"><button id="host-left" class="clickable-icon">左侧栏</button></div>
+      </div>
+      <div class="workspace-split mod-root mod-vertical">
+        <div class="workspace-tabs mod-top mod-top-left-space mod-top-right-space">
+          <div class="workspace-tab-header-container">
+            <div class="workspace-tab-header-container-inner">
+              <div id="host-study" class="workspace-tab-header"><div class="workspace-tab-header-inner">MarginStudy</div></div>
+              <div id="host-note" class="workspace-tab-header"><div class="workspace-tab-header-inner">Daily Note.md</div></div>
+            </div>
+            <div class="workspace-tab-header-spacer"></div>
+            <div class="sidebar-toggle-button mod-right"><button id="host-right" class="clickable-icon">右侧栏</button></div>
+          </div>
+          <div class="workspace-tab-container"></div>
+        </div>
+      </div>
+    </div></div>
+    <div class="notice-container"><div class="notice">已加载 3 页</div></div>`;
+  const find = (selector: string) => shell.querySelector<HTMLElement>(selector)!;
+  if (!windows) shell.prepend(find(".fixture-traffic-lights"));
+  const leafHost = find(".workspace-tab-container");
+  leafHost.append(study.containerEl, note.containerEl);
+  note.containerEl.innerHTML = '<div class="workspace-leaf-content"><div class="markdown-source-view">Daily Note</div></div>';
+  host.replaceChildren(shell);
+  const root = study.containerEl.querySelector<HTMLElement>(".ms-study-workspace")!;
+  const originalParent = root.parentNode;
+  const originalNext = root.nextSibling;
+  let trustedNoteClicks = 0;
+  const windowClicks: string[] = [];
+  const sync = () => {
+    const activeStudy = workspace.activeLeaf === study;
+    study.containerEl.hidden = !activeStudy;
+    note.containerEl.hidden = activeStudy;
+    find("#host-study").classList.toggle("is-active", activeStudy);
+    find("#host-note").classList.toggle("is-active", !activeStudy);
+  };
+  const activate = (leaf: Leaf) => { workspace.setActiveLeaf(leaf); sync(); };
+  find("#host-study").addEventListener("click", () => activate(study));
+  find("#host-note").addEventListener("click", (event) => {
+    if (event.isTrusted) trustedNoteClicks++;
+    activate(note);
+  });
+  for (const [selector, dock] of [["#host-left", workspace.leftSplit], ["#host-right", workspace.rightSplit]] as const) {
+    find(selector).addEventListener("click", () => dock.collapsed ? dock.expand() : dock.collapse());
+  }
+  const buttons = [...shell.querySelectorAll<HTMLElement>(".titlebar-button")];
+  for (const control of buttons) {
+    control.addEventListener("click", (event) => {
+      if (event.isTrusted) windowClicks.push(control.getAttribute("aria-label")!);
+    });
+  }
+  activate(study);
+  const geometry = (element: HTMLElement) => {
+    const rect = element.getBoundingClientRect();
+    return { display: getComputedStyle(element).display, width: rect.width, height: rect.height };
+  };
+  return {
+    switchToNote: () => activate(note),
+    chrome: () => ({
+      activeFile: workspace.activeLeaf === note ? "Daily Note.md" : null,
+      trustedNoteClicks,
+      setting: root.dataset.hideHostTabBar,
+      tabBar: geometry(find(".workspace-tab-header-container")),
+      ribbon: geometry(find(".workspace-ribbon")),
+      ribbonWidth: getComputedStyle(find(".workspace")).getPropertyValue("--ribbon-width").trim(),
+      docks: [workspace.leftSplit.collapsed, workspace.rightSplit.collapsed],
+    }),
+    focus: () => {
+      const focused = root.classList.contains("is-focused-stage");
+      const tabs = find(".workspace-tabs");
+      const dragStrip = find(".workspace-tab-header-spacer");
+      const dragRect = dragStrip.getBoundingClientRect();
+      const dragPoint = document.elementFromPoint(dragRect.x + dragRect.width / 2, dragRect.y + dragRect.height / 2);
+      const hiddenDragRegion = getComputedStyle(tabs, "::before").getPropertyValue("-webkit-app-region");
+      const hiddenDragPoint = document.elementFromPoint(innerWidth / 2, root.getBoundingClientRect().top / 2);
+      const exit = root.querySelector<HTMLElement>(".ms-workspace-toolbar .ms-exit-focus");
+      const controls = buttons.map((element) => {
+        const rect = element.getBoundingClientRect();
+        // macOS 交通灯的圆角外侧不属于按钮。
+        const inset = windows ? 1 : 3;
+        let hits = 0;
+        for (const dx of [inset, rect.width / 2, rect.width - inset]) {
+          for (const dy of [inset, rect.height / 2, rect.height - inset]) {
+            if (element.contains(document.elementFromPoint(rect.x + dx, rect.y + dy))) hits++;
+          }
+        }
+        return { label: element.getAttribute("aria-label"), hits, total: 9 };
+      });
+      return {
+        focused,
+        sceneHeader: root.classList.contains("has-scene-header"),
+        reparented: root.parentNode === document.body,
+        restored: root.parentNode === originalParent && root.nextSibling === originalNext,
+        stageTop: root.getBoundingClientRect().top,
+        dragRegion: getComputedStyle(dragStrip).getPropertyValue("-webkit-app-region"),
+        dragPointHitsHost: dragPoint === dragStrip,
+        hiddenDragRegion,
+        hiddenDragPointHitsHost: hiddenDragPoint === tabs,
+        exit: exit && { ...geometry(exit), text: exit.textContent },
+        controls,
+        windowClicks,
+      };
+    },
+    dispose: () => {
+      appCss.media = "not all";
+      document.body.classList.remove(...hostClasses);
+    },
+  };
+}

@@ -28,7 +28,10 @@
 - `yan-r2-r10-surfaces-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10a / YAN-01），覆盖 R2–R10 九面三视口（R8 追加 380×700）基线几何、专属控件命中与零重叠、R4/R5 菜单契约、简洁态往返零残留与 R9/R10 防溢出。
 - `anchor-lifecycle-navigation-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10b），在 1200×800 与真实 PDF.js Worker 下验证跨页折叠回跳、改名移目录多源/分块/非默认本回跳、工作区冷重开回跳与缺源离线保护及双路恢复重锚。
 - `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控冒烟。
-- `startup-behavior-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-STARTUP-01 收敛版），验证冷启不抢焦点、已有工作区自然恢复不盖主页、主动入口完整（含右键直开与复用）、非激活态不藏宿主左栏与每日自动备份不回归（A1–A5）。
+- `startup-behavior-acceptance.mjs` 提供公开启动行为套件（A1–A5）。验证冷启、恢复、主动入口、宿主栏与每日备份。
+- `startup-host-chrome.mjs` 驱动 A4 的浏览器点击、宿主栏与窗口控件命中检查。
+- `startup-host-chrome.txt` 提供 Windows 与 macOS 宿主壳，读取激活工作区、标题区与专注退出状态。
+- `startup-host-chrome.css` 模拟 macOS 原生交通灯。无本机 Obsidian 时补足宿主外壳几何。
 - `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 使用公开夹具验证学习集主页外观与交互（OPT-UI-HOME-01）。加载宿主样式验证窄窗导航首屏可见与点击（A4d），并输出三种桌面视口的计算几何供基线比对。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。

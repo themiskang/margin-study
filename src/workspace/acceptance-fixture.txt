@@ -2495,12 +2495,17 @@ try{
     p.activate(p.leaf);assert(!floating.getClientRects().length,'returning to study left the floating bar visible');
     await p.view.onClose();p.view.unload();assert(floating.getClientRects().length&&input.value==='Unsent Claudian draft','closing or unloading left the ordinary workspace composer hidden or changed its draft');
   });
-  await test('Entering a study workspace hides host sidebars, preserves manual reopening and restores the prior layout on leaving or unloading',async()=>{
+  await test('Study workspace preserves host sidebar states and manual toggles across activation and close',async()=>{
     const p=await fresh(undefined,{rightCollapsed:true}),ws=p.app.workspace;
-    assert(ws.leftSplit.collapsed&&ws.rightSplit.collapsed,'entering MarginStudy left host sidebars in the reading area');
-    const note={getRoot:()=>ws.rootSplit};p.activate(note);assert(!ws.leftSplit.collapsed&&ws.rightSplit.collapsed,'leaving MarginStudy did not restore the mixed prior layout');
-    p.activate(p.leaf);assert(ws.leftSplit.collapsed&&ws.rightSplit.collapsed,'returning to MarginStudy did not hide host sidebars');ws.rightSplit.expand();p.activate(p.leaf);assert(!ws.rightSplit.collapsed,'repeat focus overrode a manually opened sidebar');
-    await p.view.onClose();p.view.unload();assert(!ws.leftSplit.collapsed&&ws.rightSplit.collapsed,'closing or unloading did not restore the previous sidebar states');assert([...p.workspaceEvents.values()].every(listeners=>listeners.size===0),'sidebar visibility listener leaked after unload');
+    assert(!ws.leftSplit.collapsed&&ws.rightSplit.collapsed,'entering MarginStudy changed the mixed host sidebar state');
+    ws.leftSplit.collapse();ws.rightSplit.expand();
+    const note={getRoot:()=>ws.rootSplit};p.activate(note);
+    assert(ws.leftSplit.collapsed&&!ws.rightSplit.collapsed,'leaving MarginStudy overrode manual sidebar toggles');
+    p.activate(p.leaf);
+    assert(ws.leftSplit.collapsed&&!ws.rightSplit.collapsed,'refocusing MarginStudy overrode manual sidebar toggles');
+    await p.view.onClose();p.view.unload();
+    assert(ws.leftSplit.collapsed&&!ws.rightSplit.collapsed,'closing MarginStudy changed host sidebar states');
+    assert([...p.workspaceEvents.values()].every(listeners=>listeners.size===0),'floating composer listener leaked after unload');
   });
   await test('onOpen composes real native map, card board and reader while preserving independent sidebar ownership',async()=>{
     const p=await fresh();assert(p.view.getReader() instanceof DocumentReaderView,'static document reader not mounted');

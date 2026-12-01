@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 MarginStudyPlugin、StudyWorkspaceView、styles-workspace.css 与默认浏览器验收后端，零私有夹具依赖。
+ * [INPUT]: 依赖插件入口、启动与桌面宿主夹具、Obsidian app.css 和默认浏览器后端。
  * [OUTPUT]: 执行 OPT-STARTUP-01 收敛版 5 项二值断言（A1–A5），支持输出 JSON 证据并按全部通过与否返回退出码。
- * [POS]: 常驻公开验收套件 startup-behavior，验证冷启不抢焦点、自然恢复不盖主页、主动入口完整、非激活不藏左栏与自动备份不回归。
+ * [POS]: 公开门禁验证启动、工作区入口、宿主栏与窗口控件、每日自动备份。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "./ego-harness.mjs";
+import { loadRealObsidianAppCss } from "./obsidian-app-css.mjs";
+import { runHostChromeAcceptance } from "./startup-host-chrome.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const project = await realpath(resolve(here, "../.."));
@@ -27,6 +29,7 @@ const fixtureSource = `
 import { Menu, TFile } from "obsidian";
 import MarginStudyPlugin from "${project}/src/main";
 import { StudyWorkspaceView, VIEW_TYPE_STUDY_WORKSPACE } from "${project}/src/workspace/studyWorkspace";
+import { mountHostChrome } from "./startup-host-chrome";
 import { todayStr } from "${project}/src/srs";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
@@ -52,6 +55,7 @@ interface SyntheticLeaf {
 }
 
 async function createStartupHarness(options: {
+  hideHostTabBar?: boolean;
   backupEnabled?: boolean;
   lastBackup?: string;
   replaceNativeReader?: boolean;
@@ -212,6 +216,7 @@ async function createStartupHarness(options: {
       setActiveLeaf(next: SyntheticLeaf) {
         this.activeLeaf = next;
         for (const leaf of leaves) leaf.containerEl.classList.toggle("mod-active", leaf === next);
+        triggerWorkspaceEvent("active-leaf-change", next);
       },
     },
   };
@@ -220,6 +225,7 @@ async function createStartupHarness(options: {
   pluginRef.current = plugin;
   (plugin as any).disk = {
     settings: {
+      ...(options.hideHostTabBar === undefined ? {} : { hideHostTabBar: options.hideHostTabBar }),
       backupEnabled: options.backupEnabled ?? false,
       lastBackup: options.lastBackup ?? "",
       replaceNativeReader: options.replaceNativeReader ?? false,
@@ -543,44 +549,6 @@ async function runCheck(id: string, name: string, fn: () => Promise<Record<strin
     return { ribbonHome, commandHome, ribbonDoc, contextMenu };
   }));
 
-  // A4: 非激活不藏左栏
-  results.push(await runCheck("A4", "非激活不藏左栏", async () => {
-    fixturesHost.replaceChildren();
-    const workspace = document.createElement("div");
-    workspace.className = "workspace";
-    const ribbon = document.createElement("div");
-    ribbon.className = "workspace-ribbon";
-    ribbon.style.display = "flex";
-    ribbon.textContent = "Ribbon";
-    const tabs = document.createElement("div");
-    tabs.className = "workspace-tabs";
-    const mdLeaf = document.createElement("div");
-    mdLeaf.className = "workspace-leaf mod-active";
-    mdLeaf.innerHTML = '<div class="workspace-leaf-content"><div class="view-content">Markdown</div></div>';
-    const studyLeaf = document.createElement("div");
-    studyLeaf.className = "workspace-leaf";
-    studyLeaf.innerHTML = '<div class="workspace-leaf-content"><div class="view-content ms-study-workspace">Study</div></div>';
-    tabs.append(mdLeaf, studyLeaf);
-    workspace.append(ribbon, tabs);
-    fixturesHost.append(workspace);
-    await frame();
-
-    const backgroundDisplay = getComputedStyle(ribbon).display;
-    const backgroundRibbonWidth = getComputedStyle(workspace).getPropertyValue("--ribbon-width").trim();
-    mdLeaf.classList.remove("mod-active");
-    studyLeaf.classList.add("mod-active");
-    await frame();
-    const activeDisplay = getComputedStyle(ribbon).display;
-    const activeRibbonWidth = getComputedStyle(workspace).getPropertyValue("--ribbon-width").trim();
-    fixturesHost.replaceChildren();
-
-    const details = { backgroundDisplay, backgroundRibbonWidth, activeDisplay, activeRibbonWidth };
-    if (backgroundDisplay === "none" || backgroundRibbonWidth === "0px" || activeDisplay !== "none" || activeRibbonWidth !== "0px") {
-      throw new Error("A4 failed: " + JSON.stringify(details));
-    }
-    return details;
-  }));
-
   // A5: 每日备份不回归
   results.push(await runCheck("A5", "每日备份不回归", async () => {
     const today = todayStr();
@@ -626,12 +594,28 @@ async function runCheck(id: string, name: string, fn: () => Promise<Record<strin
     return details;
   }));
 
-  return {
-    passed: results.every(r => r.passed),
-    passedCount: results.filter(r => r.passed).length,
-    totalCount: results.length,
-    results,
+  return results;
+};
+(window as any).mountHostChrome = async (windows: boolean, hideHostTabBar?: boolean) => {
+  await (window as any).hostChrome?.dispose();
+  const h = await createStartupHarness({ hideHostTabBar });
+  const note = h.makeLeaf("markdown");
+  h.app.workspace.setActiveLeaf(note);
+  await h.plugin.onload();
+  h.plugin.store.setStudyInterface("set-1", "traditional");
+  await h.plugin.openStudyWorkspace(h.alpha);
+  const study = h.app.workspace.activeLeaf;
+  const chrome = mountHostChrome(fixturesHost, h.app.workspace, study, note, windows);
+  (window as any).hostChrome = {
+    ...chrome,
+    setInterface: (mode: "scenes" | "traditional") => {
+      h.plugin.store.setStudyInterface("set-1", mode);
+      study.view.refresh(true);
+    },
+    toggleCleanView: () => study.view.toggleCleanView(),
+    dispose: async () => { chrome.dispose(); await h.dispose(); },
   };
+  await frame();
 };
 (window as any).ready = true;
 `;
@@ -639,6 +623,9 @@ async function runCheck(id: string, name: string, fn: () => Promise<Record<strin
 try {
   await writeFile(join(temporary, "obsidian-fixture.ts"), (await readFile(join(workspaceDir, "obsidian-fixture.txt"), "utf8")).replaceAll("__PROJECT__", project));
   await writeFile(join(temporary, "startup-fixture.ts"), fixtureSource);
+  await writeFile(join(temporary, "startup-host-chrome.ts"), await readFile(join(here, "startup-host-chrome.txt")));
+  const { css: appCss, ...obsidianCss } = await loadRealObsidianAppCss();
+  await writeFile(join(temporary, "obsidian-app.css"), appCss);
   for (const name of ["fakePdf", "fakeMammoth"]) {
     await writeFile(join(temporary, name + ".ts"), await readFile(join(project, "src/documents/acceptance-fixtures", name + ".txt"), "utf8"));
   }
@@ -656,7 +643,7 @@ try {
   await writeFile(join(temporary, "styles.css"), styles.join("\n"));
   await writeFile(
     join(temporary, "index.html"),
-    '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-STARTUP-01 acceptance</title><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;height:100%}#fixtures{height:100vh;width:100vw}.workspace-leaf{height:100%;width:100%}.test-item-view{height:100%;width:100%;display:flex;flex-direction:column}.test-item-view>.view-content{height:100%;width:100%;overflow:hidden}</style><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
+    '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-STARTUP-01 acceptance</title><link id="obsidian-host-css" rel="stylesheet" href="/obsidian-app.css" media="not all"><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;height:100%}#fixtures{height:100vh;width:100vw}.workspace-leaf{height:100%;width:100%}.test-item-view{height:100%;width:100%;display:flex;flex-direction:column}.test-item-view>.view-content{height:100%;width:100%;overflow:hidden}</style><link rel="stylesheet" href="/host-chrome.css"><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
   );
 
   await build({
@@ -678,7 +665,8 @@ try {
     }],
   });
 
-  const allowed = new Set(["index.html", "fixture.js", "styles.css"]);
+  await writeFile(join(temporary, "host-chrome.css"), await readFile(join(here, "startup-host-chrome.css")));
+  const allowed = new Set(["index.html", "fixture.js", "styles.css", "obsidian-app.css", "host-chrome.css"]);
   const server = createServer(async (req, res) => {
     const name = new URL(req.url, "http://127.0.0.1").pathname.slice(1) || "index.html";
     if (!allowed.has(name)) { res.statusCode = 404; res.end(); return; }
@@ -694,7 +682,14 @@ try {
     await browser("set", "viewport", "1280", "800");
     await browser("open", `http://127.0.0.1:${server.address().port}`);
     await browser("wait", "--fn", "window.ready === true");
-    const report = JSON.parse((await browser("eval", "window.runAll()")).stdout);
+    const results = JSON.parse((await browser("eval", "window.runAll()")).stdout);
+    results.splice(3, 0, await runHostChromeAcceptance(browser, obsidianCss));
+    const report = {
+      passed: results.every((item) => item.passed),
+      passedCount: results.filter((item) => item.passed).length,
+      totalCount: results.length,
+      results,
+    };
 
     if (outPath) {
       await mkdir(dirname(outPath), { recursive: true });

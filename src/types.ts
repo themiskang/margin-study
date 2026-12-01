@@ -467,7 +467,7 @@ export interface MarginStudySettings {
 
 export const DEFAULT_SETTINGS: MarginStudySettings = {
   diagnosticNoPersist: false,
-  hideHostTabBar: true,
+  hideHostTabBar: false,
   colors: ["#ffd54f", "#ff8a80", "#80cbc4", "#9fa8da", "#ce93d8", "#a5d6a7"],
   defaultColor: "#ffd54f",
   scale: 1.4,

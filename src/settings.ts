@@ -28,8 +28,8 @@ export class MarginStudySettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("隐藏宿主标签栏")
-      .setDesc("学习工作区激活时隐藏 Obsidian 标签栏。")
-      .addToggle(toggle => toggle.setValue(s.hideHostTabBar ?? true).onChange(value => {
+      .setDesc("学习工作区激活时隐藏 Obsidian 标签栏与左侧功能区。")
+      .addToggle(toggle => toggle.setValue(s.hideHostTabBar ?? false).onChange(value => {
         s.hideHostTabBar = value;
         document.querySelectorAll<HTMLElement>(".ms-study-workspace").forEach(root => {
           root.dataset.hideHostTabBar = String(value);

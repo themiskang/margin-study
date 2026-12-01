@@ -81,7 +81,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
     setting("settings.local-cli-token", "本地令牌", "复制或重新生成本地连接令牌", ["本地令牌", "token"]),
     setting("settings.local-cli-write", "允许本地写入", "允许本机持令牌的程序整理卡片", ["本地写入", "整理"]),
   ] : []),
-  setting("settings.hide-host-tab-bar", "隐藏宿主标签栏", "学习工作区激活时隐藏 Obsidian 标签栏", ["宿主标签", "标签栏", "hideHostTabBar"]),
+  setting("settings.hide-host-tab-bar", "隐藏宿主标签栏", "学习工作区激活时隐藏 Obsidian 标签栏与左侧功能区", ["宿主标签", "标签栏", "左侧功能区", "hideHostTabBar"]),
   setting("settings.ink-prediction", "手写笔迹预测", "根据手写速度预测一帧笔迹，松笔后只保留真实笔迹", ["手写预测", "笔迹预测", "ink prediction", "handwriting prediction", "inkPrediction"]),
   setting("settings.colors", "标注颜色", "编辑可选的标注颜色列表", ["标注颜色", "颜色", "colors"]),
   setting("settings.default-color", "默认标注颜色", "选择新标注使用的默认颜色", ["默认颜色", "默认标注颜色"]),

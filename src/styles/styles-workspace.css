@@ -1,5 +1,5 @@
 /*
- * [INPUT]: studyWorkspace.ts 输出的工作区和主页类名，以及宿主主题变量。
+ * [INPUT]: 工作区和主页类名、宿主栏设置与 Obsidian 窗口变量。
  * [OUTPUT]: 工作区和主页样式。窄窗主页导航换行保留入口。顶栏读取滚动状态，分栏控件读取底栏净空，传统复习侧栏使用局部配色。
  * [POS]: 工作区视觉层，与阅读和复习样式并列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -50,6 +50,13 @@
   isolation:isolate;container-type:inline-size;
 }
 .ms-study-workspace.is-focused-stage {position:fixed;inset:0;z-index:150;width:100vw;height:100vh;}
+/* 保留无边框宿主的窗口控件和拖曳区。 */
+body.is-hidden-frameless:not(.is-mobile,.is-fullscreen) > .ms-study-workspace.is-focused-stage {
+  top:var(--header-height,40px);height:auto;z-index:calc(var(--layer-popover,30) - 5);
+}
+body.is-hidden-frameless:not(.is-mobile,.is-fullscreen):has(.workspace-leaf.mod-active .ms-study-workspace, > .ms-study-workspace.is-focused-stage) .notice-container {
+  top:max(22px,var(--header-height,40px));
+}
 body:not(.is-mobile):has(.status-bar) .workspace-leaf.mod-active .ms-study-workspace:not(.is-focused-stage) {height:calc(100% - 28px);}
 .ms-study-workspace.has-scene-header .ms-workspace-body { margin-top:19px; }
 .ms-workspace-toolbar {
@@ -153,6 +160,7 @@ body:not(.theme-light):not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace 
 .ms-study-workspace button.ms-native-text-tool:hover {background:var(--ms-top-hover-bg,var(--background-modifier-hover));color:var(--ms-top-text,var(--text-normal));box-shadow:none;}
 .ms-study-workspace button.ms-native-text-tool.is-active {color:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 50%,var(--text-normal));background:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 16%,transparent);}
 .ms-native-tool-divider {height:18px;border-left:1px solid var(--ms-top-border,var(--background-modifier-border,var(--ms-workspace-border)));margin:0 1px;flex:none;}
+.ms-study-workspace button.ms-exit-focus {flex:none;width:max-content;padding-inline:8px;color:var(--ms-top-text,var(--text-normal));border:1px solid var(--ms-top-btn-border,var(--background-modifier-border));}
 .ms-workspace-spacer {flex:1;min-width:0;}
 .ms-workspace-body {display:flex;flex:1;min-width:0;min-height:0;position:relative;overflow:hidden;}
 .ms-workspace-library {order:0;display:flex;flex-direction:column;width:var(--ms-library-width,206px);min-width:0;flex:none;background:#fafafa;}
@@ -510,12 +518,18 @@ body:not(.theme-light):not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace 
   .ms-study-home-screen .ms-study-home-footer-bottom button.ms-study-home-footer-icon {flex:none;width:28px;height:28px;min-height:28px;padding:4px;}
   .ms-study-home-screen > .ms-native-popover-head,.ms-study-home-screen > .ms-study-home-sections,.ms-study-home-screen > .ms-native-menu-row {grid-column:1;margin-inline:12px;}.ms-study-home-screen > .ms-native-popover-head {height:auto;min-height:44px;flex-wrap:wrap;align-items:center;row-gap:6px;padding:6px 0;box-sizing:border-box;}.ms-study-home-screen > .ms-native-popover-head strong {font-size:17px;line-height:28px;padding-right:36px;white-space:nowrap;}.ms-study-home-screen .ms-native-popover-head>button[aria-label="关闭工具面板"] {top:5px;right:0;transform:none;}.ms-study-home-screen > .ms-native-menu-row {width:calc(100% - 24px);}.ms-study-home-screen .ms-study-home-header-tools {position:static;inset:auto;display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0;flex:1 0 100%;pointer-events:auto;}.ms-study-home-screen .ms-study-home-header-tools>* {position:static;flex:0 0 auto;min-width:0;max-width:none;}.ms-study-home-screen .ms-study-home-header-tools select.ms-study-home-filter:nth-of-type(n) {width:auto;min-width:max-content;height:28px;padding-inline:6px;font-size:12px;}.ms-study-home-screen .ms-study-home-header-tools button.ms-study-home-select {width:auto;padding-inline:6px;font-size:12px;white-space:nowrap;}.ms-study-home-screen .ms-study-home-header-tools button.ms-study-home-create {margin-left:auto;flex:0 0 30px;width:30px;height:30px;min-height:30px;padding:0;font-size:0;}.ms-study-home-screen .ms-study-home-header-tools button.ms-study-home-create::before {content:"+";font-size:18px;line-height:1;}.ms-study-home-screen .ms-study-home-header-tools button.ms-study-home-search-button {flex:0 0 28px;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;}.ms-study-home-screen .ms-study-home-header-tools button.ms-study-home-search-button svg {position:static;}.ms-study-home-screen .ms-study-home-header-tools input.ms-study-home-search {position:absolute;left:0;right:0;top:calc(100% + 4px);width:100%;max-width:none;z-index:5;}.ms-study-home-screen [data-home-group] {gap:8px;}.ms-study-home-screen [data-home-group]:has(.ms-study-home-card) + [data-home-group] {margin-top:8px;}.ms-study-home-screen .ms-study-home-cover {min-height:0;}.ms-study-home-screen .ms-study-home-cover-doc,.ms-study-home-screen .ms-study-home-cover-map {padding:4px 8px;gap:1px;}.ms-study-home-screen .ms-study-home-cover-chips {margin-top:0;}.ms-study-home-screen .ms-study-home-item {padding:2px 8px 4px;gap:1px 4px;}.ms-study-home-screen .ms-study-home-card .ms-native-menu-row {padding:2px 4px!important;min-height:22px;}.ms-study-home-screen .ms-study-home-meta-row {padding-top:0;}.ms-study-home-screen input.ms-study-home-category {height:20px;padding:1px 5px;}.ms-study-home-screen .ms-study-home-create-options {margin:6px 12px 8px;padding:4px 6px;gap:4px;}.ms-study-home-screen .ms-study-home-create-options .ms-study-home-quick-action {min-height:26px;padding:3px 8px!important;}}
 .ms-study-home-sections {display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1.25fr) minmax(0,.95fr);align-items:start;}
-body:has(.workspace-leaf.mod-active .ms-study-workspace) .workspace {--ribbon-width:0px;}
-body:has(.workspace-leaf.mod-active .ms-study-workspace) .workspace-ribbon {display:none!important;}
+body:has(.workspace-leaf.mod-active .ms-study-workspace[data-hide-host-tab-bar=true]) .workspace {--ribbon-width:0px;}
+body:has(.workspace-leaf.mod-active .ms-study-workspace[data-hide-host-tab-bar=true]) .workspace-ribbon {display:none!important;}
 /* Obsidian adds a second view header and a taller tab strip. Keep its window
    controls while aligning this workspace to the native window coordinates. */
 body:not(.is-mobile) .workspace-leaf-content:has(> .ms-study-workspace) > .view-header {display:none!important;}
 .workspace-tabs:has(.workspace-leaf.mod-active .ms-study-workspace[data-hide-host-tab-bar=true]) > .workspace-tab-header-container {display:none!important;}
+/* 隐藏标签栏后仍为无边框宿主保留标题区。 */
+body.is-hidden-frameless:not(.is-mobile,.is-fullscreen) .workspace-tabs.mod-top:has(.workspace-leaf.mod-active .ms-study-workspace[data-hide-host-tab-bar=true])::before {
+  content:"";flex:0 0 var(--header-height,40px);background:var(--titlebar-background);
+  margin-left:var(--frame-left-space,0px);margin-right:var(--frame-right-space,0px);
+  -webkit-app-region:drag;
+}
 .ms-study-home-section+ .ms-study-home-section {border-left:1px solid var(--background-modifier-border);}
 @media (max-width:700px) {.ms-study-home-sections {grid-template-columns:minmax(0,1fr);}.ms-study-home-section+ .ms-study-home-section {border-left:0;}}
 .ms-study-home-section h3 {margin:8px 16px 6px;font-size:13px;font-weight:600;letter-spacing:.02em;color:var(--ms-home-text-secondary);}
@@ -1171,7 +1185,9 @@ body.theme-dark:not(.ms-theme-dark) .ms-study-workspace[data-reading-theme][data
 .ms-study-workspace button.ms-clean-view-handle { background:var(--ms-bottom-handle-bg); box-shadow:none; }
 .ms-study-workspace button.ms-clean-view-handle:hover,.ms-clean-view-handle:hover,.ms-study-workspace button.ms-clean-view-handle:active,.ms-clean-view-handle:active { background:var(--ms-bottom-handle-hover-bg); box-shadow:none; }
 .ms-study-workspace button.ms-clean-view-handle:focus-visible,.ms-clean-view-handle:focus-visible { outline:2px solid var(--ms-bottom-focus-ring); outline-offset:2px; }
-.is-clean-view .ms-workspace-toolbar,
+.is-clean-view:not(.is-focused-stage) .ms-workspace-toolbar,
+.is-clean-view.is-focused-stage .ms-workspace-toolbar > :not(.ms-exit-focus,.ms-workspace-toolbar-top),
+.is-clean-view.is-focused-stage .ms-workspace-toolbar-top > :not(.ms-exit-focus),
 .is-clean-view .ms-workspace-library,
 .is-clean-view .ms-workspace-splitter-library,
 .is-clean-view .ms-workspace-floating-actions,
@@ -1180,6 +1196,7 @@ body.theme-dark:not(.ms-theme-dark) .ms-study-workspace[data-reading-theme][data
 .is-clean-view .ms-workspace-splitter-auxiliary,
 .is-clean-view .ms-workspace-auxiliary,
 .is-clean-view .ms-bottom-capsule-shell { display:none !important; }
+.ms-study-workspace.is-clean-view.is-focused-stage .ms-workspace-toolbar {justify-content:flex-start;height:auto;min-height:0;}
 .ms-study-workspace.is-clean-view .ms-workspace-reader.has-document-navigation { grid-template-rows:38px minmax(0,1fr); }
 .ms-study-workspace.is-clean-view .ms-workspace-reader.has-document-navigation > .ms-workspace-reader-tab-row { height:38px; padding-top:6px; box-sizing:border-box; }
 .is-clean-view .ms-study-workspace button.ms-workspace-attachment-capsule,

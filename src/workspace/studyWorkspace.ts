@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件和本地文档选择器。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、本地文档选择器与浮动输入框守卫。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调工作区导航、菜单和辅助面板。顶栏维护边缘滚动状态。底栏测量提供阅读区与分栏净空。
+ * [POS]: 协调工作区导航、菜单和辅助面板。专注时移动视图并提供退出按钮。底栏测量提供阅读区与分栏净空。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -10,7 +10,7 @@ import { setNativeIcon } from "./nativeIcons";
 import { builtinSceneTemplates, installableSceneTemplateIds } from "./scenes";
 import { openVocabularyLookup } from "../vocabulary/view";
 import { clearOcrBuffer } from "../ocr/ocr";
-import { useStudySidebarSpace } from "./hostSidebars";
+import { hideFloatingClaudianWhileStudying } from "./hostSidebars";
 import { DocumentNavigation, documentNavigationTabs } from "./documentNavigation";
 import { appendPageReferences, cleanupCreatedPageCollection, createMergePageCollection, parsePageRange, readPageCollection, recreatePageCollection, restorePageCollectionSnapshot } from "../documents/pageCollection";
 import type { PageReferenceInput } from "../documents/pageCollection";
@@ -111,7 +111,7 @@ export class StudyWorkspaceView extends ItemView {
   private readerTabRow!: HTMLElement;
   private documentNavigation: DocumentNavigation | null = null;
   private tabResize: ResizeObserver | null = null;
-  private releaseHostSidebars: (() => void) | null = null;
+  private releaseFloatingClaudianGuard: (() => void) | null = null;
   private mapPane!: HTMLElement;
   private mapHost!: HTMLElement;
   private fixedViewsHost!: HTMLElement;
@@ -266,7 +266,7 @@ export class StudyWorkspaceView extends ItemView {
     this.plugin.studyWorkspace = this;
     this.root = this.contentEl ?? this.containerEl.children[1] as HTMLElement;
     this.root.replaceChildren(); this.root.classList.add("ms-study-workspace");
-    this.root.dataset.hideHostTabBar = String(this.plugin.store.settings.hideHostTabBar ?? true);
+    this.root.dataset.hideHostTabBar = String(this.plugin.store.settings.hideHostTabBar ?? false);
     this.toolbar = el("header", { class: "ms-workspace-toolbar", "aria-label": "学习工作区" });
     this.body = el("div", { class: "ms-workspace-body" });
     this.library = el("aside", { class: "ms-workspace-library", "aria-label": "学习集文档" });
@@ -427,8 +427,8 @@ export class StudyWorkspaceView extends ItemView {
       event.preventDefault(); void this.importFileList([...event.dataTransfer.files]);
     });
     this.showEmptyReader(); this.applyLayout(); this.refresh(true);
-    this.releaseHostSidebars = useStudySidebarSpace(this.app.workspace, this.leaf);
-    this.register(() => { this.releaseHostSidebars?.(); this.releaseHostSidebars = null; });
+    this.releaseFloatingClaudianGuard = hideFloatingClaudianWhileStudying(this.app.workspace, this.leaf);
+    this.register(() => { this.releaseFloatingClaudianGuard?.(); this.releaseFloatingClaudianGuard = null; });
     const initial = this.app.vault.getAbstractFileByPath(this.state.activePath ?? this.state.tabs[0]?.path ?? "");
     if (initial instanceof TFile && supported(initial)) await this.openFile(initial);
   }
@@ -440,7 +440,7 @@ export class StudyWorkspaceView extends ItemView {
     if (this.bottomLayoutRaf !== null) { window.cancelAnimationFrame(this.bottomLayoutRaf); this.bottomLayoutRaf = null; }
     this.closePageDialog?.();
     this.captureReader(); this.closed = true;
-    this.releaseHostSidebars?.(); this.releaseHostSidebars = null;
+    this.releaseFloatingClaudianGuard?.(); this.releaseFloatingClaudianGuard = null;
     this.tabResize?.disconnect(); this.tabResize = null;
     this.plugin.store.saveWorkspaceState(this.getState());
     if(this.focusedStage)this.toggleFocus(false);
@@ -871,7 +871,12 @@ export class StudyWorkspaceView extends ItemView {
     followButton.append(el("span",{class:"ms-workspace-follow-selection-label",text:"跟着选中"}),followChevron);
     followButton.addEventListener("click",()=>this.openExcerptDestinationMenu(followButton));
     context.append(favoritesButton, searchButton);
+    const exitFocus = this.focusedStage
+      ? el("button", { type: "button", class: "ms-native-text-tool ms-exit-focus", text: "退出专注（Esc）" })
+      : null;
+    exitFocus?.addEventListener("click", () => this.toggleFocus());
     if(sceneHeader){
+      if (exitFocus) this.toolbar.append(exitFocus);
       this.toolbar.append(context);this.toolbar.append(followButton);
       context.addEventListener("scroll", () => this.syncTopContextOverflow(context), { passive: true });
       context.addEventListener("focusin", ({ target }) => {
@@ -894,6 +899,7 @@ export class StudyWorkspaceView extends ItemView {
       this.toolbar.append(button);
     }else{
       const topRow=el("div",{class:"ms-workspace-toolbar-top"});
+      if (exitFocus) topRow.append(exitFocus);
       topRow.append(context,followButton);
       this.toolbar.append(topRow);
       const main = el("div", { class: "ms-native-main-tools" });
@@ -917,7 +923,7 @@ export class StudyWorkspaceView extends ItemView {
         selectTool("scan","区域摘录","region"),selectTool("between-horizontal-start","留白","extend"),divider(),pen,
         tool("type","文字批注",()=>this.readerAction("文字批注")),tool("image","插入图片批注",()=>this.readerAction("插入图片批注")),divider(),
         el("span",{class:"ms-workspace-spacer"}),
-        tool(this.focusedStage?"minimize":"scan-line","专注工作区",()=>this.toggleFocus(),this.focusedStage),
+        ...(!this.focusedStage ? [tool("scan-line","专注工作区",()=>this.toggleFocus(),false)] : []),
         tool("columns","双文对照",()=>{if(this.reader instanceof ReaderView)this.reader.compare((file,sync)=>this.openMobileComparison(file,sync));else new Notice("请先打开 PDF 文档");}),
         tool("file-search","文档内搜索",()=>this.openReaderSearch()),
         tool("scan-text","识别当前扫描页",()=>{if(this.reader instanceof ReaderView)void this.reader.recognizeCurrentPage();else new Notice("请先打开 PDF 文档");}),

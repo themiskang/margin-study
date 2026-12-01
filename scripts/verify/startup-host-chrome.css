@@ -1,0 +1,33 @@
+/*
+ * [INPUT]: 启动行为验收的桌面宿主 DOM。
+ * [OUTPUT]: 模拟原生交通灯与无本机 Obsidian 的宿主外壳。
+ * [POS]: A4 夹具样式，随验收加载。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+.host-chrome-fixture .workspace-leaf[hidden] { display:none; }
+.host-chrome-fixture .titlebar { display:flex; }
+.host-chrome-fixture .fixture-traffic-lights {
+  display:flex;position:fixed;inset:8px auto auto 8px;z-index:var(--layer-popover);
+  gap:6px;align-items:center;
+}
+.host-chrome-fixture .fixture-traffic-lights .titlebar-button {
+  width:16px;height:16px;padding:0;justify-content:center;
+}
+
+/* 公共 CI 无 Obsidian 安装时，保留宿主栏与窗口控件的最小几何。 */
+.fixture-host-css-fallback {
+  --header-height:40px;--layer-popover:30;--layer-notice:60;
+  --ribbon-width:44px;--frame-left-space:80px;--frame-right-space:126px;
+}
+.fixture-host-css-fallback .host-chrome-fixture :is(.workspace,.horizontal-main-container,.workspace-split,.workspace-tabs,.workspace-tab-container) { display:flex;min-height:0;min-width:0;flex:1; }
+.fixture-host-css-fallback .host-chrome-fixture,
+.fixture-host-css-fallback .host-chrome-fixture .workspace-tabs { display:flex;flex-direction:column;height:100%; }
+.fixture-host-css-fallback .host-chrome-fixture .workspace-ribbon { width:var(--ribbon-width);display:flex; }
+.fixture-host-css-fallback .host-chrome-fixture .workspace-tab-header-container { display:flex;flex:none;height:var(--header-height);padding-inline:80px 126px;-webkit-app-region:drag; }
+.fixture-host-css-fallback .host-chrome-fixture .workspace-tab-header-container-inner { display:flex; }
+.fixture-host-css-fallback .host-chrome-fixture .workspace-tab-header { padding:8px; }
+.fixture-host-css-fallback .host-chrome-fixture .workspace-tab-header-spacer { flex:1;-webkit-app-region:drag; }
+.fixture-host-css-fallback .host-chrome-fixture .titlebar { position:fixed;inset:0 0 auto;height:39px;z-index:var(--layer-popover);pointer-events:none; }
+.fixture-host-css-fallback .host-chrome-fixture .titlebar .titlebar-button-container { position:absolute;inset:0 0 0 auto;display:flex;pointer-events:auto; }
+.fixture-host-css-fallback .host-chrome-fixture .titlebar .titlebar-button { width:42px;display:grid;place-items:center; }
+.fixture-host-css-fallback .host-chrome-fixture .notice-container { position:fixed;top:22px;inset-inline-end:0;z-index:var(--layer-notice);padding:10px; }
