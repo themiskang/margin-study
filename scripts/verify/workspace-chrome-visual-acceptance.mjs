@@ -2635,6 +2635,83 @@ async function initWorkspace() {
         afterCapsuleRestored,
     };
   },
+
+  setCleanViewMode: async (enabled: boolean, withHandwritingPen = false) => {
+    const { view, root } = activeCtx;
+    if (withHandwritingPen) {
+      if ((view as any).isCleanView?.()) {
+        (view as any).setCleanView(false);
+        await frame();
+      }
+      await (window as any).__chromeApi.selectBottomScene("handwriting", true);
+      await frame();
+    }
+    (view as any).setCleanView?.(enabled);
+    root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    await frame();
+    await frame();
+    const strip = root.querySelector<HTMLElement>(".ms-clean-pen-strip");
+    const handle = root.querySelector<HTMLElement>(".ms-clean-view-handle");
+    const pressedPen = strip?.querySelector<HTMLButtonElement>('.ms-clean-pen-action[aria-pressed="true"]') ?? null;
+    const unpressedPen = strip?.querySelector<HTMLButtonElement>('.ms-clean-pen-action:not([aria-pressed="true"])') ?? null;
+    return {
+      cleanView: root.classList.contains("is-clean-view"),
+      handleVisible: !!handle && getComputedStyle(handle).display !== "none" && handle.getBoundingClientRect().width > 0,
+      stripVisible: !!strip && !strip.hidden && getComputedStyle(strip).display !== "none" && strip.getBoundingClientRect().width > 0,
+      hasPressedPen: !!pressedPen,
+      hasUnpressedPen: !!unpressedPen,
+    };
+  },
+
+  measureCleanHandle: async () => {
+    const root = activeCtx.root as HTMLElement;
+    const query = () => root.querySelector<HTMLElement>(".ms-clean-view-handle");
+    let handle = query();
+    if (!handle) return null;
+    await frame();
+    const settleDeadline = performance.now() + 220;
+    for (;;) {
+      handle = query();
+      if (!handle) return null;
+      const animations = handle.getAnimations ? handle.getAnimations() : [];
+      if (animations.length && performance.now() < settleDeadline) {
+        await Promise.all(animations.map((a) => a.finished.catch(() => {})));
+        await frame();
+        continue;
+      }
+      const probe = getComputedStyle(handle);
+      if (probe.backgroundColor.startsWith("oklab(") && performance.now() < settleDeadline) {
+        await wait(24);
+        await frame();
+        continue;
+      }
+      break;
+    }
+    const span = handle.querySelector<HTMLElement>(":scope > span");
+    const cs = getComputedStyle(handle);
+    const spanCs = span ? getComputedStyle(span) : null;
+    const handleBg = effectiveBackground(handle);
+    const parentBg = handle.parentElement ? effectiveBackground(handle.parentElement) : handleBg;
+    const barColor = spanCs ? parseColor(spanCs.backgroundColor) : null;
+    const barRatio = barColor ? Number(contrastRatio(barColor, handleBg).toFixed(2)) : 0;
+    const outlineColor = parseColor(cs.outlineColor);
+    const outlineOffset = parseFloat(cs.outlineOffset || "0") || 0;
+    const outlineBg = outlineOffset < 0 ? handleBg : parentBg;
+    const outlineRatio = outlineColor && cs.outlineStyle !== "none" ? Number(contrastRatio(outlineColor, outlineBg).toFixed(2)) : 0;
+    return {
+      ownBg: cs.backgroundColor,
+      handleEffectiveBg: handleBg.raw,
+      barBg: spanCs?.backgroundColor || "",
+      barRatio,
+      outlineColor: cs.outlineColor,
+      outlineStyle: cs.outlineStyle,
+      outlineRatio,
+      matchesHover: handle.matches(":hover"),
+      matchesActive: handle.matches(":active"),
+      matchesFocusVisible: handle.matches(":focus-visible"),
+      cleanView: root.classList.contains("is-clean-view"),
+    };
+  },
 };
 
 (window as any).__ready = true;
@@ -3505,6 +3582,201 @@ try {
   const bottomVarFollow = await evalJson("window.__chromeApi.checkBottomVariableFollow()");
   const bottomDyeIsolation = await evalJson("window.__chromeApi.checkBottomTokenDyeIsolation()");
 
+  // ---- Permanent R2-UI-03 Rework Guards (B6 / B7 / B8) ----
+  const allHostThemes = ["light-normal", "dark-low-contrast", "high-contrast"];
+  const allReadingThemes = ["white", "sepia", "gray", "dark", "green"];
+
+  async function measureCleanPenTarget(selector, index) {
+    const center = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(selector)}, ${index})`);
+    if (!center) return { missing: true, selector, passed: false };
+
+    await browser("mouse", "move", "200", "200");
+    await browser("eval", "document.activeElement?.blur?.()");
+    const normal = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+
+    const prep = await evalJson(`window.__chromeApi.focusTopTargetPredecessor(${JSON.stringify(selector)}, ${index})`);
+    let focusVisible = null;
+    if (prep.hasPrev) {
+      for (let step = 0; step < 8; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+        if (focusVisible?.matchesFocusVisible) break;
+      }
+    } else {
+      await browser("eval", "document.activeElement?.blur?.()");
+      for (let step = 0; step < 8; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+        if (focusVisible?.matchesFocusVisible) break;
+      }
+    }
+    if (!focusVisible?.matchesFocusVisible) {
+      await browser("press", "Tab");
+      await browser("eval", `document.querySelectorAll(${JSON.stringify(selector)})[${index}]?.focus?.()`);
+      focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+    }
+    await browser("eval", "document.activeElement?.blur?.()");
+
+    await browser("mouse", "move", String(center.x), String(center.y));
+    const hover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+
+    await browser("mouse", "down", "left");
+    const active = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+    await browser("mouse", "move", "200", "200");
+    await browser("mouse", "up", "left");
+
+    const normalOk = normal.ratio >= 4.5;
+    const hoverOk = hover.ratio >= 4.5;
+    const focusOk = focusVisible.ratio >= 4.5;
+    const activeOk = active.ratio >= 4.5;
+    const focusRingOk = focusVisible.matchesFocusVisible && focusVisible.outlineRatio >= 3.0;
+    const hoverBgChanged = hover.matchesHover && hover.ownBg !== normal.ownBg;
+    const activeMatched = active.matchesActive;
+    return {
+      selector,
+      normal,
+      hover,
+      focusVisible,
+      active,
+      focusRingOk,
+      hoverBgChanged,
+      activeMatched,
+      passed: normalOk && hoverOk && focusOk && activeOk && focusRingOk && hoverBgChanged && activeMatched,
+    };
+  }
+
+  async function measureCleanHandleAllStates() {
+    const center = await evalJson('window.__chromeApi.getTopTargetCenter(".ms-clean-view-handle", 0)');
+    if (!center) return { missing: true, passed: false };
+
+    await browser("mouse", "move", "200", "200");
+    await browser("eval", "document.activeElement?.blur?.()");
+    const normal = await evalJson("window.__chromeApi.measureCleanHandle()");
+
+    const prep = await evalJson('window.__chromeApi.focusTopTargetPredecessor(".ms-clean-view-handle", 0)');
+    let focusVisible = null;
+    if (prep.hasPrev) {
+      for (let step = 0; step < 8; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson("window.__chromeApi.measureCleanHandle()");
+        if (focusVisible?.matchesFocusVisible) break;
+      }
+    } else {
+      await browser("eval", "document.activeElement?.blur?.()");
+      for (let step = 0; step < 8; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson("window.__chromeApi.measureCleanHandle()");
+        if (focusVisible?.matchesFocusVisible) break;
+      }
+    }
+    if (!focusVisible?.matchesFocusVisible) {
+      await browser("press", "Tab");
+      await browser("eval", 'document.querySelector(".ms-clean-view-handle")?.focus?.()');
+      focusVisible = await evalJson("window.__chromeApi.measureCleanHandle()");
+    }
+    await browser("eval", "document.activeElement?.blur?.()");
+
+    await browser("mouse", "move", String(center.x), String(center.y));
+    const hover = await evalJson("window.__chromeApi.measureCleanHandle()");
+
+    await browser("mouse", "down", "left");
+    const active = await evalJson("window.__chromeApi.measureCleanHandle()");
+    await browser("mouse", "move", "200", "200");
+    await browser("mouse", "up", "left");
+
+    const barNormalOk = normal.barRatio >= 3.0;
+    const barHoverOk = hover.barRatio >= 3.0;
+    const barActiveOk = active.barRatio >= 3.0;
+    const focusRingOk = focusVisible.matchesFocusVisible && focusVisible.outlineRatio >= 3.0;
+    const hoverBgChanged = hover.matchesHover && hover.ownBg !== normal.ownBg;
+    const activeMatched = active.matchesActive;
+    return {
+      normal,
+      hover,
+      focusVisible,
+      active,
+      barNormalOk,
+      barHoverOk,
+      barActiveOk,
+      focusRingOk,
+      hoverBgChanged,
+      activeMatched,
+      passed: barNormalOk && barHoverOk && barActiveOk && focusRingOk && hoverBgChanged && activeMatched,
+    };
+  }
+
+  // B6: Clean pen strip 3 host themes x 5 reading themes (15 combos)
+  await browser("set", "viewport", "1440", "900");
+  const cleanPenInit = await evalJson("window.__chromeApi.setCleanViewMode(true, true)");
+  const bottomCleanPenResults = {};
+  for (const hostTheme of allHostThemes) {
+    for (const readingTheme of allReadingThemes) {
+      const key = `${hostTheme}/${readingTheme}`;
+      await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(hostTheme)})`);
+      await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(readingTheme)})`);
+      const unpressed = await measureCleanPenTarget('.ms-clean-pen-strip .ms-clean-pen-action:not([aria-pressed="true"])', 0);
+      const pressed = await measureCleanPenTarget('.ms-clean-pen-strip .ms-clean-pen-action[aria-pressed="true"]', 0);
+      bottomCleanPenResults[key] = {
+        unpressed,
+        pressed,
+        passed: Boolean(cleanPenInit.stripVisible && unpressed.passed && pressed.passed),
+      };
+    }
+  }
+
+  // B7: Clean view handle (normal mode + .is-clean-view) x 15 combos
+  const bottomCleanHandleResults = { normal: {}, clean: {} };
+  for (const mode of ["normal", "clean"]) {
+    const modeInit = await evalJson(`window.__chromeApi.setCleanViewMode(${mode === "clean"}, false)`);
+    for (const hostTheme of allHostThemes) {
+      for (const readingTheme of allReadingThemes) {
+        const key = `${hostTheme}/${readingTheme}`;
+        await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(hostTheme)})`);
+        await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(readingTheme)})`);
+        const sample = await measureCleanHandleAllStates();
+        bottomCleanHandleResults[mode][key] = {
+          modeInit,
+          ...sample,
+          passed: Boolean(modeInit.handleVisible && sample.passed),
+        };
+      }
+    }
+  }
+  await evalJson("window.__chromeApi.setCleanViewMode(false, false)");
+
+  // B8: High-contrast host + gray reading theme, all 4 scenes selected tab real Tab :focus-visible ring >= 3.0:1
+  await evalJson('window.__chromeApi.setTheme("high-contrast")');
+  await evalJson('window.__chromeApi.setReadingTheme("gray")');
+  const bottomHighContrastGrayTabs = {};
+  for (const sceneId of bottomScenes) {
+    await evalJson(`window.__chromeApi.selectBottomScene(${JSON.stringify(sceneId)}, false)`);
+    await browser("mouse", "move", "200", "200");
+    await browser("eval", "document.activeElement?.blur?.()");
+    const tabSel = `.ms-bottom-scene-tab[data-scene-id="${sceneId}"][aria-selected="true"]`;
+    const prep = await evalJson(`window.__chromeApi.focusTopTargetPredecessor(${JSON.stringify(tabSel)}, 0)`);
+    let focusVisible = null;
+    let usedRealTab = false;
+    if (prep.found) {
+      if (!prep.hasPrev) await browser("eval", "document.activeElement?.blur?.()");
+      for (let step = 0; step < 8; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(tabSel)}, 0)`);
+        if (focusVisible?.matchesFocusVisible) {
+          usedRealTab = true;
+          break;
+        }
+      }
+    }
+    await browser("eval", "document.activeElement?.blur?.()");
+    bottomHighContrastGrayTabs[sceneId] = {
+      usedRealTab,
+      focusVisible,
+      passed: Boolean(usedRealTab && focusVisible?.matchesFocusVisible && focusVisible.outlineRatio >= 3.0 && focusVisible.ratio >= 4.5),
+    };
+  }
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -3908,8 +4180,8 @@ try {
   if (!lightExcerptSnap?.shellBox || Math.abs(lightExcerptSnap.shellBox.width - 740) > 4) {
     b3Failures.push(`excerpt shell width=${lightExcerptSnap?.shellBox?.width} (expected 740 ±4px)`);
   }
-  if (!lightExcerptSnap?.primaryBox || lightExcerptSnap.primaryBox.width < 720 || lightExcerptSnap.primaryBox.width > 744 || Math.abs(lightExcerptSnap.primaryBox.height - 45) > 2) {
-    b3Failures.push(`excerpt primary box=${lightExcerptSnap?.primaryBox?.width}x${lightExcerptSnap?.primaryBox?.height} (expected 720..744 x 45±2px)`);
+  if (!lightExcerptSnap?.primaryBox || Math.abs(lightExcerptSnap.primaryBox.width - 724) > 4 || Math.abs(lightExcerptSnap.primaryBox.height - 45) > 2) {
+    b3Failures.push(`excerpt primary box=${lightExcerptSnap?.primaryBox?.width}x${lightExcerptSnap?.primaryBox?.height} (expected 724±4 x 45±2px)`);
   }
   if (!lightExcerptSnap?.navBox || Math.abs(lightExcerptSnap.navBox.width - 198) > 4) {
     b3Failures.push(`excerpt nav width=${lightExcerptSnap?.navBox?.width} (expected 198 ±4px)`);
@@ -3918,21 +4190,32 @@ try {
     b3Failures.push(`expected 4 scene tabs, got ${lightExcerptSnap?.tabs?.length}`);
   }
   for (const tab of lightExcerptSnap?.tabs ?? []) {
-    if (tab.box.width < 42 - 0.5 || Math.abs(tab.box.height - 32) > 1) {
-      b3Failures.push(`scene tab ${tab.sceneId} size=${tab.box.width}x${tab.box.height} (expected >=42x32)`);
+    if (Math.abs(tab.box.width - 42) > 1 || Math.abs(tab.box.height - 32) > 1) {
+      b3Failures.push(`scene tab ${tab.sceneId} size=${tab.box.width}x${tab.box.height} (expected 42x32)`);
     }
     if (lightExcerptSnap?.primaryBox && (tab.box.left < lightExcerptSnap.primaryBox.left - 1 || tab.box.right > lightExcerptSnap.primaryBox.right + 1)) {
       b3Failures.push(`scene tab ${tab.sceneId} clipped outside primaryBox`);
     }
   }
-  const coreExcerptTools = ["excerpt.hand", "excerpt.text", "excerpt.rectangle", "excerpt.extend", "lasso", "ink", "title-links", "block-selection"];
-  for (const key of coreExcerptTools) {
+  const expectedExcerptToolWidths = {
+    "excerpt.hand": 34,
+    "excerpt.text": 34,
+    "excerpt.rectangle": 34,
+    "excerpt.extend": 34,
+    lasso: 34,
+    ink: 38,
+    "block-selection": 38,
+    "title-links": 48,
+    "excerpt.more": 22,
+  };
+  for (const [key, expectedW] of Object.entries(expectedExcerptToolWidths)) {
     const found = lightExcerptSnap?.tools?.find((t) => t.msTool === key);
-    if (!found || found.box.width < 34 - 0.5 || Math.abs(found.box.height - 32) > 1) {
-      b3Failures.push(`core excerpt tool ${key} size=${found?.box?.width}x${found?.box?.height} (expected >=34x32)`);
+    if (!found || Math.abs(found.box.width - expectedW) > 1 || Math.abs(found.box.height - 32) > 1) {
+      b3Failures.push(`excerpt tool ${key} size=${found?.box?.width}x${found?.box?.height} (expected ${expectedW}x32)`);
     }
-    if (found && lightExcerptSnap?.primaryBox && (found.box.left < lightExcerptSnap.primaryBox.left - 1 || found.box.right > lightExcerptSnap.primaryBox.right + 1)) {
-      b3Failures.push(`core excerpt tool ${key} clipped outside primaryBox`);
+    const boundBox = key === "excerpt.more" ? lightExcerptSnap?.shellBox : lightExcerptSnap?.primaryBox;
+    if (found && boundBox && (found.box.left < boundBox.left - 1.5 || found.box.right > boundBox.right + 1.5)) {
+      b3Failures.push(`excerpt tool ${key} clipped outside ${key === "excerpt.more" ? "shellBox" : "primaryBox"}`);
     }
   }
   for (const sceneId of bottomScenes) {
@@ -3962,6 +4245,44 @@ try {
   }
   if (!bottomInlineMutexDesktop.passed) {
     b5Failures.push(`desktop inline text mutex failed: ${JSON.stringify(bottomInlineMutexDesktop)}`);
+  }
+
+  const b6Failures = [];
+  if (!cleanPenInit.stripVisible) {
+    b6Failures.push(`clean pen strip not visible: ${JSON.stringify(cleanPenInit)}`);
+  }
+  for (const [key, res] of Object.entries(bottomCleanPenResults)) {
+    for (const [kind, m] of [
+      ["unpressed", res.unpressed],
+      ["pressed", res.pressed],
+    ]) {
+      if (!m?.passed) {
+        b6Failures.push(
+          `clean-pen[${key}] ${kind}: n=${m?.normal?.ratio} h=${m?.hover?.ratio}(chg=${m?.hoverBgChanged},bg=${m?.normal?.ownBg}->${m?.hover?.ownBg}) a=${m?.active?.ratio}(act=${m?.activeMatched}) f=${m?.focusVisible?.ratio}(ring=${m?.focusVisible?.outlineRatio},fv=${m?.focusVisible?.matchesFocusVisible})`,
+        );
+      }
+    }
+  }
+
+  const b7Failures = [];
+  for (const mode of ["normal", "clean"]) {
+    for (const [key, m] of Object.entries(bottomCleanHandleResults[mode])) {
+      if (!m?.passed) {
+        b7Failures.push(
+          `clean-handle[${mode}/${key}]: bar(n=${m?.normal?.barRatio},h=${m?.hover?.barRatio},a=${m?.active?.barRatio}) ring=${m?.focusVisible?.outlineRatio}(fv=${m?.focusVisible?.matchesFocusVisible}) hchg=${m?.hoverBgChanged} act=${m?.activeMatched}`,
+        );
+      }
+    }
+  }
+
+  const b8Failures = [];
+  for (const sceneId of bottomScenes) {
+    const res = bottomHighContrastGrayTabs[sceneId];
+    if (!res?.passed) {
+      b8Failures.push(
+        `hc-gray-tab[${sceneId}]: usedRealTab=${res?.usedRealTab} fv=${res?.focusVisible?.matchesFocusVisible} ring=${res?.focusVisible?.outlineRatio} text=${res?.focusVisible?.ratio}`,
+      );
+    }
   }
 
   const assertions = [
@@ -4090,7 +4411,7 @@ try {
       details: { failures: b2Failures, bottomVarFollow },
     },
     {
-      name: "R2-UI-03 B3: Bottom-capsule frozen anchor sizes (740x45, nav 198, tabs >=42x32, 8 excerpt tools >=34x32), <=1px vertical centers & 0 desktop clip across 4 scenes",
+      name: "R2-UI-03 B3: Bottom-capsule frozen anchor sizes (shell 740±4, primary 724±4x45±2, nav 198, tabs 42x32, 5 tools 34x32, ink/block 38x32, title-links 48x32, more 22x32), <=1px vertical centers & 0 desktop clip across 4 scenes",
       passed: b3Failures.length === 0,
       details: { failures: b3Failures, lightExcerptSnap },
     },
@@ -4103,6 +4424,21 @@ try {
       name: "R2-UI-03 B5: Inline textbox single-slot mutual exclusion (UI-03: at most 1 editor active, bottom capsule/pen strip/overflow hidden & cleanly restored)",
       passed: b5Failures.length === 0,
       details: { failures: b5Failures, narrow: bottomInlineMutexNarrow, desktop: bottomInlineMutexDesktop },
+    },
+    {
+      name: "R2-UI-03 B6: Clean pen strip 15 hostxreading themes (unpressed & pressed real :hover/:active/:focus-visible, hover bg change, text>=4.5:1, focus ring>=3.0:1)",
+      passed: b6Failures.length === 0,
+      details: { failures: b6Failures, cleanPenInit },
+    },
+    {
+      name: "R2-UI-03 B7: Clean view handle normal & .is-clean-view x 15 hostxreading themes (bar>=3.0:1 across normal/hover/active, focus ring>=3.0:1, real hover bg change)",
+      passed: b7Failures.length === 0,
+      details: { failures: b7Failures },
+    },
+    {
+      name: "R2-UI-03 B8: High-contrast host + gray reading theme 4-scene selected tab real Tab :focus-visible focus ring>=3.0:1",
+      passed: b8Failures.length === 0,
+      details: { failures: b8Failures, bottomHighContrastGrayTabs },
     },
   ];
 
@@ -4133,6 +4469,10 @@ try {
     bottomOverflowFunctional,
     bottomInlineMutexNarrow,
     bottomInlineMutexDesktop,
+    cleanPenInit,
+    bottomCleanPenResults,
+    bottomCleanHandleResults,
+    bottomHighContrastGrayTabs,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
