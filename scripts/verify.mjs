@@ -153,6 +153,7 @@ const automatedSuites=[
   ["card-delete-and-node-menu","scripts/verify/card-delete-and-node-menu-acceptance.mjs"],
   ["workspace-chrome-visual","scripts/verify/workspace-chrome-visual-acceptance.mjs"],
   ["html-highlight-contrast","scripts/verify/html-highlight-contrast-acceptance.mjs"],
+  ["mobile-vertical-split","scripts/verify/mobile-vertical-split-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -218,6 +219,7 @@ const BROWSER_SUITES=new Set([
   "card-delete-and-node-menu",
   "workspace-chrome-visual",
   "html-highlight-contrast",
+  "mobile-vertical-split",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[

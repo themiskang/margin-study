@@ -2393,9 +2393,8 @@ async function initWorkspace() {
     const isMenu = prefix === "--ms-map-menu-";
     const isDivider = prefix === "--ms-divider-";
     const { view, root } = activeCtx;
-    (view as any).state.auxiliary = "cards";
     (view as any).state.documentNavigation = true;
-    (view as any).layoutChanged();
+    (view as any).selectAuxiliary("cards");
     await until(
       () => !!root.querySelector(".ms-document-outline-entry") && !!root.querySelector(".ms-board-card .ms-tag"),
       "Outer modules (TOC / Board card tag) did not mount for token dye isolation test",
@@ -2496,9 +2495,8 @@ async function initWorkspace() {
     const closeHomeBtn = root.querySelector<HTMLButtonElement>('.ms-study-home-screen [aria-label="关闭工具面板"]');
     if (closeHomeBtn) closeHomeBtn.click();
     await frame();
-    (view as any).state.auxiliary = "none";
     (view as any).state.documentNavigation = false;
-    (view as any).layoutChanged();
+    (view as any).selectAuxiliary("none");
     activeCtx.plugin.store.settings.readingTheme = "white";
     root.dataset.readingTheme = "white";
     applyChromeTheme("light-normal");
@@ -2900,7 +2898,8 @@ async function initWorkspace() {
     (view as any).state.reader = true;
     (view as any).state.mindmap = true;
     if (ratio !== undefined) {
-      (view as any).state.ratio = ratio;
+      if (root.hasAttribute("data-mobile-split")) (view as any).state.mobileRatio = ratio;
+      else (view as any).state.ratio = ratio;
       (view as any).state.placement = "left";
     }
     store.setStudyInterface(set.id, "scenes");
@@ -2934,6 +2933,7 @@ async function initWorkspace() {
     };
     const body = box(".ms-workspace-body")!;
     const splitter = box(".ms-workspace-splitter-main");
+    const mobileSplit = root.hasAttribute("data-mobile-split");
     const visibility = box(".ms-native-divider-visibility");
     const link = box(".ms-native-divider-link");
     const bottom = {
@@ -2950,8 +2950,8 @@ async function initWorkspace() {
       Math.max(0, r.right - body.right), Math.max(0, r.bottom - body.bottom),
     ];
     const hits = Object.fromEntries([
-      ["reader", '.ms-native-divider-visibility [aria-label="隐藏文档"]'],
-      ["mindmap", '.ms-native-divider-visibility [aria-label="隐藏脑图"]'],
+      ["reader", '.ms-native-divider-visibility [data-mobile-pane-mode="mindmap"]'],
+      ["mindmap", '.ms-native-divider-visibility [data-mobile-pane-mode="reader"]'],
       ["link", ".ms-native-divider-link"],
       ["finish", ".ms-bottom-continuous-finish"],
     ].map(([key, selector]) => {
@@ -2968,7 +2968,7 @@ async function initWorkspace() {
     }));
     return {
       viewport: [innerWidth, innerHeight],
-      ratio: Number(root.style.getPropertyValue("--ms-reader-ratio")),
+      ratio: Number(root.style.getPropertyValue(mobileSplit ? "--ms-mobile-reader-ratio" : "--ms-reader-ratio")),
       direction: getComputedStyle(root.querySelector(".ms-workspace-body")!).flexDirection,
       reader: root.dataset.reader === "true" && !!box(".ms-workspace-reader"),
       mindmap: root.dataset.mindmap === "true" && !!box(".ms-workspace-map"),
@@ -2977,7 +2977,7 @@ async function initWorkspace() {
       active: (view.getReader() as ReaderView).getContinuousExcerpt().active,
       body, splitter, visibility, link, bottom, hits,
       clip: { visibility: clip(visibility), link: clip(link) },
-      gap: visibility && link ? visibility.top - link.bottom : null,
+      gap: visibility && link ? (mobileSplit ? visibility.left - link.right : visibility.top - link.bottom) : null,
       overlap: {
         controls: overlap(visibility, link),
         visibility: Object.fromEntries(Object.entries(bottom).map(([key, rect]) => [key, overlap(visibility, rect)])),
