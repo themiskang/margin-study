@@ -549,7 +549,12 @@ body:not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace[data-reading-theme
 .ms-study-workspace[data-reading-theme] .ms-document-navigation :is(.ms-document-page-preview canvas,.ms-document-annotation-preview img) {filter:var(--ms-reading-filter);mix-blend-mode:var(--ms-reading-blend);}
 .ms-study-workspace[data-reading-theme] .ms-mindmap-root {--ms-map-canvas:var(--ms-reading-canvas);--ms-map-paper:var(--ms-reading-paper);--ms-map-text:var(--ms-reading-text);}
 .ms-study-workspace[data-reading-theme] .ms-mindmap-root .ms-node:not(.has-color) .ms-node-heading {color:#252525;}
-.ms-study-workspace[data-reading-theme] .ms-mindmap-root :is(.ms-native-canvas-menu,.ms-native-map-rail,.ms-native-map-select:not(.is-active)) {background:var(--ms-reading-raised);color:var(--ms-native-ink);}
+.ms-study-workspace .ms-native-canvas-menu { --ms-map-menu-fg: var(--text-normal, var(--ms-reading-text)); }
+.ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) .ms-native-canvas-menu {
+  --ms-map-menu-bg: color-mix(in srgb, var(--ms-reading-raised) 84%, transparent);
+  --ms-map-menu-fg: var(--ms-reading-text);
+}
+.ms-study-workspace[data-reading-theme] .ms-mindmap-root :is(.ms-native-map-rail,.ms-native-map-select:not(.is-active)) {background:var(--ms-reading-raised);color:var(--ms-native-ink);}
 .ms-study-workspace[data-reading-theme] .ms-mindmap-root .ms-native-map-icon:not(.is-active) {color:var(--ms-native-ink);}
 .ms-study-workspace[data-reading-theme] :is(.ms-board-native-footer button,.ms-organize-native-search .ms-organize-native-icon) {color:var(--ms-native-ink);}
 .ms-study-workspace[data-reading-theme] .ms-workspace-child-view .ms-page {background:var(--ms-reading-paper);}
@@ -905,7 +910,11 @@ body.ms-theme-dark .ms-study-workspace[data-reading-theme=white] :is(.ms-workspa
 body.ms-theme-dark .ms-study-workspace[data-reading-theme=white] .ms-mindmap-root.is-native-chrome {--ms-map-canvas:#1c1f25;--ms-map-paper:#30343d;--ms-map-text:#e7e9ed;}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme=white] .ms-mindmap-root .ms-node:not(.has-color) :is(.ms-node-header,.ms-node-heading) {background:#393f49;color:#e7e9ed;}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme=white] .ms-mindmap-root .ms-node {border-color:var(--ms-node-color,#555d69);}
-body.ms-theme-dark .ms-study-workspace .ms-mindmap-root button.ms-native-canvas-menu {background:#383e49;color:#d2d9e2;}
+:is(body.ms-theme-dark, body.theme-dark) .ms-study-workspace .ms-mindmap-root button.ms-native-canvas-menu,
+:is(body.ms-theme-dark, body.theme-dark) .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) .ms-native-canvas-menu {
+  --ms-map-menu-bg: color-mix(in srgb, var(--background-secondary-alt, #30343d) 96%, transparent);
+  --ms-map-menu-fg: var(--text-on-accent, #f4f4f4);
+}
 body.ms-theme-dark .ms-study-workspace .ms-map-floating-panel {background:#24272e;border-color:#505762;}
 body.ms-theme-dark .ms-study-workspace .ms-map-floating-header {background:#30343d;color:#d2d9e2;border-color:#505762;}
 body.ms-theme-dark .ms-study-workspace .ms-outline-renderer .ms-ol-node.is-sel {background:#394b60;border-color:#6484a8;}
@@ -928,7 +937,12 @@ body.ms-theme-dark .ms-study-workspace button.ms-workspace-document.is-active,bo
 body.ms-theme-dark .ms-study-workspace .ms-workspace-empty strong {color:#bfc7d2;}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] {--ms-native-ink:#b6bdc8;--ms-workspace-border:#464b55;background:var(--background-primary);color:var(--text-normal);}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] :is(.ms-workspace-reader,.ms-workspace-auxiliary,.ms-workspace-map,.ms-mindmap,.ms-workspace-reader-host) {background:#1c1f25;color:#e7e9ed;}
-body.ms-theme-dark .ms-study-workspace[data-reading-theme] :is(.ms-workspace-library,.ms-native-map-rail,.ms-native-map-select:not(.is-active)) {background:#30343d;color:#d2d9e2;}
+body.ms-theme-dark .ms-study-workspace[data-reading-theme] .ms-workspace-library {background:#30343d;color:#d2d9e2;}
+:is(body.ms-theme-dark, body.theme-dark) .ms-study-workspace[data-reading-theme] .ms-mindmap-root :is(.ms-native-map-rail, .ms-native-map-select:not(.is-active)) {
+  background: var(--background-secondary-alt, #30343d);
+  color: var(--text-on-accent, #f4f4f4);
+}
+:is(body.ms-theme-dark, body.theme-dark) .ms-study-workspace[data-reading-theme] .ms-native-map-rail .ms-native-map-icon:not(.is-active) { color: inherit; }
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] .ms-mindmap-root.is-native-chrome {--ms-map-canvas:#1c1f25;--ms-map-paper:#30343d;--ms-map-text:#e7e9ed;}
 body.ms-theme-dark .ms-study-workspace[data-reading-theme] .ms-mindmap-root .ms-node:not(.has-color) :is(.ms-node-header,.ms-node-heading) {background:#393f49;color:#e7e9ed;}
 :is(body.ms-theme-dark,body.theme-dark) .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) .ms-workspace-toolbar {--ms-top-surface:var(--background-primary-alt);--ms-top-capsule-bg:color-mix(in srgb,var(--background-secondary-alt) 95%,transparent);--ms-top-capsule-pill-bg:color-mix(in srgb,var(--background-secondary-alt) 94%,var(--text-on-accent) 6%);--ms-top-capsule-pill-hover-bg:color-mix(in srgb,var(--text-on-accent) 10%,var(--ms-top-capsule-pill-bg));--ms-top-capsule-pill-active-bg:color-mix(in srgb,var(--text-on-accent) 16%,var(--ms-top-capsule-pill-bg));--ms-top-btn-bg:color-mix(in srgb,var(--background-secondary-alt) 95%,transparent);--ms-top-btn-hover-bg:color-mix(in srgb,var(--text-on-accent) 10%,var(--ms-top-btn-bg));--ms-top-btn-active-bg:color-mix(in srgb,var(--text-on-accent) 16%,var(--ms-top-btn-bg));--ms-top-hover-bg:color-mix(in srgb,var(--text-on-accent) 10%,var(--background-secondary-alt));--ms-top-active-bg:color-mix(in srgb,var(--text-on-accent) 16%,var(--background-secondary-alt));--ms-top-text:color-mix(in srgb,var(--text-on-accent) 92%,var(--ms-native-ink));--ms-top-text-muted:color-mix(in srgb,var(--text-on-accent) 78%,var(--ms-native-ink));--ms-top-icon:color-mix(in srgb,var(--text-on-accent) 80%,var(--ms-native-ink));--ms-top-border:color-mix(in srgb,var(--text-on-accent) 18%,var(--background-secondary-alt));--ms-top-btn-border:color-mix(in srgb,var(--text-on-accent) 42%,var(--background-secondary-alt));--ms-top-focus-ring:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 50%,var(--text-on-accent));background:var(--ms-top-surface);color:var(--ms-top-text);}

@@ -1,3 +1,9 @@
+/*
+ * [INPUT]: MindmapRenderer 的画布、节点和控件类名，以及工作区的脑图选择器配色。
+ * [OUTPUT]: 脑图布局、节点交互与原生画布控件样式。
+ * [POS]: 脑图视觉层；工作区样式按宿主和阅读纸覆盖选择器变量。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 /* L4 4.4.6 screenshots: neutral canvas, white cards with source-color headers,
    dashed blue selection, and a compact dark selection action bar. */
 .ms-mindmap-root {
@@ -287,10 +293,19 @@ body.ms-theme-dark .ms-mindmap-root .ms-node-comment { border-top-color: #ffffff
   position: absolute; z-index: 5; top: 12px; left: 50%; transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   box-sizing: border-box; width: min(200px, 48%); min-height: 40px; margin: 0; padding: 4px 15px 3px;
-  height: auto; appearance: none; border: 0; border-radius: 24px; background: #fafafae8; background-image: none; color: #747b86; box-shadow: none;
+  --ms-map-menu-bg: color-mix(in srgb, var(--background-primary, var(--ms-map-paper)) 80%, transparent);
+  --ms-map-menu-hover-bg: color-mix(in srgb, currentColor 8%, var(--ms-map-menu-bg));
+  --ms-map-menu-active-bg: color-mix(in srgb, currentColor 15%, var(--ms-map-menu-bg));
+  --ms-map-menu-border: color-mix(in srgb, currentColor 78%, var(--ms-map-menu-bg));
+  --ms-map-menu-focus-ring: color-mix(in srgb, var(--interactive-accent, var(--ms-map-selection)) 24%, currentColor);
+  height: auto; appearance: none; border: 0; border-radius: 24px;
+  background: var(--ms-map-menu-bg); color: var(--ms-map-menu-fg, #747b86);
+  box-shadow: inset 0 0 0 1px var(--ms-map-menu-border); backdrop-filter: blur(16px);
   font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1.1;
 }
-.ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu:hover { background: #fff; color: #747b86; box-shadow: none; }
+.ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu:hover { background: var(--ms-map-menu-hover-bg); }
+.ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu:active { background: var(--ms-map-menu-active-bg); }
+.ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu:focus-visible { outline: 2px solid var(--ms-map-menu-focus-ring); outline-offset: -3px; }
 .ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu > span:first-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ms-native-canvas-chevron { font-size: 20px; height: 15px; font-weight: 400; line-height: 11px; }
 .ms-native-map-rail {

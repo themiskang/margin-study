@@ -1,6 +1,6 @@
 /**
- * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段、R2-BUG-05 连续摘录状态胶囊段 B9 与 R2-UI-04 底栏通透玻璃与去凸出段 B10），可选输出 JSON 报告与真实 Chromium 截图。
+ * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、styles-mindmap.css、obsidian-app-css.mjs 与默认浏览器验收后端。
+ * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段、R2-BUG-05 连续摘录状态胶囊段 B9、R2-UI-04 底栏通透玻璃与去凸出段 B10 与脑图选择器跨主题对比度 M1），可选输出 JSON 报告与真实 Chromium 截图。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "./ego-harness.mjs";
+import { isEgoBrowserBackend } from "./browser-backend.mjs";
 import {
   loadRealObsidianAppCss,
   CHROME_THEME_PRESETS,
@@ -243,6 +244,14 @@ for (const rule of parsedWorkspaceRules) {
   }
 }
 
+const menuScope = /\.ms-native-canvas-(?:menu|chevron)\b/;
+const mindmapCssSource = await readFile(join(project, "src/styles/styles-mindmap.css"), "utf8");
+const menuHardcodedColors = [workspaceCssSource, mindmapCssSource].flatMap(css => scanHardcodedColorsInCss(css, sel => menuScope.test(sel)));
+const menuTokensOutOfScope = [...parsedWorkspaceRules, ...parseCssRules(mindmapCssSource)].filter(rule =>
+  rule.decls.some(d => d.prop.startsWith("--ms-map-menu-")) &&
+  !splitTopLevelSelectors(rule.selector).every(sel => sel.endsWith(".ms-native-canvas-menu"))
+).map(rule => rule.selector);
+
 const obsidianCss = await loadRealObsidianAppCss();
 
 // ============================================================
@@ -273,6 +282,8 @@ async function until(check: () => any, message: string, timeoutMs = 5000): Promi
 ${BROWSER_AUDIT_HELPERS_SOURCE}
 
 const THEME_PRESETS: Record<string, { label: string; bodyClasses: string[]; dark: boolean; vars: Record<string, string> }> = ${JSON.stringify(CHROME_THEME_PRESETS)};
+
+THEME_PRESETS["obsidian-dark-only"] = { label: "仅 Obsidian 暗色", bodyClasses: ["theme-dark"], dark: false, vars: {} };
 
 const ALL_VAR_KEYS = [...new Set(Object.values(THEME_PRESETS).flatMap((p) => Object.keys(p.vars)))];
 
@@ -1635,7 +1646,75 @@ async function initWorkspace() {
     };
   },
 
-  prepareSceneMindmapMenuProbe: async () => {
+  measureMapMenu: () => {
+    const { root, plugin } = activeCtx;
+    const menu = root.querySelector("button.ms-native-canvas-menu")!;
+    const cs = getComputedStyle(menu);
+    const box = menu.getBoundingClientRect();
+    const x = Math.floor(box.left + box.width / 2), y = Math.floor(box.top + box.height / 2);
+    const stack = document.elementsFromPoint(x, y);
+    const under = stack.find(el => !menu.contains(el))!;
+    const live = effectiveBackground(under);
+    const bg = parseColor(cs.backgroundColor)!;
+    const backdrops = [live];
+    const probe = document.createElement("span");
+    menu.parentElement!.append(probe);
+    for (const cssColor of ["var(--ms-reading-paper)", "var(--ms-reading-canvas)"]) {
+      probe.style.color = cssColor;
+      backdrops.push(parseColor(getComputedStyle(probe).color)!);
+    }
+    probe.remove();
+    if (root.dataset.readingTheme === "white" && !document.body.matches(".theme-dark")) {
+      backdrops.push(parseColor("rgb(229,229,229)")!, parseColor("rgb(200,204,210)")!);
+    }
+    const label = parseColor(getComputedStyle(menu.firstElementChild!).color)!;
+    const arrow = parseColor(getComputedStyle(menu.querySelector(".ms-native-canvas-chevron")!).color)!;
+    const surfaces = backdrops.map(back => composite(bg, back));
+    const minimum = (color: ParsedColor) => Math.min(...surfaces.map(surface => contrastRatio(color, surface)));
+    const ring = parseColor(cs.outlineColor)!;
+    const inset = cs.boxShadow.includes("inset") ? cs.boxShadow.match(/(?:rgba?|color)\\([^)]*\\)/)?.[0] : "";
+    const edge = parseColor(inset || "");
+    // 内焦点环与按钮底相邻；外焦点环与实际画布相邻。
+    const ringRatio = parseFloat(cs.outlineOffset) <= -parseFloat(cs.outlineWidth)
+      ? minimum(ring) : contrastRatio(ring, live);
+    return {
+      viewport: [innerWidth, innerHeight], box: toBox(box), x, y, hit: menu.contains(stack[0]),
+      reading: root.dataset.readingTheme, pluginTheme: plugin.store.settings.theme,
+      hostClasses: [...document.body.classList], inlineOverrides: document.body.style.length,
+      text: menu.firstElementChild!.textContent, under: under.className, live, bg, label, arrow,
+      hover: menu.matches(":hover"), active: menu.matches(":active"), focus: menu.matches(":focus-visible"),
+      reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      textRatio: minimum(label), arrowRatio: minimum(arrow), liveTextRatio: contrastRatio(label, surfaces[0]),
+      borderRatio: edge ? minimum(edge) : 0, ringRatio, outline: cs.outlineStyle, outlineWidth: parseFloat(cs.outlineWidth),
+    };
+  },
+
+  measureLegacyMapTools: () => {
+    // 渲染器已移除旧工具轨。短暂挂载旧类名，直接测同一画布中的真实 CSS。
+    const map = activeCtx.root.querySelector("button.ms-native-canvas-menu")!.parentElement!;
+    const rail = document.createElement("div"), select = document.createElement("button");
+    // 旧工具轨的复制图标沿用当前渲染器生成的真实 SVG。
+    const icon = activeCtx.view.renderer.nativeIcon("复制与粘贴", "copy", () => {});
+    rail.className = "ms-native-map-rail";
+    select.className = "ms-native-map-select";
+    select.textContent = "Select";
+    select.setAttribute("aria-pressed", "false");
+    rail.append(icon);
+    map.append(rail, select);
+    try {
+      return [rail, select].map(el => {
+        const glyph = el === rail ? icon.querySelector("svg path")! : select;
+        const fg = parseColor(el === rail ? getComputedStyle(glyph).fill : getComputedStyle(glyph).color)!;
+        return { control: el.className, glyph: glyph.tagName, bg: parseColor(getComputedStyle(el).backgroundColor), fg,
+          ratio: contrastRatio(fg, effectiveBackground(glyph)) };
+      });
+    } finally {
+      rail.remove();
+      select.remove();
+    }
+  },
+
+  prepareSceneMindmapMenuProbe: async (ratio = 0.75) => {
     const { store, view, root, set, delta, alpha } = activeCtx;
     document.querySelector("#test-menu")?.remove();
     store.setStudyInterface(set.id, "scenes");
@@ -1647,7 +1726,7 @@ async function initWorkspace() {
       documentNavigation: false,
       reader: true,
       mindmap: true,
-      ratio: 0.75,
+      ratio,
       showTabs: true,
       cleanView: false,
     });
@@ -2302,14 +2381,15 @@ async function initWorkspace() {
     };
   },
 
-  checkBottomTokenDyeIsolation: async () => {
+  checkTokenDyeIsolation: async (prefix = "--ms-bottom-") => {
+    const isMenu = prefix === "--ms-map-menu-";
     const { view, root } = activeCtx;
     (view as any).state.auxiliary = "cards";
     (view as any).state.documentNavigation = true;
     (view as any).layoutChanged();
     await until(
       () => !!root.querySelector(".ms-document-outline-entry") && !!root.querySelector(".ms-board-card .ms-tag"),
-      "Outer modules (TOC / Board card tag) did not mount for bottom dye isolation test",
+      "Outer modules (TOC / Board card tag) did not mount for token dye isolation test",
     );
     await frame();
     await frame();
@@ -2330,7 +2410,7 @@ async function initWorkspace() {
           const st = (rule as CSSStyleRule).style;
           for (let i = 0; i < st.length; i++) {
             const prop = st.item(i);
-            if (prop.startsWith("--ms-bottom-") && prop !== "--ms-bottom-bar-clearance") {
+            if (prop.startsWith(prefix) && prop !== "--ms-bottom-bar-clearance") {
               tokenNames.add(prop);
               mutations.push({ style: st, prop, prev: st.getPropertyValue(prop) });
             }
@@ -2371,10 +2451,12 @@ async function initWorkspace() {
       tabs: ".ms-workspace-tabs",
     };
 
+    if (isMenu) outerSelectors.bottom = ".ms-bottom-primary";
+
     const readGroup = () => {
       const outer: Record<string, any> = {};
       for (const [k, sel] of Object.entries(outerSelectors)) outer[k] = sampleNode(root.querySelector(sel));
-      const inner = {
+      const inner = isMenu ? { menu: sampleNode(root.querySelector(".ms-native-canvas-menu")) } : {
         capsuleShell: sampleNode(root.querySelector(".ms-bottom-capsule-shell")),
         primary: sampleNode(root.querySelector(".ms-bottom-primary")),
         sceneNav: sampleNode(root.querySelector(".ms-bottom-scene-nav")),
@@ -3941,6 +4023,70 @@ const session = `marginstudy-chrome-visual-${process.pid}`;
 const browser = (...args) => runBrowser(session, ...args);
 const evalJson = async (expr) => JSON.parse((await browser("eval", expr)).stdout);
 
+async function measureMapMatrix() {
+  const matrix = {}, failures = [];
+  const snapshot = () => evalJson("window.__chromeApi.measureMapMenu()");
+  const darkShell = bg => bg.a >= 0.92 && Math.max(bg.r, bg.g, bg.b) < 100;
+  const wideShots = new Set(["light-normal/white", "light-normal/sepia", "light-normal/green",
+    "dark-low-contrast/sepia", "dark-low-contrast/green", "obsidian-dark-only/sepia", "high-contrast/white"]);
+  for (const [width, height] of [[1440, 900], [460, 800]]) {
+    await browser("set", "viewport", String(width), String(height));
+    if (isEgoBrowserBackend()) {
+      await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features:
+        [{ name: "prefers-reduced-motion", value: width === 460 ? "reduce" : "no-preference" }] }));
+    } else {
+      await browser("set", "media", "light", ...(width === 460 ? ["reduced-motion"] : []));
+    }
+    await evalJson("window.__chromeApi.prepareSceneMindmapMenuProbe(0.5)");
+    for (const host of ["light-normal", "dark-low-contrast", "obsidian-dark-only", "high-contrast"]) {
+      const isDark = host === "dark-low-contrast" || host === "obsidian-dark-only";
+      await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(host)})`);
+      for (const reading of ["white", "sepia", "green", "gray", "dark"]) {
+        await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(reading)})`);
+        await browser("mouse", "move", "2", "2");
+        await browser("eval", "document.activeElement?.blur?.()");
+        const normal = await snapshot();
+        const combo = `${host}/${reading}`, key = `${width}x${height}/${combo}`;
+        if (screenshotDir && (width === 1440 ? wideShots.has(combo) : combo === "dark-low-contrast/sepia")) {
+          await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-m1-${key.replaceAll("/", "-")}.png`));
+        }
+        await browser("mouse", "move", String(normal.x), String(normal.y));
+        const hover = await snapshot();
+        await browser("mouse", "down", "left");
+        const active = await snapshot();
+        await browser("mouse", "move", "2", "2");
+        await browser("mouse", "up", "left");
+        await browser("eval", 'document.querySelector("button.ms-native-canvas-menu").focus()');
+        await browser("press", "Tab");
+        await browser("press", "Shift+Tab");
+        const focus = await snapshot();
+        const states = { normal, hover, active, focus };
+        for (const [state, sample] of Object.entries(states)) {
+          if (!sample.hit || sample.text !== "主脑图" || sample.textRatio < 4.5 || sample.arrowRatio < 3 || sample.borderRatio < 3 || (isDark && !darkShell(sample.bg))) {
+            failures.push(`${key}/${state}: hit=${sample.hit} text=${sample.textRatio} arrow=${sample.arrowRatio} edge=${sample.borderRatio} bg=${sample.bg.raw}`);
+          }
+        }
+        if (normal.hover || normal.focus || normal.active || !hover.hover || !active.active || !focus.focus ||
+            hover.bg.raw === normal.bg.raw || active.bg.raw === hover.bg.raw || focus.outline === "none" ||
+            !(focus.outlineWidth > 0 && focus.ringRatio >= 3)) failures.push(key + ": input feedback");
+        if (normal.viewport.join("x") !== width + "x" + height || normal.reading !== reading ||
+            !normal.hostClasses.includes(isDark ? "theme-dark" : "theme-light") ||
+            normal.hostClasses.includes("ms-theme-dark") !== (host === "dark-low-contrast") ||
+            normal.pluginTheme !== (host === "dark-low-contrast" ? "dark" : "light") ||
+            normal.reducedMotion !== (width === 460) ||
+            (["light-normal", "obsidian-dark-only"].includes(host) && normal.inlineOverrides !== 0)) failures.push(key + ": fixture");
+        let legacyTools;
+        if (isDark && ["sepia", "green"].includes(reading)) {
+          legacyTools = await evalJson("window.__chromeApi.measureLegacyMapTools()");
+          if (legacyTools.some(tool => !darkShell(tool.bg) || tool.ratio < 3)) failures.push(key + ": legacy map controls");
+        }
+        matrix[key] = { states, legacyTools };
+      }
+    }
+  }
+  return { matrix, failures };
+}
+
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   await browser("open", "about:blank");
@@ -4726,7 +4872,7 @@ try {
 
   // Bottom variable live follow & --ms-bottom-* dye isolation
   const bottomVarFollow = await evalJson("window.__chromeApi.checkBottomVariableFollow()");
-  const bottomDyeIsolation = await evalJson("window.__chromeApi.checkBottomTokenDyeIsolation()");
+  const bottomDyeIsolation = await evalJson("window.__chromeApi.checkTokenDyeIsolation()");
 
   // ---- Permanent R2-UI-03 Rework Guards (B6 / B7 / B8) ----
   const allHostThemes = ["light-normal", "dark-low-contrast", "high-contrast"];
@@ -5197,6 +5343,9 @@ try {
   }
   await evalJson('window.__chromeApi.setTheme("light-normal")');
   await evalJson('window.__chromeApi.setReadingTheme("white")');
+
+  const m1 = await measureMapMatrix();
+  const m1Isolation = await evalJson('window.__chromeApi.checkTokenDyeIsolation("--ms-map-menu-")');
 
   await evalJson("window.__chromeApi.cleanup()");
 
@@ -6212,6 +6361,12 @@ try {
       },
     },
     {
+      name: "R2-BUG-06 M1: Main map selector across 4 hosts, 5 reading colors, 2 viewports and 4 input states",
+      passed: m1.failures.length === 0 && m1Isolation.passed && menuHardcodedColors.length === 0 &&
+        menuTokensOutOfScope.length === 0 && unexpectedBroadHost.length === 0 && broadHostVarRemappings.length === 5,
+      details: { ...m1, m1Isolation, menuHardcodedColors, menuTokensOutOfScope, broadHostVarRemappings },
+    },
+    {
       name: "R2-UI-04 B10: Bottom liquid glass (0.70-0.82 alpha, blur>=20px saturate>=1.4, no gray track/tail, two-tier active contrast & 15-theme worst-backdrop Porter-Duff WCAG)",
       passed: b10Failures.length === 0,
       details: {
@@ -6228,7 +6383,7 @@ try {
 
   const fullReport = {
     suite: "workspace-chrome-visual",
-    segments: ["toc-panel", "top-chrome", "bottom-capsule"],
+    segments: ["toc-panel", "top-chrome", "bottom-capsule", "map-menu"],
     appCssReal: obsidianCss.appCssReal,
     appCssBytes: obsidianCss.appCssBytes,
     appCssSource: obsidianCss.source,
