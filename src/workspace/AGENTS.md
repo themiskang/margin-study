@@ -1,0 +1,21 @@
+# src/workspace/
+
+> L2 | Parent: ../../AGENTS.md
+
+- `studyWorkspace.ts` 组装学习集视图与菜单。维护顶栏滚动状态和分栏净空。
+- `bottomToolbarOverflow.ts` 测量底栏溢出与阅读区净空，并连接工具溢出菜单。
+- `documentNavigation.ts` 提供单个阅读器的目录、缩略图、书签、批注与卡片导航。
+- `hostSidebars.ts` 在学习集页签间共享宿主侧栏空间，并在离开时释放。
+- `scenes.ts` 提供内置场景模板和可用性校验。
+- `mn5SceneTemplates.ts` 在外部模板格式和插件场景模板之间转换。
+- `nativeIcons.ts` 将工作区图标名解析为原生语义图标。
+- `acceptance.mjs` 运行学习集工作区的公开验收。
+- `acceptance-fixture.txt` 驱动工作区验收的浏览器端组件和操作。
+- `obsidian-fixture.txt` 为工作区验收模拟 Obsidian 组件、菜单和插件接口。
+- `a26-acceptance.mjs` 验证 A26 的分栏与工具栏基准。
+- `occlusion-default-acceptance.mjs` 验证默认布局中的控件遮挡。
+- `scene-acceptance.mjs` 验证工作区场景模板和界面切换。
+- `scene-tools-acceptance.mjs` 验证按场景提供的工具和状态。
+- `anchors-502.json` 记录 MN5 5.0.2 几何冻结锚点与采样来源。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md

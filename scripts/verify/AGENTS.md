@@ -31,7 +31,8 @@
 - `startup-behavior-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-STARTUP-01 收敛版），验证冷启不抢焦点、已有工作区自然恢复不盖主页、主动入口完整（含右键直开与复用）、非激活态不藏宿主左栏与每日自动备份不回归（A1–A5）。
 - `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-UI-HOME-01），验证学习集主页 0 硬编码颜色与顶层变量解耦、0 emoji/SVG 星标、亮暗双主题 WCAG AA 对比度与变量跟随、四视口零溢出与顶栏零重叠、结构化层次与交互全通（A1–A5）。
-- `workspace-chrome-visual-acceptance.mjs` 验证真实宿主样式下的工作区界面。`--divider-only` 在同一浏览器夹具运行 B9-8，记录分栏控件净空、真实点击、状态恢复和跨主题对比度。
+- `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10。支持 `--divider-only` 与 `--top-only`。
+- `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。
 - `pdf-render-cache-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PDF-01），验证同页多倍率缩放与空闲高清升级的 `imageRects`/`textContent` 去重与 `textLayer` 复用、切文档/页编辑（旋转·删页·插页）/`onClose()` 彻底失效、40 页连续渲染下 `textContent` LRU 缓存 ≤16 页且不突破硬像素预算，以及双留白页连续 3 次升级零漂移、`orderTextColumns` 幂等与未复用基线坐标一致（A1–A7）。
 - `startup-lazy-worker-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PERF-01），验证冷启动 0 读取 `pdf.worker.js`（注入 300ms 延迟下 `onloadMs < 150ms`）、首次并发 `loadPdf` 单飞加载、首次读取失败可重试恢复、卸载中止指纹补齐扫描、主动扫描不被后台补指纹阻塞、布局就绪前调用恢复命令不误报无待办、以及关闭最后一份 PDF 释放 Worker 源码与 Promise（A1–A7）。
 

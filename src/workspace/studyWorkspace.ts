@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件和本地文档选择器。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调学习集工作区的导航、菜单和辅助面板。底栏测量同时提供阅读区与分栏控件的净空。
+ * [POS]: 协调工作区导航、菜单和辅助面板。顶栏维护边缘滚动状态。底栏测量提供阅读区与分栏净空。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -305,6 +305,12 @@ export class StudyWorkspaceView extends ItemView {
     this.workspaceFloatingActions.append(documentShortcut,aiShortcut);
     this.mapPane.append(this.workspaceFloatingActions);
     this.root.append(this.toolbar, this.body, this.bottomCapsule, this.workspaceNoticeLayer, this.cleanViewHandle(), this.drawCleanPenStrip());
+    const toolbarResize = new ResizeObserver(() => {
+      const context = this.toolbar.querySelector<HTMLElement>(":scope > .ms-workspace-context");
+      if (context) this.syncTopContextOverflow(context);
+    });
+    toolbarResize.observe(this.toolbar);
+    this.register(() => toolbarResize.disconnect());
     const positionFloatingActions = () => {
       const root = this.root.getBoundingClientRect();
       const map = this.mapPane.getBoundingClientRect();
@@ -867,6 +873,17 @@ export class StudyWorkspaceView extends ItemView {
     context.append(favoritesButton, searchButton);
     if(sceneHeader){
       this.toolbar.append(context);this.toolbar.append(followButton);
+      context.addEventListener("scroll", () => this.syncTopContextOverflow(context), { passive: true });
+      context.addEventListener("focusin", ({ target }) => {
+        if (!(target instanceof HTMLElement) || !target.matches(":focus-visible")) return;
+        const viewport = context.getBoundingClientRect();
+        const button = target.getBoundingClientRect();
+        // 键盘进入半露出的入口时，把按钮与内侧焦点环一起滚入视野。
+        const left = button.left - viewport.left;
+        const right = button.right - viewport.right;
+        if (left < 0 || right > 0) context.scrollBy({ left: left < 0 ? left : right, behavior: "instant" });
+      });
+      this.syncTopContextOverflow(context);
       this.undoButton=null;
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
@@ -923,6 +940,11 @@ export class StudyWorkspaceView extends ItemView {
     this.drawBottomCapsule();
     this.syncCleanPenStrip();
     this.toolbarSignature=this.currentToolbarSignature();
+  }
+  private syncTopContextOverflow(context: HTMLElement): void {
+    const { scrollLeft, scrollWidth, clientWidth } = context;
+    context.toggleAttribute("data-overflow-left", scrollLeft > 0.5);
+    context.toggleAttribute("data-overflow-right", scrollWidth - clientWidth - scrollLeft > 0.5);
   }
   private currentToolbarSignature():string {
     const store=this.plugin.store;

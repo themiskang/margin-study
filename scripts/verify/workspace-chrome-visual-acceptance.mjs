@@ -1,6 +1,6 @@
 /**
- * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、styles-mindmap.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 验收目录、顶栏、底栏、脑图选择器与分栏控件。B9-8 记录分栏净空、真实点击、状态恢复及跨主题对比度。
+ * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、工作区样式、宿主主题、浏览器后端和顶栏玻璃专项。
+ * [OUTPUT]: 验收目录、顶栏、底栏、脑图选择器与分栏控件。B9-8 检查分栏，T10 检查顶栏玻璃、滚动与键盘焦点。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { runBrowser } from "./ego-harness.mjs";
 import { isEgoBrowserBackend } from "./browser-backend.mjs";
+import { TOP_GLASS_PROBE, verifyTopGlass } from "./workspace-top-glass.mjs";
 import {
   loadRealObsidianAppCss,
   CHROME_THEME_PRESETS,
@@ -34,6 +35,7 @@ const reportPath = argValue("--report") ? resolve(argValue("--report")) : null;
 const screenshotDir = argValue("--screenshots") ? resolve(argValue("--screenshots")) : null;
 const screenshotPrefix = argValue("--prefix") || "after";
 const dividerOnly = process.argv.includes("--divider-only");
+const topOnly = process.argv.includes("--top-only");
 
 // ============================================================
 // Static Audit (R2-UI-01): TOC & Document Navigation CSS colors === 0
@@ -4095,6 +4097,7 @@ async function initWorkspace() {
   },
 };
 
+${TOP_GLASS_PROBE}
 (window as any).__ready = true;
 `;
 
@@ -4189,6 +4192,12 @@ async function clickPoint(point) {
   await browser("mouse", "down", "left");
   await browser("mouse", "up", "left");
 }
+const runTopGlass = () => verifyTopGlass({
+  browser, evalJson, screenshotDir, screenshotPrefix,
+  cssAudit: { hardcoded: topHardcodedColors.length, broad: broadHostVarRemappings.length,
+    outside: topPrivateTokenOutOfScope.length },
+  realCss: topOnly || obsidianCss.appCssReal ? obsidianCss.appCssReal && obsidianCss.appCssBytes === 600178 : null,
+});
 async function measureDividerMatrix() {
   const matrix = [];
   const failures = [];
@@ -4503,6 +4512,19 @@ try {
     if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n");
     console.log(`B9-8 divider controls: ${report.geometry.matrix.length} geometry combinations, ${report.failures.length} failures`);
     process.exitCode = report.failures.length ? 1 : 0;
+  } else if (topOnly) {
+    const assertions = await runTopGlass();
+    await evalJson("window.__chromeApi.cleanup()");
+    const passed = assertions.every(item => item.passed);
+    if (reportPath) await writeFile(reportPath, JSON.stringify({
+      appCssReal: obsidianCss.appCssReal, appCssBytes: obsidianCss.appCssBytes, appCssSource: obsidianCss.source,
+      assertions, passed,
+    }, null, 2) + "\n");
+    for (const item of assertions) {
+      console.log(`${item.passed ? "PASS" : "FAIL"} ${item.name}`);
+      if (!item.passed) console.log(item.details.failures.slice(0, 16).join("\n"));
+    }
+    process.exitCode = passed ? 0 : 1;
   } else {
     await runFullSuite();
   }
@@ -5759,6 +5781,7 @@ async function runFullSuite() {
 
   const m1 = await measureMapMatrix();
   const m1Isolation = await evalJson('window.__chromeApi.checkTokenDyeIsolation("--ms-map-menu-")');
+  const topGlass = await runTopGlass();
 
   await evalJson("window.__chromeApi.cleanup()");
 
@@ -6697,6 +6720,7 @@ async function runFullSuite() {
       passed: t9Failures.length === 0,
       details: { failures: t9Failures, mindmapMenuClickRace },
     },
+    ...topGlass,
     {
       name: "R2-UI-03 B1: Bottom-capsule AST hardcoded colors === 0, 0 new broad host remaps & --ms-bottom-* subtree dye isolation",
       passed: b1Failures.length === 0,
