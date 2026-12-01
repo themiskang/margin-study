@@ -149,6 +149,9 @@ const topPrivateTokenDecls = [];
 const topPrivateTokenOutOfScope = [];
 const bottomPrivateTokenDecls = [];
 const bottomPrivateTokenOutOfScope = [];
+let b9SharedPressedHoverMatched = 0;
+const b9SharedPressedHoverViolations = [];
+const b9FinishTokenOutOfScope = [];
 const BASELINE_BROAD_HOST_VARS = new Set([
   "--background-primary",
   "--background-secondary",
@@ -204,9 +207,37 @@ for (const rule of parsedWorkspaceRules) {
     }
     if (d.prop.startsWith("--ms-bottom-") && d.prop !== "--ms-bottom-bar-clearance") {
       bottomPrivateTokenDecls.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
-      const everyPartInBottom = splitTopLevelSelectors(rule.selector).every((part) => BOTTOM_SCOPE_RE.test(part));
+      const parts = splitTopLevelSelectors(rule.selector);
+      const everyPartInBottom = parts.every((part) => BOTTOM_SCOPE_RE.test(part));
       if (!everyPartInBottom) {
         bottomPrivateTokenOutOfScope.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+      }
+      if (d.prop === "--ms-bottom-pressed-hover-bg") {
+        const targetsNonDarkGrayDarkOverflow = parts.some(
+          (part) =>
+            /\.ms-bottom-overflow-menu\b/.test(part) &&
+            /data-reading-theme=(?:gray|dark)\b/.test(part) &&
+            !/\.(?:theme-dark|ms-theme-dark)\b/.test(part),
+        );
+        if (targetsNonDarkGrayDarkOverflow) {
+          b9SharedPressedHoverMatched++;
+          const normalizedVal = d.val.replace(/\s+/g, " ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").replace(/,\s+/g, ",").trim();
+          const expectedVal = "color-mix(in srgb,var(--ms-reading-text) 20%,var(--ms-reading-raised))";
+          if (normalizedVal !== expectedVal) {
+            b9SharedPressedHoverViolations.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val, expected: expectedVal });
+          }
+        }
+      }
+      if (d.prop.startsWith("--ms-bottom-finish-") || d.prop.startsWith("--ms-bottom-continuous-")) {
+        const everyPartScopedToContinuous = parts.every(
+          (part) =>
+            /\.ms-bottom-capsule-shell\b/.test(part) &&
+            /\.ms-bottom-continuous-(?:finish|status)\b/.test(part) &&
+            !/\.ms-bottom-overflow-menu\b/.test(part),
+        );
+        if (!everyPartScopedToContinuous) {
+          b9FinishTokenOutOfScope.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+        }
       }
     }
   }
@@ -3064,6 +3095,99 @@ async function initWorkspace() {
         afterInlineRestored,
     };
   },
+
+  inspectBottomScopeForHover: async (isDarkHost: boolean, openOverflow: boolean) => {
+    const { root } = activeCtx;
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
+    const resolveCssBg = (parent: HTMLElement | null, expr: string) => {
+      if (!parent) return "";
+      const probe = document.createElement("span");
+      probe.style.position = "fixed";
+      probe.style.pointerEvents = "none";
+      probe.style.visibility = "hidden";
+      probe.style.backgroundColor = expr;
+      parent.appendChild(probe);
+      const bg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return bg;
+    };
+
+    if (openOverflow) {
+      const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+      if (toggle && !root.querySelector(".ms-bottom-overflow-menu")) {
+        toggle.click();
+        await frame();
+        await frame();
+      }
+    }
+
+    const menu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    const insideShell = !!(menu && shell && shell.contains(menu));
+    const expectedSharedExpr = isDarkHost
+      ? "color-mix(in srgb, var(--background-secondary-alt) 78%, var(--text-on-accent) 22%)"
+      : "color-mix(in srgb, var(--ms-reading-text) 20%, var(--ms-reading-raised))";
+    const expectedFinishExpr = isDarkHost
+      ? "color-mix(in srgb, var(--background-secondary-alt) 78%, var(--text-on-accent) 22%)"
+      : "color-mix(in srgb, var(--ms-reading-text) 18%, var(--ms-reading-raised))";
+    const expectedMenuHoverExpr = isDarkHost
+      ? "color-mix(in srgb, var(--text-on-accent) 10%, var(--background-secondary-alt))"
+      : "color-mix(in srgb, var(--ms-reading-text) 10%, var(--ms-reading-raised))";
+
+    const probeHost = menu ?? shell ?? root;
+    const expectedSharedPressedHoverBg = resolveCssBg(probeHost, expectedSharedExpr);
+    const expectedFinishHoverBg = resolveCssBg(probeHost, expectedFinishExpr);
+    const expectedMenuItemHoverBg = resolveCssBg(probeHost, expectedMenuHoverExpr);
+
+    const menuCs = menu ? getComputedStyle(menu) : null;
+    const shellCs = shell ? getComputedStyle(shell) : null;
+    const menuPressedHoverToken = menuCs?.getPropertyValue("--ms-bottom-pressed-hover-bg").trim() || "";
+    const shellPressedHoverToken = shellCs?.getPropertyValue("--ms-bottom-pressed-hover-bg").trim() || "";
+    const menuFinishToken = menuCs?.getPropertyValue("--ms-bottom-finish-hover-bg").trim() || "";
+    const shellFinishToken = shellCs?.getPropertyValue("--ms-bottom-finish-hover-bg").trim() || "";
+    const menuPressedHoverBg = menu ? resolveCssBg(menu, "var(--ms-bottom-pressed-hover-bg)") : "";
+    const shellPressedHoverBg = shell ? resolveCssBg(shell, "var(--ms-bottom-pressed-hover-bg)") : "";
+
+    return {
+      menuOpen: !!menu,
+      insideShell,
+      menuParentClass: menu?.parentElement?.className || "",
+      menuPressedHoverToken,
+      shellPressedHoverToken,
+      menuFinishToken,
+      shellFinishToken,
+      menuPressedHoverBg,
+      shellPressedHoverBg,
+      expectedSharedPressedHoverBg,
+      expectedFinishHoverBg,
+      expectedMenuItemHoverBg,
+    };
+  },
+
+  ensurePressedExcerptTextTool: async () => {
+    const { root } = activeCtx;
+    const btn = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools button.ms-bottom-action[data-ms-tool="excerpt.text"]:not(.is-bottom-overflowed)');
+    if (!btn) return { found: false, pressed: null };
+    if (btn.getAttribute("aria-pressed") !== "true") {
+      btn.click();
+      await frame();
+      await frame();
+    }
+    const updated = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools button.ms-bottom-action[data-ms-tool="excerpt.text"]:not(.is-bottom-overflowed)');
+    return {
+      found: !!updated,
+      pressed: updated?.getAttribute("aria-pressed") ?? null,
+    };
+  },
+
+  closeBottomOverflowMenu: async () => {
+    const { root } = activeCtx;
+    if (root.querySelector(".ms-bottom-overflow-menu")) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await frame();
+      await frame();
+    }
+    return { closed: !root.querySelector(".ms-bottom-overflow-menu") };
+  },
 };
 
 (window as any).__ready = true;
@@ -4247,6 +4371,82 @@ try {
     }
   }
   await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+
+  // B9-5 Scope: Verify overflow menu (outside shell) & existing pressed tool keep baseline 20% hover while finish button scopes 18%
+  const b9ScopeCombos = [
+    { hostTheme: "light-normal", readingTheme: "gray", isDarkHost: false },
+    { hostTheme: "light-normal", readingTheme: "dark", isDarkHost: false },
+    { hostTheme: "high-contrast", readingTheme: "gray", isDarkHost: false },
+    { hostTheme: "high-contrast", readingTheme: "dark", isDarkHost: false },
+    { hostTheme: "dark-low-contrast", readingTheme: "gray", isDarkHost: true },
+    { hostTheme: "dark-low-contrast", readingTheme: "dark", isDarkHost: true },
+  ];
+  const b9ScopeIsolation = {};
+  for (const combo of b9ScopeCombos) {
+    const key = `${combo.hostTheme}/${combo.readingTheme}`;
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(combo.hostTheme)})`);
+    await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(combo.readingTheme)})`);
+
+    // 1. Narrow viewport: open overflow menu outside shell & verify token + real item hover
+    await browser("set", "viewport", "460", "800");
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+    const menuSnap = await evalJson(`window.__chromeApi.inspectBottomScopeForHover(${combo.isDarkHost}, true)`);
+    const unpressedItemSel = '.ms-bottom-overflow-menu .ms-bottom-overflow-item:not(:disabled):not([aria-pressed="true"])';
+    const itemCenter = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(unpressedItemSel)}, 0)`);
+    await browser("mouse", "move", "10", "10");
+    const menuItemNormal = itemCenter ? await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(unpressedItemSel)}, 0)`) : null;
+    let menuItemHover = null;
+    if (itemCenter) {
+      await browser("mouse", "move", String(itemCenter.x), String(itemCenter.y));
+      menuItemHover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(unpressedItemSel)}, 0)`);
+      await browser("mouse", "move", "10", "10");
+    }
+    const closeMenuRes = await evalJson("window.__chromeApi.closeBottomOverflowMenu()");
+
+    // 2. Desktop viewport: existing pressed tool (continuous excerpt OFF) real hover
+    await browser("set", "viewport", "1280", "800");
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+    const pressedPrep = await evalJson("window.__chromeApi.ensurePressedExcerptTextTool()");
+    const desktopSnap = await evalJson(`window.__chromeApi.inspectBottomScopeForHover(${combo.isDarkHost}, false)`);
+    const pressedToolSel = '.ms-bottom-scene-tools button.ms-bottom-action[data-ms-tool="excerpt.text"][aria-pressed="true"]';
+    const pressedCenter = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(pressedToolSel)}, 0)`);
+    await browser("mouse", "move", "10", "10");
+    const pressedToolNormal = pressedCenter ? await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(pressedToolSel)}, 0)`) : null;
+    let pressedToolHover = null;
+    if (pressedCenter) {
+      await browser("mouse", "move", String(pressedCenter.x), String(pressedCenter.y));
+      pressedToolHover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(pressedToolSel)}, 0)`);
+      await browser("mouse", "move", "10", "10");
+    }
+
+    // 3. Desktop viewport: continuous excerpt finish button (continuous excerpt ON) real hover
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", true)');
+    const finishSel = ".ms-bottom-capsule-shell button.ms-bottom-continuous-finish";
+    const finishCenter = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(finishSel)}, 0)`);
+    await browser("mouse", "move", "10", "10");
+    const finishNormal = finishCenter ? await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(finishSel)}, 0)`) : null;
+    let finishHover = null;
+    if (finishCenter) {
+      await browser("mouse", "move", String(finishCenter.x), String(finishCenter.y));
+      finishHover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(finishSel)}, 0)`);
+      await browser("mouse", "move", "10", "10");
+    }
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+
+    b9ScopeIsolation[key] = {
+      isDarkHost: combo.isDarkHost,
+      menuSnap,
+      menuItemNormal,
+      menuItemHover,
+      menuClosed: Boolean(closeMenuRes?.closed),
+      pressedPrep,
+      desktopSnap,
+      pressedToolNormal,
+      pressedToolHover,
+      finishNormal,
+      finishHover,
+    };
+  }
   await evalJson('window.__chromeApi.setTheme("light-normal")');
   await evalJson('window.__chromeApi.setReadingTheme("white")');
   await browser("set", "viewport", "1440", "900");
@@ -4904,6 +5104,75 @@ try {
     }
   }
 
+  // B9-5 Scope: Overflow menu outside shell & existing pressed tools preserve baseline hover; finish adjustment scoped strictly to finish button
+  const b9ScopeFailures = [];
+  if (b9SharedPressedHoverMatched < 1) {
+    b9ScopeFailures.push("AST: missing baseline gray/dark shared --ms-bottom-pressed-hover-bg rule matching .ms-bottom-overflow-menu");
+  }
+  if (b9SharedPressedHoverViolations.length > 0) {
+    b9ScopeFailures.push(`AST: shared --ms-bottom-pressed-hover-bg mutated on overflow-menu rule: ${JSON.stringify(b9SharedPressedHoverViolations)}`);
+  }
+  if (b9FinishTokenOutOfScope.length > 0) {
+    b9ScopeFailures.push(`AST: continuous finish private token declared outside finish button scope: ${JSON.stringify(b9FinishTokenOutOfScope)}`);
+  }
+  for (const [key, s] of Object.entries(b9ScopeIsolation)) {
+    const tag = `B9-5-Scope[${key}]`;
+    const ms = s.menuSnap;
+    const ds = s.desktopSnap;
+    if (!ms?.menuOpen) {
+      b9ScopeFailures.push(`${tag}: overflow menu did not open`);
+    } else {
+      if (ms.insideShell !== false) {
+        b9ScopeFailures.push(`${tag}: expected overflow menu outside shell (insideShell=${ms.insideShell})`);
+      }
+      if (ms.menuPressedHoverBg !== ms.expectedSharedPressedHoverBg) {
+        b9ScopeFailures.push(`${tag}: menu --ms-bottom-pressed-hover-bg=${ms.menuPressedHoverBg} (token=${ms.menuPressedHoverToken}) !== baseline ${ms.expectedSharedPressedHoverBg}`);
+      }
+      if (ms.shellPressedHoverBg !== ms.expectedSharedPressedHoverBg) {
+        b9ScopeFailures.push(`${tag}: shell --ms-bottom-pressed-hover-bg=${ms.shellPressedHoverBg} (token=${ms.shellPressedHoverToken}) !== baseline ${ms.expectedSharedPressedHoverBg}`);
+      }
+      if (ms.menuFinishToken !== "" || ms.shellFinishToken !== "") {
+        b9ScopeFailures.push(`${tag}: finish hover token leaked to menu/shell (menu="${ms.menuFinishToken}", shell="${ms.shellFinishToken}")`);
+      }
+    }
+    if (!s.menuClosed) {
+      b9ScopeFailures.push(`${tag}: overflow menu failed to close on Escape`);
+    }
+    if (!s.menuItemHover?.matchesHover || s.menuItemHover.ownBg === s.menuItemNormal?.ownBg || s.menuItemHover.ownBg !== ms?.expectedMenuItemHoverBg || s.menuItemHover.ratio < 4.5) {
+      b9ScopeFailures.push(
+        `${tag}: overflow menu item hover mismatch (hover=${s.menuItemHover?.matchesHover}, bg=${s.menuItemHover?.ownBg}, expected=${ms?.expectedMenuItemHoverBg}, ratio=${s.menuItemHover?.ratio})`,
+      );
+    }
+    if (!s.pressedPrep?.found || s.pressedPrep.pressed !== "true") {
+      b9ScopeFailures.push(`${tag}: excerpt.text pressed tool not ready (${JSON.stringify(s.pressedPrep)})`);
+    } else if (
+      !s.pressedToolHover?.matchesHover ||
+      s.pressedToolHover.ownBg === s.pressedToolNormal?.ownBg ||
+      s.pressedToolHover.ownBg !== ds?.expectedSharedPressedHoverBg ||
+      s.pressedToolHover.ratio < 3.0
+    ) {
+      b9ScopeFailures.push(
+        `${tag}: existing pressed tool excerpt.text hover bg=${s.pressedToolHover?.ownBg} !== baseline ${ds?.expectedSharedPressedHoverBg} (normal=${s.pressedToolNormal?.ownBg}, matchesHover=${s.pressedToolHover?.matchesHover}, ratio=${s.pressedToolHover?.ratio})`,
+      );
+    }
+    if (!s.isDarkHost && s.pressedToolHover?.ownBg === ds?.expectedFinishHoverBg) {
+      b9ScopeFailures.push(`${tag}: existing pressed tool excerpt.text hover unexpectedly matches 18% finish hover bg (${s.pressedToolHover?.ownBg})`);
+    }
+    if (
+      !s.finishHover?.matchesHover ||
+      s.finishHover.ownBg === s.finishNormal?.ownBg ||
+      s.finishHover.ownBg !== ds?.expectedFinishHoverBg ||
+      s.finishHover.ratio < 4.5
+    ) {
+      b9ScopeFailures.push(
+        `${tag}: finish button hover bg=${s.finishHover?.ownBg} !== expected ${ds?.expectedFinishHoverBg} (normal=${s.finishNormal?.ownBg}, matchesHover=${s.finishHover?.matchesHover}, ratio=${s.finishHover?.ratio})`,
+      );
+    }
+    if (!s.isDarkHost && s.finishHover?.ownBg === s.pressedToolHover?.ownBg) {
+      b9ScopeFailures.push(`${tag}: finish button hover bg (${s.finishHover?.ownBg}) not isolated from shared pressed tool hover bg (${s.pressedToolHover?.ownBg})`);
+    }
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -5077,6 +5346,17 @@ try {
         b9ModeLinkage,
       },
     },
+    {
+      name: "R2-BUG-05 B9-5 Scope: Overflow menu outside shell & existing pressed tools keep baseline hover color; gray/dark finish hover adjustment isolated to finish button",
+      passed: b9ScopeFailures.length === 0,
+      details: {
+        failures: b9ScopeFailures,
+        b9SharedPressedHoverMatched,
+        b9SharedPressedHoverViolations,
+        b9FinishTokenOutOfScope,
+        b9ScopeIsolation,
+      },
+    },
   ];
 
   const fullReport = {
@@ -5121,6 +5401,7 @@ try {
     b9ClearanceAfter,
     b9ModeLinkage,
     b9ThemeMatrix,
+    b9ScopeIsolation,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
