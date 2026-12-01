@@ -3380,7 +3380,9 @@ async function initWorkspace() {
     const borderBackdrops = isDarkHost
       ? readingTheme === "white"
         ? paperCanvasBackdrops
-        : [darkHostCanvasBackdrop]
+        : readingTheme === "dark"
+          ? [darkHostCanvasBackdrop, ...paperCanvasBackdrops]
+          : [darkHostCanvasBackdrop, { name: readingTheme + "-paper", color: resolveCssColor(paperRaw) }]
       : paperCanvasBackdrops;
 
     const requireOuterBorder3 =
@@ -3615,7 +3617,9 @@ async function initWorkspace() {
     const borderBackdrops = isDarkHost
       ? readingTheme === "white"
         ? paperCanvasBackdrops
-        : [darkHostCanvasBackdrop]
+        : readingTheme === "dark"
+          ? [darkHostCanvasBackdrop, ...paperCanvasBackdrops]
+          : [darkHostCanvasBackdrop, { name: readingTheme + "-paper", color: resolveCssColor(paperRaw) }]
       : paperCanvasBackdrops;
     const requireOuterBorder3 =
       hostTheme === "high-contrast" || isDarkHost || readingTheme === "gray" || readingTheme === "dark";
@@ -3669,6 +3673,152 @@ async function initWorkspace() {
       menuItemText: { minRatio: itemMinRatio, worstBackdrop: itemWorstBackdrop },
       menuBorder: borderMinRatio === null ? null : { minRatio: borderMinRatio, worstBackdrop: borderWorstBackdrop },
       passed,
+    };
+  },
+
+  inspectBottomB10LiveUnderlayBorders: async () => {
+    const { root } = activeCtx;
+    const sampleUnderlay = (elToHide: HTMLElement, x: number, y: number) => {
+      const prevDisplay = elToHide.style.display;
+      elToHide.style.display = "none";
+      void document.body.offsetHeight;
+      const stack = document.elementsFromPoint(x, y);
+      const layers: ParsedColor[] = [];
+      const hits: { css: string; bg: string }[] = [];
+      for (const node of stack) {
+        if (!(node instanceof Element)) continue;
+        const bgRaw = getComputedStyle(node).backgroundColor;
+        const c = parseColor(bgRaw);
+        hits.push({ css: (node as HTMLElement).className || node.tagName.toLowerCase(), bg: bgRaw });
+        if (c && c.a > 0) {
+          layers.push(c);
+          if (c.a >= 0.999) break;
+        }
+      }
+      elToHide.style.display = prevDisplay;
+      let acc: ParsedColor = { r: 30, g: 32, b: 38, a: 1, raw: "rgb(30, 32, 38)" };
+      for (let i = layers.length - 1; i >= 0; i--) acc = composite(layers[i], acc);
+      return {
+        x,
+        y,
+        underlay: { r: Math.round(acc.r), g: Math.round(acc.g), b: Math.round(acc.b), raw: "rgb(" + Math.round(acc.r) + ", " + Math.round(acc.g) + ", " + Math.round(acc.b) + ")" },
+        topHit: hits[0] ?? null,
+        hits: hits.slice(0, 4),
+      };
+    };
+
+    const probeCleanStrip = async (label: string, readingTheme: string, hostMode: "dark-low-contrast" | "obsidian-dark-vars" | "obsidian-dark-real") => {
+      if (hostMode === "dark-low-contrast") {
+        applyChromeTheme("dark-low-contrast");
+      } else if (hostMode === "obsidian-dark-vars") {
+        applyChromeTheme("dark-low-contrast");
+        document.body.classList.remove("ms-theme-dark");
+        activeCtx.plugin.store.settings.theme = "light";
+      } else {
+        for (const key of ALL_VAR_KEYS) {
+          document.body.style.removeProperty(key);
+          document.documentElement.style.removeProperty(key);
+        }
+        document.body.classList.remove("theme-light", "theme-dark", "ms-theme-dark");
+        document.body.classList.add("theme-dark");
+        activeCtx.plugin.store.settings.theme = "light";
+      }
+      activeCtx.plugin.store.settings.readingTheme = readingTheme;
+      root.dataset.readingTheme = readingTheme;
+      await frame();
+      await (window as any).__chromeApi.setCleanViewMode(false, false);
+      await (window as any).__chromeApi.selectBottomScene("handwriting", true);
+      await frame();
+
+      const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+      const primaryBorderRaw = primary ? getComputedStyle(primary).borderTopColor : "";
+      const primaryBorderColor = parseColor(primaryBorderRaw);
+      let primaryLeft: any = null;
+      let primaryRight: any = null;
+      if (primary && primaryBorderColor) {
+        const pr = primary.getBoundingClientRect();
+        const pxL = Math.round(pr.left + pr.width * 0.25);
+        const pxR = Math.round(pr.right - pr.width * 0.25);
+        const py = Math.round(pr.top);
+        const uL = sampleUnderlay(primary, pxL, py);
+        const uR = sampleUnderlay(primary, pxR, py);
+        const rL = Number(contrastRatio(primaryBorderColor, { ...uL.underlay, a: 1 }).toFixed(4));
+        const rR = Number(contrastRatio(primaryBorderColor, { ...uR.underlay, a: 1 }).toFixed(4));
+        primaryLeft = { ...uL, ratio: rL };
+        primaryRight = { ...uR, ratio: rR };
+      }
+
+      await (window as any).__chromeApi.setCleanViewMode(true, true);
+      await frame();
+      const strip = root.querySelector<HTMLElement>(".ms-clean-pen-strip:not([hidden])");
+      if (!strip) {
+        await (window as any).__chromeApi.setCleanViewMode(false, false);
+        return { label, hostMode, readingTheme, error: "missing .ms-clean-pen-strip", passed: false };
+      }
+      const rect = strip.getBoundingClientRect();
+      const borderRaw = getComputedStyle(strip).borderTopColor;
+      const borderColor = parseColor(borderRaw);
+      const xLeft = Math.round(rect.left + rect.width * 0.25);
+      const xRight = Math.round(rect.right - rect.width * 0.25);
+      const yTop = Math.round(rect.top);
+      const underLeft = sampleUnderlay(strip, xLeft, yTop);
+      const underRight = sampleUnderlay(strip, xRight, yTop);
+      const leftRatio = borderColor ? Number(contrastRatio(borderColor, { ...underLeft.underlay, a: 1 }).toFixed(4)) : 0;
+      const rightRatio = borderColor ? Number(contrastRatio(borderColor, { ...underRight.underlay, a: 1 }).toFixed(4)) : 0;
+      await (window as any).__chromeApi.setCleanViewMode(false, false);
+      await frame();
+
+      const primaryOk = hostMode === "dark-low-contrast" ? true : Boolean(primaryLeft && primaryRight && primaryLeft.ratio >= 3.0 && primaryRight.ratio >= 3.0);
+      const passed = Boolean(borderColor && leftRatio >= 3.0 && rightRatio >= 3.0 && primaryOk);
+      return {
+        label,
+        hostMode,
+        readingTheme,
+        stripRect: { left: Number(rect.left.toFixed(1)), top: Number(rect.top.toFixed(1)), right: Number(rect.right.toFixed(1)), bottom: Number(rect.bottom.toFixed(1)) },
+        borderRaw,
+        left: { ...underLeft, ratio: leftRatio },
+        right: { ...underRight, ratio: rightRatio },
+        primaryBorderRaw,
+        primaryLeft,
+        primaryRight,
+        passed,
+      };
+    };
+
+    const results: Record<string, any> = {};
+    results["dark-low-contrast/gray/clean"] = await probeCleanStrip("dark-low-contrast/gray/clean", "gray", "dark-low-contrast");
+    results["dark-low-contrast/sepia/clean"] = await probeCleanStrip("dark-low-contrast/sepia/clean", "sepia", "dark-low-contrast");
+    results["dark-low-contrast/green/clean"] = await probeCleanStrip("dark-low-contrast/green/clean", "green", "dark-low-contrast");
+    results["obsidian-dark-vars/gray"] = await probeCleanStrip("obsidian-dark-vars/gray", "gray", "obsidian-dark-vars");
+    results["obsidian-dark-real/gray"] = await probeCleanStrip("obsidian-dark-real/gray", "gray", "obsidian-dark-real");
+
+    applyChromeTheme("light-normal");
+    activeCtx.plugin.store.settings.readingTheme = "white";
+    root.dataset.readingTheme = "white";
+    await frame();
+    return results;
+  },
+
+  prepareCleanPenCapture: async (hostTheme: string, readingTheme: string, hideStrip = false) => {
+    const { root } = activeCtx;
+    applyChromeTheme(hostTheme);
+    activeCtx.plugin.store.settings.readingTheme = readingTheme;
+    root.dataset.readingTheme = readingTheme;
+    await frame();
+    await (window as any).__chromeApi.setCleanViewMode(true, true);
+    await frame();
+    const strip = root.querySelector<HTMLElement>(".ms-clean-pen-strip:not([hidden])");
+    if (strip) {
+      strip.style.visibility = hideStrip ? "hidden" : "";
+      await frame();
+    }
+    const rect = strip ? strip.getBoundingClientRect() : null;
+    return {
+      hostTheme,
+      readingTheme,
+      hideStrip,
+      borderRaw: strip ? getComputedStyle(strip).borderTopColor : null,
+      rect: rect ? { left: Number(rect.left.toFixed(1)), top: Number(rect.top.toFixed(1)), right: Number(rect.right.toFixed(1)), bottom: Number(rect.bottom.toFixed(1)) } : null,
     };
   },
 
@@ -5009,10 +5159,21 @@ try {
     }
   }
   await browser("set", "viewport", "1440", "900");
+  const b10LiveUnderlayBorders = await evalJson("window.__chromeApi.inspectBottomB10LiveUnderlayBorders()");
 
   // Cross-split translucent refraction screenshot matrix (7 host x reading combos at 1440x900, including high-contrast/sepia)
   if (screenshotDir) {
     await browser("set", "viewport", "1440", "900");
+    await evalJson('window.__chromeApi.prepareCleanPenCapture("dark-low-contrast", "gray", false)');
+    await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-clean-dark-gray.png`));
+    await evalJson('window.__chromeApi.prepareCleanPenCapture("dark-low-contrast", "gray", true)');
+    await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-clean-dark-gray-underlay.png`));
+    await evalJson('window.__chromeApi.prepareCleanPenCapture("dark-low-contrast", "sepia", false)');
+    await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-clean-dark-sepia.png`));
+    await evalJson('window.__chromeApi.prepareCleanPenCapture("dark-low-contrast", "green", false)');
+    await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-clean-dark-green.png`));
+    await evalJson('window.__chromeApi.prepareCleanPenCapture("dark-low-contrast", "gray", false)');
+    await evalJson("window.__chromeApi.setCleanViewMode(false, false)");
     await evalJson("window.__chromeApi.setupCrossSplitBackdrop(true)");
     const crossSplitCombos = [
       ["light-normal", "white"],
@@ -5860,6 +6021,11 @@ try {
       b10Failures.push(`B10-4[overflow/${key}]: worst-backdrop overflow contrast failed ${JSON.stringify(oc)}`);
     }
   }
+  for (const [key, lu] of Object.entries(b10LiveUnderlayBorders)) {
+    if (!lu?.passed) {
+      b10Failures.push(`B10-4[live-underlay/${key}]: live DOM underlay border contrast failed ${JSON.stringify(lu)}`);
+    }
+  }
 
   const assertions = [
     {
@@ -6055,6 +6221,7 @@ try {
         b10MaterialMatrix,
         b10WorstContrastMatrix,
         b10OverflowContrastMatrix,
+        b10LiveUnderlayBorders,
       },
     },
   ];
@@ -6107,6 +6274,7 @@ try {
     b10MaterialMatrix,
     b10WorstContrastMatrix,
     b10OverflowContrastMatrix,
+    b10LiveUnderlayBorders,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
