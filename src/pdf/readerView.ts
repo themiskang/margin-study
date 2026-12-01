@@ -1,7 +1,7 @@
 /**
  * [INPUT]: PDF.js、Store 中的文档偏好、批注与留白控制器。
- * [OUTPUT]: PDF 阅读器、页坐标、视图操作与导出入口。
- * [POS]: 协调独立阅读器与工作区共用的 PDF 页面生命周期。
+ * [OUTPUT]: PDF 阅读器、定点缩放、宽度适配、页坐标与导出入口。
+ * [POS]: 管理独立阅读器与工作区的页面生命周期和每个标签的缩放状态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { pdfImageRegions } from "./imageRegions";
@@ -70,8 +70,12 @@ interface PageRecord {
 
 interface PdfReadingLocation { page: number; pageOffset: number; left: number; }
 type PdfLayout = "single" | "spread";
-interface PdfViewRestore { path: string; fitWidth?: boolean; scale?: number; layout?: PdfLayout; continuous?: boolean; position?: PdfReadingLocation; referenceId?: string; pdfPageId?: string; }
+type PdfWidthFit = "initial" | "width";
+interface PdfViewRestore { path: string; fitMode?: PdfWidthFit; scale?: number; layout?: PdfLayout; continuous?: boolean; position?: PdfReadingLocation; referenceId?: string; pdfPageId?: string; }
 function restoredScale(value: unknown): number | undefined { return typeof value === "number" && Number.isFinite(value) && value >= 0.3 && value <= 4 ? Number(value.toFixed(3)) : undefined; }
+
+const PDF_INITIAL_MAX_SCALE = 1.5;
+const PDF_MIN_FIT_VIEWPORT_WIDTH = 32;
 
 // 硬内存预算（每像素 4 字节 RGBA）：同时约束在屏缓存 + 活跃离屏双缓冲总峰值
 const DESKTOP_MAX_CACHED_PAGES = 4;
@@ -97,7 +101,7 @@ export class ReaderView extends ItemView {
   private thumbTasks = new Set<any>();
   private doc: any = null;
   private scale = 1.4;
-  private widthFitted = false;
+  private widthFit: { mode: PdfWidthFit; viewportWidth: number } | null = null;
   private fitRevision = 0;
   private activeOffscreenCanvases = new Map<number, Set<HTMLCanvasElement>>();
   private activeTempCanvases = new Set<HTMLCanvasElement>();
@@ -525,7 +529,7 @@ export class ReaderView extends ItemView {
   projectAnnotationInk(page: number, strokes: Stroke[][], inverse = false): Stroke[][] { return this.extendNotes.projectInk(page, strokes, inverse); }
   async refreshExtendLayout(): Promise<void> {
     if (!this.doc || !this.loadedPath || this.destroyed || !this.pages.size) return;
-    const path = this.loadedPath, revision = this.loadRevision, location = this.captureLocation(), mode = this.getHandwritingMode(), fitted = this.widthFitted;
+    const path = this.loadedPath, revision = this.loadRevision, location = this.captureLocation(), mode = this.getHandwritingMode();
     this.setHandwritingMode("off");
     for (const [page, rec] of this.pages) {
       const base = rec.baseViewport, original = this.originalPageSizes.get(page);
@@ -538,7 +542,12 @@ export class ReaderView extends ItemView {
     }
     await this.restoreHistoryLocation(location, false);
     if (this.destroyed || this.loadedPath !== path || this.loadRevision !== revision) return;
-    this.setHandwritingMode(mode); if (fitted) { await this.fitWidth(); await this.renderPageUnit(location.page); } for (const listener of this.pageChangeListeners) listener();
+    this.setHandwritingMode(mode);
+    if (this.widthFit) {
+      await this.fitPageWidth(this.widthFit.mode);
+      await this.renderPageUnit(location.page);
+    }
+    for (const listener of this.pageChangeListeners) listener();
     this.thumbObserver?.disconnect();this.thumbPanel?.replaceChildren();this.syncDisplayPageControls();
   }
   openPageReorganization(): void { openPageReorganization(this.plugin,this); }
@@ -695,7 +704,7 @@ export class ReaderView extends ItemView {
       const beforeId = previous.pages[this.captureLocation().page - 1]?.id ?? previous.pages[0].id;
       if (JSON.stringify(meta.pdfPageEdits ?? originalPdfPages(document instanceof EditedPdfDocument ? document.source.numPages : document.numPages)) !== JSON.stringify(previous)) throw new Error("页面已在其他窗口更新，请重新操作");
       const page = next.pages.findIndex(entry => entry.id === selectedId) + 1;
-      this.restoredState = { path, scale: this.scale, fitWidth:this.widthFitted, layout: this.layout, continuous: this.continuous, pdfPageId: selectedId, position: { page: page || 1, pageOffset: 0, left: 0 } };
+      this.restoredState = { path, scale: this.scale, fitMode: this.widthFit?.mode, layout: this.layout, continuous: this.continuous, pdfPageId: selectedId, position: { page: page || 1, pageOffset: 0, left: 0 } };
       this.plugin.store.updateDocMeta(path, { ...remapEditedPdfMetadata(meta, previous, next, restored), pdfPageEdits: next });
       await this.plugin.store.flush();
       if (this.destroyed || this.loadedPath !== path || this.doc !== document) return;
@@ -734,7 +743,7 @@ export class ReaderView extends ItemView {
     const path = this.loadedPath, location = this.captureLocation(), id = previous.pages[location.page - 1]?.id;
     const page = incoming?.pages.findIndex(entry => entry.id === id) ?? location.page - 1;
     this.closePageEditor?.(); this.closePageEditor = null;
-    this.restoredState = {path,scale:this.scale,fitWidth:this.widthFitted,layout:this.layout,continuous:this.continuous,pdfPageId:id,position:{...location,page:page < 0 ? Math.min(location.page,incoming?.pages.length ?? sourceCount) : page+1}};
+    this.restoredState = {path,scale:this.scale,fitMode:this.widthFit?.mode,layout:this.layout,continuous:this.continuous,pdfPageId:id,position:{...location,page:page < 0 ? Math.min(location.page,incoming?.pages.length ?? sourceCount) : page+1}};
     this.syncingPageEdits = true;
     void this.loadFileByPath(path,true).finally(() => { this.syncingPageEdits = false; });
   }
@@ -768,7 +777,7 @@ export class ReaderView extends ItemView {
     this.applyingCrop = true;
     try {
       this.setHandwritingMode("off");
-      this.navigationRevision++; this.navigationPage = null; this.widthFitted = false;
+      this.navigationRevision++; this.navigationPage = null; this.widthFit = null;
       this.crop = crop;
       for (const [page, rec] of this.pages) {
         this.releasePage(page, rec);
@@ -804,7 +813,7 @@ export class ReaderView extends ItemView {
   }
   async refreshPageCollection(referenceId = this.getPageReference(this.currentPage)?.id, preserveEditHistory = false): Promise<void> {
     if (!this.loadedPath || !(this.doc instanceof PageCollectionDocument)) return;
-    const path=this.loadedPath; this.restoredState={path,scale:this.scale,fitWidth:this.widthFitted,layout:this.layout,continuous:this.continuous,position:this.captureLocation(),referenceId}; await this.loadFileByPath(path,true,preserveEditHistory);
+    const path=this.loadedPath; this.restoredState={path,scale:this.scale,fitMode:this.widthFit?.mode,layout:this.layout,continuous:this.continuous,position:this.captureLocation(),referenceId}; await this.loadFileByPath(path,true,preserveEditHistory);
   }
 
   async setState(state: any): Promise<void> {
@@ -813,7 +822,7 @@ export class ReaderView extends ItemView {
       const position = state.position;
       this.restoredState = { path: p,
         scale: restoredScale(state.scale),
-        fitWidth: state.pdfFitWidth === true,
+        fitMode: state.pdfFitWidth === true ? state.pdfInitialFit === true ? "initial" : "width" : undefined,
         referenceId: typeof state.referenceId === "string" ? state.referenceId : undefined,
         pdfPageId: typeof state.pdfPageId === "string" ? state.pdfPageId : undefined,
         layout: state.pdfLayout === "single" || state.pdfLayout === "spread" ? state.pdfLayout : undefined,
@@ -833,12 +842,17 @@ export class ReaderView extends ItemView {
   /** 双击文件（registerExtensions 接管默认打开）时由 Obsidian 调用 */
   async onLoadFile(file: TFile): Promise<void> {
     if (!["pdf","msref"].includes(file.extension.toLowerCase())) return;
+    if (this.loadedPath !== file.path && this.restoredState?.path !== file.path) {
+      this.restoredState = { path: file.path };
+    }
     if (this.scrollEl && !this.destroyed) await this.loadFileByPath(file.path);
     else this.filePath = file.path;
   }
 
   getState(): Record<string, unknown> {
-    return { filePath: this.filePath, scale: this.doc ? this.scale : this.restoredState?.scale ?? this.scale, pdfLayout: this.layout, pdfContinuous: this.continuous, pdfFitWidth:this.doc?this.widthFitted:this.restoredState?.fitWidth??false,
+    const fitMode = this.doc ? this.widthFit?.mode : this.restoredState?.fitMode;
+    return { filePath: this.filePath, scale: this.doc ? this.scale : this.restoredState?.scale ?? this.scale, pdfLayout: this.layout, pdfContinuous: this.continuous, pdfFitWidth: !!fitMode,
+      ...(fitMode === "initial" ? { pdfInitialFit: true } : {}),
       referenceId: this.getPageReference(this.currentPage)?.id,
       ...(this.doc instanceof EditedPdfDocument ? { pdfPageId: this.getPdfPageId(this.captureLocation().page) } : {}),
       position: this.doc ? this.captureLocation() : this.restoredState?.position };
@@ -893,10 +907,11 @@ export class ReaderView extends ItemView {
     this.thumbPanel = el("div", { class: "ms-thumb-panel" });
     root.append(this.thumbPanel, this.toolbarEl, this.scrollEl);
     this.positionObserver = new ResizeObserver(() => {
+      const width = this.scrollEl.clientWidth;
       const anchor = this.locationAnchor;
-      const resized = anchor && (anchor.width !== this.scrollEl.clientWidth || anchor.height !== this.scrollEl.clientHeight);
+      const resized = anchor && (anchor.width !== width || anchor.height !== this.scrollEl.clientHeight);
       this.updateExtendScrollSpace();
-      if (this.canMeasureLocation() && !this.fitPending && this.navigationPage === null) {
+      if (!this.refitAfterResize() && this.canMeasureLocation() && !this.fitPending && this.navigationPage === null) {
         const location = this.pendingLocation ?? (resized ? anchor.location : null);
         if (location) void this.restoreHistoryLocation(location, false);
       }
@@ -971,11 +986,14 @@ export class ReaderView extends ItemView {
     this.scrollEl.addEventListener("touchend", clearTouchNav, { passive: true, signal });
     this.scrollEl.addEventListener("touchcancel", clearTouchNav, { passive: true, signal });
     this.scrollEl.addEventListener("wheel", (event) => {
-      if (event.ctrlKey || event.metaKey) return;
+      if (event.ctrlKey || event.metaKey) {
+        this.zoomFromWheel(event);
+        return;
+      }
       const absY = Math.abs(event.deltaY);
       const absX = Math.abs(event.deltaX);
       if (absY > 0 && absY >= absX) this.releaseNavigationOnUserInput();
-    }, { passive: true, signal });
+    }, { passive: false, signal });
     this.scrollEl.addEventListener("scroll", () => {
       if (!this.hasLocationAnchor() && this.navigationPage === null) {
         this.syncCurrentPageFromScroll();
@@ -1408,11 +1426,13 @@ export class ReaderView extends ItemView {
     if ((event as CustomEvent).detail !== this.plugin.store || !this.scrollEl) return;
     const continuous = this.plugin.store.settings.readingMode !== "paged";
     const fitVertical = continuous && !this.continuous;
+    const layout = !continuous && this.plugin.store.settings.doublePage ? "spread" : "single";
+    const fitLayout = this.widthFit && this.layout !== layout;
     this.continuous = continuous;
-    this.layout = !continuous && this.plugin.store.settings.doublePage ? "spread" : "single";
+    this.layout = layout;
     this.reflowPages(this.currentPage);
     if (this.doc) void this.renderPageUnit(this.currentPage);
-    if (this.doc && fitVertical) void this.fitWidth();
+    if (fitLayout || fitVertical) void this.fitPageWidth(this.widthFit?.mode ?? "width");
   };
   getCurrentPage(): number { return this.currentPage; }
   async restoreExactReadingPosition(page: number, top: number, left: number): Promise<boolean> {
@@ -1432,6 +1452,7 @@ export class ReaderView extends ItemView {
     const location = this.doc ? this.captureLocation() : { page: this.currentPage, pageOffset: 0, left: 0 };
     const settings = this.plugin.store.settings;
     const modeChanged = continuous !== this.continuous;
+    const previousLayout = this.layout;
     if (continuous && !modeChanged && layout === "spread") { new Notice("请先切回翻页阅读"); this.syncLayoutControls(); return; }
     if (!continuous && (layout === "spread" || !modeChanged) && (layout === "spread") !== !!settings.doublePage) {
       settings.doublePage = layout === "spread";
@@ -1443,7 +1464,9 @@ export class ReaderView extends ItemView {
     this.reflowPages(location.page);
     window.dispatchEvent(new CustomEvent("marginstudy-reading-layout", { detail: this.plugin.store }));
     if (this.doc) await this.restoreHistoryLocation(location, false);
-    if (this.doc && continuous && modeChanged) await this.fitWidth();
+    if ((this.widthFit && this.layout !== previousLayout) || (continuous && modeChanged)) {
+      await this.fitPageWidth(this.widthFit?.mode ?? "width");
+    }
     this.app.workspace.requestSaveLayout();
   }
 
@@ -1526,7 +1549,7 @@ export class ReaderView extends ItemView {
       if (!this.isPinching()) this.saveReadingState();
     }, 250);
   };
-  private async applyRestoredState(): Promise<void> {
+  private async applyRestoredState(initialLoad = false): Promise<void> {
     const saved = this.restoredState;
     if (!saved || saved.path !== this.loadedPath) return;
     this.restoredState = null;
@@ -1538,28 +1561,37 @@ export class ReaderView extends ItemView {
     }
     this.continuous = this.plugin.store.settings.readingMode !== "paged";
     this.layout = !this.continuous && this.plugin.store.settings.doublePage ? "spread" : "single";
-    if (saved.scale !== undefined && saved.scale !== this.scale) this.applyScale(saved.scale,false);
-    this.reflowPages(Math.min(this.pages.size, saved.position?.page ?? 1));
-    if (saved.position) await this.restoreHistoryLocation({ ...saved.position, page: Math.min(this.pages.size, saved.position.page) }, false);
+    if (saved.scale !== undefined) {
+      this.widthFit = null;
+      if (saved.scale !== this.scale) this.applyScale(saved.scale, false);
+    }
+    const page = Math.min(this.pages.size, saved.position?.page ?? 1);
+    this.reflowPages(page);
+    const fitMode = saved.fitMode ?? (initialLoad && saved.scale === undefined ? "initial" : undefined);
+    const previous = this.scale;
+    if (fitMode) {
+      this.widthFit = { mode: fitMode, viewportWidth: 0 };
+      await this.fitPageWidth(fitMode, page);
+    }
+    if (saved.position) await this.restoreHistoryLocation({ ...saved.position, page, left: saved.position.left * this.scale / previous }, false);
     else await this.renderPageUnit(this.currentPage);
-    if(saved.fitWidth)await this.fitWidth();
   }
 
   setScale(scale: number): void {
     if (!Number.isFinite(scale)) return;
     const previous = this.scale;
     const location = this.doc ? this.captureLocation() : null;
-    this.applyScale(scale,true);
+    this.applyScale(Math.max(0.3, Math.min(4, scale)), true);
     if (location) void this.restoreHistoryLocation({ ...location, left: location.left * this.scale / previous }, false);
   }
   private applyScale(scale: number, saveDefault: boolean): void {
     if (!Number.isFinite(scale)) return;
-    this.widthFitted = false;
+    this.widthFit = null;
     this.navigationRevision++;
     this.navigationPage = null;
     this.pendingLocation = null;
     this.clearNavigationAnchors();
-    this.scale = Math.max(0.3, Math.min(4, Number(scale.toFixed(3))));
+    this.scale = Number(scale.toFixed(3));
     if (saveDefault) { this.plugin.store.settings.scale = this.scale; this.plugin.store.save(); this.app.workspace.requestSaveLayout(); }
     if (this.scaleEl) this.scaleEl.textContent = Math.round(this.scale * 100) + "%";
     // 仅重渲当前视口内页；视口外页置 -1，待滚动/observer 自然重渲（性能优化 C）
@@ -1577,7 +1609,9 @@ export class ReaderView extends ItemView {
         }
       }
       if (this.visiblePages.has(num)) {
-        if (rec.renderedScale !== this.scale) void this.renderPage(num);
+        if (rec.renderedScale !== this.scale || (rec.renderPromise && rec.renderingScale !== this.scale)) {
+          void this.renderPage(num);
+        }
       } else {
         this.releasePage(num, rec);
       }
@@ -1624,7 +1658,21 @@ export class ReaderView extends ItemView {
     }
   }
 
-  private findPinchAnchor(cx: number, cy: number): { page: number; u: number; v: number } | null {
+  private zoomFromWheel(event: WheelEvent): void {
+    if (!this.doc || event.defaultPrevented || this.isPinching() || hasBlockingHistoryOverlay(this.scrollEl.ownerDocument)) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], dialog')) return;
+    const mode = event.deltaMode;
+    const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? this.scrollEl.clientHeight : 1;
+    const pixels = event.deltaY * unit;
+    if (!Number.isFinite(pixels) || !pixels) return;
+    event.preventDefault();
+    const scale = Math.max(0.3, Math.min(4, this.scale * Math.exp(-pixels * 0.002)));
+    if (Number(scale.toFixed(3)) === this.scale) return;
+    const anchor = this.findZoomAnchor(event.clientX, event.clientY);
+    if (anchor) this.setScaleAtPoint(scale, anchor.page, anchor.u, anchor.v, event.clientX, event.clientY);
+  }
+
+  private findZoomAnchor(cx: number, cy: number): { page: number; u: number; v: number } | null {
     let best: { page: number; rect: DOMRect; dist: number } | null = null;
     for (const [num, rec] of this.pages) {
       if (!this.isPageShown(num) || this.folded.has(num)) continue;
@@ -1723,7 +1771,7 @@ export class ReaderView extends ItemView {
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     const cx = (a.x + b.x) / 2;
     const cy = (a.y + b.y) / 2;
-    const anchor = this.findPinchAnchor(cx, cy);
+    const anchor = this.findZoomAnchor(cx, cy);
     if (!anchor) return;
     const rows: { el: HTMLElement; left: number; top: number }[] = [];
     for (const row of new Set(this.pageRows.values())) {
@@ -1795,7 +1843,7 @@ export class ReaderView extends ItemView {
   /** Includes the whole spread; a manually zoomed page keeps its scale on pane changes. */
   isFittedToWidth(): boolean {
     if (!this.doc || !this.scrollEl.clientWidth) return false;
-    if (this.widthFitted) return true;
+    if (this.widthFit) return true;
     const pages = this.unitPages(this.captureLocation().page);
     const style = getComputedStyle(this.scrollEl);
     const gap = Math.max(0, parseFloat(style.getPropertyValue("--ms-page-gap")) || 0);
@@ -1805,22 +1853,55 @@ export class ReaderView extends ItemView {
   }
 
   fitWidth(): Promise<void> {
-    if (!this.doc) return Promise.resolve();
+    return this.fitPageWidth("width");
+  }
+
+  private refitAfterResize(): boolean {
+    const fit = this.widthFit;
+    const width = this.scrollEl.clientWidth;
+    if (this.destroyed || !fit || this.fitPending || this.navigationPage !== null ||
+        width <= PDF_MIN_FIT_VIEWPORT_WIDTH || width === fit.viewportWidth) return false;
+    void this.fitPageWidth(fit.mode);
+    return true;
+  }
+
+  private async fitPageWidth(mode: PdfWidthFit, openingPage?: number): Promise<void> {
+    if (!this.doc || this.scrollEl.clientWidth <= PDF_MIN_FIT_VIEWPORT_WIDTH) return;
     const doc = this.doc;
     const revision = this.loadRevision;
-    const fitRevision=++this.fitRevision,navigationRevision=this.navigationRevision;this.fitPending=fitRevision;
-    const pages = this.unitPages(this.captureLocation().page);
-    return Promise.all(pages.map((page) => doc.getPage(page))).then((loaded: any[]) => {
-      if (revision !== this.loadRevision || fitRevision !== this.fitRevision || navigationRevision !== this.navigationRevision || this.destroyed) return;
+    const navigationRevision = this.navigationRevision;
+    const fitRevision = ++this.fitRevision;
+    this.fitPending = fitRevision;
+    const pages = this.unitPages(openingPage ?? this.captureLocation().page);
+    try {
+      const loaded = await Promise.all(pages.map((page) => doc.getPage(page)));
+      const viewportWidth = this.scrollEl.clientWidth;
+      if (revision !== this.loadRevision || fitRevision !== this.fitRevision || navigationRevision !== this.navigationRevision ||
+          this.destroyed || viewportWidth <= PDF_MIN_FIT_VIEWPORT_WIDTH) return;
       const width = loaded.reduce((sum, page) => sum + this.getPageViewport(page, 1).width * (this.getMarginCommentArea() ? 1.4 : 1), 0);
       const style = getComputedStyle(this.scrollEl);
       const gap = Math.max(0, parseFloat(style.getPropertyValue("--ms-page-gap")) || 0);
       const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-      const avail = this.scrollEl.clientWidth - padding - Math.max(0, pages.length - 1) * gap;
-      this.setScale(Math.max(1, avail) / Math.max(1, width));
-      this.widthFitted = true;
-      this.saveReadingState();
-    }).catch(() => {}).finally(()=>{if(this.fitPending===fitRevision)this.fitPending=0;});
+      const available = viewportWidth - padding - Math.max(0, pages.length - 1) * gap;
+      if (width <= 0 || available <= 0) return;
+      const widthScale = Math.floor(1000 * available / width) / 1000;
+      const scale = Math.max(0.3, mode === "initial" ? Math.min(PDF_INITIAL_MAX_SCALE, widthScale) : widthScale);
+      const previous = this.scale;
+      if (scale !== previous) {
+        const location = openingPage === undefined ? this.captureLocation() : null;
+        this.applyScale(scale, false);
+        if (location) void this.restoreHistoryLocation({ ...location, left: location.left * scale / previous }, false);
+      }
+      this.widthFit = { mode, viewportWidth };
+      if (openingPage === undefined) this.saveReadingState();
+    } catch {
+      // 页面在测宽期间关闭或切换时，保留原缩放。
+    } finally {
+      if (this.fitPending === fitRevision) {
+        this.fitPending = 0;
+        if (navigationRevision !== this.navigationRevision) this.refitAfterResize();
+      }
+    }
   }
 
   private setCurrentPage(num: number): void {
@@ -1888,7 +1969,7 @@ export class ReaderView extends ItemView {
       this.setCurrentPage(page);
       this.saveReadingState();
       return true;
-    } finally { if (revision === this.navigationRevision) this.navigationPage = null; }
+    } finally { this.finishNavigation(revision); }
   }
 
   /** Single projection gate for overlays and source jumps, including legacy sidecars. */
@@ -1947,12 +2028,19 @@ export class ReaderView extends ItemView {
   private clearNavigationAnchors(): void {
     this.locationAnchor = null;
   }
+  private finishNavigation(revision: number): void {
+    if (revision !== this.navigationRevision) return;
+    this.navigationPage = null;
+    // 先提交跳转目标，再用最终阅读位置重新适配窗格。
+    this.refitAfterResize();
+  }
   private releaseNavigationOnUserInput(): void {
     this.navigationRevision++;
     this.navigationPage = null;
     this.pendingLocation = null;
     this.clearNavigationAnchors();
     this.syncCurrentPageFromScroll();
+    this.refitAfterResize();
   }
   private syncCurrentPageFromScroll(): void {
     if (this.destroyed || !this.doc || !this.continuous || this.pinchState || !this.canMeasureLocation()) return;
@@ -2105,7 +2193,7 @@ export class ReaderView extends ItemView {
       }
       this.pendingLocation = null;
       this.setCurrentPage(target.page);
-    } finally { if (revision === this.navigationRevision) this.navigationPage = null; }
+    } finally { this.finishNavigation(revision); }
   }
   private updateHistoryButtons(): void {
     if (this.historyBackEl) this.historyBackEl.disabled = !this.navigationHistory.canBack;
@@ -2223,7 +2311,7 @@ export class ReaderView extends ItemView {
     this.closeExtendPopover?.();
     this.loadedPath = null;
     this.syncPdfDisplay();
-    this.widthFitted = false;
+    this.widthFit = null;
     this.notebook = null;
     if (this.notebookTools) { clear(this.notebookTools); this.notebookTools.hidden = true; }
     const doc = this.doc;
@@ -2256,7 +2344,7 @@ export class ReaderView extends ItemView {
     if (!(file instanceof TFile)) throw new Error("笔记本文件已不存在");
     await updateNotebook(this.plugin, file, patch);
     if (this.destroyed || this.loadedPath !== path) return;
-    this.restoredState = { path, scale: this.scale, fitWidth:this.widthFitted, layout: this.layout, continuous: this.continuous, position: state.position as PdfReadingLocation };
+    this.restoredState = { path, scale: this.scale, fitMode: this.widthFit?.mode, layout: this.layout, continuous: this.continuous, position: state.position as PdfReadingLocation };
     await this.loadFileByPath(path, true);
   }
 
@@ -2325,7 +2413,7 @@ export class ReaderView extends ItemView {
       this.observer?.observe(wrapper);
     }
     this.reflowPages(1);
-    if (this.restoredState?.path === this.loadedPath) await this.applyRestoredState();
+    if (this.restoredState?.path === this.loadedPath) await this.applyRestoredState(true);
     else await this.renderPageUnit(1);
   }
 

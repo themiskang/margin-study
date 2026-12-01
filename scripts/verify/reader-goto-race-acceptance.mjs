@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 StudyWorkspaceView、ReaderView、Store 与 scripts/verify/ego-harness.mjs。
- * [OUTPUT]: 验证 GAP-READER-GOTO-01 瞬时定位版的 5 条连续模式跳页竞态、键盘连击同步与卸载清理二值断言（B1–B5）。
+ * [OUTPUT]: 验证连续模式跳页、分栏适配、输入控件滚轮隔离、键盘连击同步与卸载清理（B1–B5）。
  * [POS]: 公开浏览器验收套件 reader-goto-race，注册于 scripts/verify.mjs。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -586,7 +586,7 @@ async function runAll() {
   }
 
   // B3: Instant positioning under 8 non-vertical inputs:
-  //     (ctrl+wheel, horizontal wheel, non-nav link click, text drag select, <8px touch tap, pen down, outside wheel, TOC panel wheel)
+  //     (ctrl+wheel inside an input, horizontal wheel, non-nav link click, text drag select, <8px touch tap, pen down, outside wheel, TOC panel wheel)
   //     all remain stably on page 2 at expected scrollTop with locationAnchor intact, no freeze, no rebound;
   //     scrollbar track pointerdown still releases locationAnchor.
   {
@@ -623,8 +623,12 @@ async function runAll() {
       }
     };
 
-    await runNonVerticalCase("ctrlWheel", ctx => {
-      ctx.scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, ctrlKey: true, bubbles: true }));
+    await runNonVerticalCase("ctrlWheelInInput", ctx => {
+      const input = document.createElement("input");
+      input.style.position = "absolute";
+      ctx.scrollEl.append(input);
+      input.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, ctrlKey: true, bubbles: true, cancelable: true }));
+      input.remove();
     });
     await runNonVerticalCase("horizontalWheel", ctx => {
       ctx.scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaX: 240, deltaY: 0, bubbles: true }));
