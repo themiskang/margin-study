@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器和存储。
  * [OUTPUT]: 提供 PDF 标注控制器。
- * [POS]: 将手写栅格、回忆遮罩与摘录渲染到独立页面层。
+ * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -19,6 +19,7 @@ import { BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseC
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { recognizeImage, mergeOcrWords } from "../ocr/ocr";
 import { annotationGeometry, clientRectToPdfRect, uniquePdfRects } from "../anchors/pdfGeometry";
+import type { CssRect } from "../anchors/pdfGeometry";
 import { PageCollectionDocument, mapCollectionAnnotation } from "../documents/pageCollection";
 import type { LinkedPageAnnotation } from "../documents/pageCollection";
 import { boundedOverlayBox } from "../annot/overlay";
@@ -901,6 +902,14 @@ export class AnnotationController extends BaseAnnotationController {
     if (old) old.els.forEach((e) => this.detachAnnotationElement(e));
 
     const made: HTMLElement[] = [];
+    const markNote = ({ left, top, width }: CssRect) => {
+      if (!ann.noteText || ann.type === "note" || made.length) return;
+      const indicator = el("span", { class: "ms-ann-note-indicator", "aria-hidden": "true" });
+      indicator.style.left = `${Math.max(0, left + width - 8)}px`;
+      indicator.style.top = `${Math.max(0, top - 4)}px`;
+      rec.annLayer.append(indicator);
+      made.push(indicator);
+    };
     const finish = () => {
       const nbRef = this.isNotebookReference(ann);
       made.forEach((element) => {
@@ -950,7 +959,7 @@ export class AnnotationController extends BaseAnnotationController {
         div.style.height = `${height}px`;
         div.style.borderColor = ann.color;
         div.dataset.annId = ann.id;
-        div.title = ann.text ? ann.text.slice(0, 120) : "区域摘录";
+        div.title = ann.noteText || ann.text.slice(0, 120) || "区域摘录";
         div.addEventListener("click", (ev) => {
           ev.stopPropagation();
           this.onAnnClick(ann, ev);
@@ -959,6 +968,7 @@ export class AnnotationController extends BaseAnnotationController {
           ev.dataTransfer?.setData("text/plain", ann.cardId ?? "");
           ev.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
         });
+        markNote(projected);
         rec.annLayer.append(div);
         made.push(div);
       }
@@ -991,11 +1001,12 @@ export class AnnotationController extends BaseAnnotationController {
         div.append(dot);
       }
       div.dataset.annId = ann.id;
-      div.title = ann.type === "note" ? ann.noteText || "批注" : ann.text.slice(0, 80);
+      div.title = ann.noteText || (ann.type === "note" ? "批注" : ann.text.slice(0, 80));
       div.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this.onAnnClick(ann, ev);
       });
+      markNote(projected);
       rec.annLayer.append(div);
       made.push(div);
       if (ann.type === "highlight" || ann.type === "underline" || ann.type === "strike") {

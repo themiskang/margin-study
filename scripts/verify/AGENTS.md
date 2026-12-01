@@ -6,6 +6,7 @@
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
 - `card-delete-and-node-menu-acceptance.mjs` 运行 FB-04 合成宿主验收。核对列表与脑图删除、合并保护和单次撤销。
 - `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
+- `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。
 - `browser-backend.mjs` 唯一浏览器后端与可执行文件解析单源（`resolveBrowserExecutable` / `resolveBrowserBackend` / `isEgoBrowserBackend` / `resolveBrowserBinaryName`）。公开门禁需要 `ego-browser` 或 `agent-browser`：默认优先使用 `ego-browser`，未安装时自动回退 `agent-browser` 并在 stderr 输出 WARN；显式 `MARGINSTUDY_BROWSER=ego` 缺失或两者均缺失时明确报错退出；CI（`.github/workflows/ci.yml`）显式设置 `MARGINSTUDY_BROWSER=agent-browser` 保证行为确定。
 - `ego-harness.mjs` 统一隔离浏览器会话与命令接口（默认 `ego-browser`，`MARGINSTUDY_BROWSER=agent-browser` 回退；含 `resolveBrowserExecutable`、会话级持久 `ego-browser nodejs` 单进程桥接、DPR=1/light/focus 仿真与全命令兼容层）。

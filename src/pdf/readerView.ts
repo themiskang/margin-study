@@ -1,6 +1,6 @@
 /**
- * [INPUT]: PDF.js、Store 中的文档偏好、批注与留白控制器。
- * [OUTPUT]: PDF 阅读器、定点缩放、宽度适配、页坐标与导出入口。
+ * [INPUT]: PDF.js、PDF 大纲、Store 中的文档偏好、批注与留白控制器。
+ * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
  * [POS]: 管理独立阅读器与工作区的页面生命周期和每个标签的缩放状态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -147,6 +147,8 @@ export class ReaderView extends ItemView {
   private folded = new Set<number>();
   private bookmarked = new Set<number>();
   private thumbPanel: HTMLElement | null = null;
+  private tocEl: HTMLElement | null = null;
+  private tocButton: HTMLButtonElement | null = null;
   private scrollEl!: HTMLElement;
   private toolbarEl!: HTMLElement;
   private pageInfoEl!: HTMLElement;
@@ -367,6 +369,8 @@ export class ReaderView extends ItemView {
     this.workspaceChrome = enabled;
     const root = this.containerEl.children[1] as HTMLElement | undefined;
     root?.classList.toggle("ms-reader-native-chrome", enabled);
+    if (this.tocButton) this.tocButton.hidden = enabled;
+    if (enabled) this.setTocOpen(false);
     if (this.searchBoxEl && root) {
       this.searchBoxEl.classList.toggle("ms-native-reader-search", enabled);
       (enabled ? root : this.toolbarEl).append(this.searchBoxEl);
@@ -879,6 +883,7 @@ export class ReaderView extends ItemView {
     root.classList.toggle("ms-reader-native-chrome", this.workspaceChrome);
 
     this.toolbarEl = el("div", { class: "ms-toolbar", role: "toolbar", "aria-label": "阅读与批注工具" });
+    this.tocEl = el("nav", { class: "ms-pdf-toc", id: uid("pdf-toc"), "aria-label": "文档目录", hidden: true });
     this.scrollEl = el("div", { class: "ms-scroll" });
     // Keep document gestures inside the reader on mobile; do not cancel native scrolling or text selection.
     if (Platform.isMobile) {
@@ -905,7 +910,7 @@ export class ReaderView extends ItemView {
     this.scrollEl.addEventListener("scroll", this.saveReadingPosition, { passive: true });
     this.scrollEl.style.setProperty("--ms-page-gap", this.plugin.store.settings.pageGap + "px");
     this.thumbPanel = el("div", { class: "ms-thumb-panel" });
-    root.append(this.thumbPanel, this.toolbarEl, this.scrollEl);
+    root.append(this.thumbPanel, this.toolbarEl, this.tocEl, this.scrollEl);
     this.positionObserver = new ResizeObserver(() => {
       const width = this.scrollEl.clientWidth;
       const anchor = this.locationAnchor;
@@ -1170,6 +1175,12 @@ export class ReaderView extends ItemView {
     const searchBtn = btn("search", "文档内搜索", () => this.toggleSearch());
     const scanBtn = btn("scan-text", "识别当前扫描页", () => { void this.recognizeCurrentPage(); });
     const thumbBtn = btn("image", "缩略图", () => this.toggleThumb());
+    const tocButton = this.tocButton = btn("list", "目录", () => this.setTocOpen(this.tocEl!.hidden));
+    tocButton.classList.add("ms-pdf-toc-toggle", "ms-tb-text-btn");
+    tocButton.append("目录");
+    tocButton.hidden = this.workspaceChrome;
+    tocButton.setAttribute("aria-controls", this.tocEl!.id);
+    tocButton.setAttribute("aria-expanded", "false");
     const prevBm = btn("arrow-up", "上一书签", () => this.gotoBookmark(-1));
     const nextBm = btn("arrow-down", "下一书签", () => this.gotoBookmark(1));
     const compareBtn = btn("columns", "对照", () => this.compare());
@@ -1203,6 +1214,7 @@ export class ReaderView extends ItemView {
       searchBtn,
       scanBtn,
       thumbBtn,
+      tocButton,
       prevBm,
       nextBm,
       compareBtn,
@@ -1213,6 +1225,52 @@ export class ReaderView extends ItemView {
       spacer,
       annTools
     );
+  }
+
+  private setTocOpen(open: boolean): void {
+    const panel = this.tocEl, button = this.tocButton;
+    if (!panel || !button) return;
+    open = open && !this.workspaceChrome && !this.destroyed;
+    panel.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    button.classList.toggle("is-active", open);
+    if (open) void this.renderToc(panel);
+    else clear(panel);
+  }
+
+  private async renderToc(panel: HTMLElement): Promise<void> {
+    const status = el("p", { role: "status", class: "ms-muted", text: "正在读取目录…" });
+    panel.replaceChildren(status);
+    try {
+      const items = await this.getEditableOutline();
+      if (status.parentElement !== panel) return;
+      if (!items.length) {
+        status.textContent = "该 PDF 没有内嵌目录";
+        return;
+      }
+      const root = el("ul");
+      const lists = [root];
+      for (const item of items) {
+        const level = Math.max(0, Math.min(item.level, lists.length));
+        if (level < lists.length) lists.length = level + 1;
+        else {
+          const parent = lists[level - 1].lastElementChild;
+          if (parent) {
+            const nested = el("ul");
+            parent.append(nested);
+            lists.push(nested);
+          }
+        }
+        const entry = el("li");
+        const button = el("button", { type: "button", text: item.title, disabled: item.page < 1 });
+        button.addEventListener("click", () => this.gotoPage(item.page));
+        entry.append(button);
+        lists[lists.length - 1].append(entry);
+      }
+      panel.replaceChildren(root);
+    } catch {
+      if (status.parentElement === panel) status.textContent = "无法读取 PDF 目录";
+    }
   }
 
   /** 忆模式（对齐 MN4「沉浸·忆」）：模糊全部高亮，点击揭示，主动回忆后再看答案 */
@@ -2212,6 +2270,7 @@ export class ReaderView extends ItemView {
     }
     if (this.extendNotes.hasEditor()) await this.finishExtendEditing();
     const revision = ++this.loadRevision;
+    this.setTocOpen(false);
     this.ocrRequest++;this.recognizedPages.clear();
     this.speech?.stop();
     this.loadAbort?.abort();
@@ -2269,6 +2328,7 @@ export class ReaderView extends ItemView {
       this.plugin.activeReader = this; this.extendNotes.acceptLoaded();
       await this.buildPageShells({ w: base.width, h: base.height });
       if (!current()) return;
+      if (this.tocEl && !this.tocEl.hidden) void this.renderToc(this.tocEl);
       for (const listener of this.pageChangeListeners) listener();
       this.plugin.refreshSidebar();
       new Notice(`已加载 ${this.doc.numPages} 页`);
@@ -2284,6 +2344,7 @@ export class ReaderView extends ItemView {
   }
 
   private async disposeDocument(): Promise<void> {
+    this.setTocOpen(false);
     await this.finishExtendEditing(); this.extendNotes.reset();
     if (!this.applyingPageEdits) { this.closePageEditor?.(); this.closePageEditor = null; }
     this.cropEditorRevision++; this.closeCropEditor?.(); this.closeCropEditor = null;
