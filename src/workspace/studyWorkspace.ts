@@ -1321,7 +1321,7 @@ export class StudyWorkspaceView extends ItemView {
       tab.addEventListener("click",()=>{if(active&&this.root.clientWidth<=900){openScenePicker();tab.setAttribute("aria-expanded","true");return;}if(active&&(scene.id!=="recall"||this.isRecallActive()))return;closeCardActionMenu();activateScene(scene.id);});
       sceneNav.append(tab);
     }
-    sceneNav.append(el("span",{class:"ms-bottom-divider",role:"separator","aria-hidden":"true"}));
+    const navDivider=el("span",{class:"ms-bottom-divider ms-bottom-nav-divider",role:"separator","aria-hidden":"true"});
     const tools=el("div",{class:"ms-bottom-scene-tools",role:"toolbar","aria-label":template.scenes.find(scene=>scene.id===selection.sceneId)?.label+"工具","data-scene-id":selection.sceneId});
     const hasReader=!!this.reader;
     const toolKeys:Record<string,string>=selection.sceneId==="reading"?{"主题":"theme","标题链接":"title-links","块选择":"block-selection","撤销":"undo","重做":"redo","更多":"scene.more"}:selection.sceneId==="excerpt"?{"手型（摘录笔盒）":"excerpt.hand","文本":"excerpt.text","矩形":"excerpt.rectangle","留白":"excerpt.extend","套索":"lasso","连续摘录":"continuous-excerpt","铅笔笔尖":"ink","撤销":"undo","重做":"redo","标题链接":"title-links","块选择":"block-selection","文档笔记本":"document-notebook","更多":"excerpt.more"}:selection.sceneId==="handwriting"?{"普通笔 1":"pen.1","普通笔 2":"pen.2","荧光笔":"highlighter","铅笔":"pencil","套索":"lasso","橡皮擦":"eraser","手形工具":"hand","文本框":"text-box","图片框":"image-box","撤销":"undo","重做":"redo","手写层":"ink-layers","更多":"scene.more"}:selection.sceneId==="writing"?{"文本":"excerpt.text","矩形":"excerpt.rectangle","留白":"excerpt.extend","连续摘录":"continuous-excerpt","普通笔 1":"pen.1","普通笔 2":"pen.2","荧光笔":"highlighter","更多":"pen.more","套索":"lasso","橡皮擦":"eraser","手形工具":"hand","撤销":"undo","重做":"redo","工作区与文档更多":"scene.more"}:selection.sceneId==="organize"?{"卡片分组看板":"board","层级":"hierarchy","复制移动":"copy-move","链接":"links","选择":"selection","铅笔笔尖":"ink","撤销":"undo","重做":"redo","更多":"scene.more"}: {"层级":"hierarchy","重置":"recall-reset","AI提示":"ai-hint","回忆设置":"recall-settings","手写":"ink","自动加入复习":"auto-review","复习":"review","撤销":"undo","重做":"redo","更多":"scene.more"};
@@ -1414,7 +1414,7 @@ export class StudyWorkspaceView extends ItemView {
       for(const key of order){const item=items.find(candidate=>candidate.dataset.msTool===key);if(item&&item.parentElement===tools)tools.append(item);}
     }
     const continuous=this.reader instanceof ReaderView?this.reader.getContinuousExcerpt():null;
-    primary.append(sceneNav,tools);
+    primary.append(sceneNav,navDivider,tools);
     if(continuous?.active){
       const status=el("div",{class:"ms-bottom-continuous-status",role:"status"});
       status.append(el("span",{class:"ms-bottom-continuous-label",text:`连续摘录中 · ${continuous.count} 段`}));

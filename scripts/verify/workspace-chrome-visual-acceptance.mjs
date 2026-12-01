@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段与 R2-BUG-05 连续摘录状态胶囊段 B9），可选输出 JSON 报告与真实 Chromium 截图。
+ * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段、R2-BUG-05 连续摘录状态胶囊段 B9 与 R2-UI-04 底栏通透玻璃与去凸出段 B10），可选输出 JSON 报告与真实 Chromium 截图。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -2208,11 +2208,26 @@ async function initWorkspace() {
     const pressedBtn = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)');
     const pressedBg = pressedBtn ? getComputedStyle(pressedBtn).backgroundColor : "";
 
+    const navDivider = primary ? primary.querySelector<HTMLElement>(":scope > .ms-bottom-nav-divider") : null;
+    const navHasInnerDivider = !!nav?.querySelector(".ms-bottom-divider");
+    const primaryChildren = primary ? [...primary.children] : [];
+    const navIdx = nav ? primaryChildren.indexOf(nav) : -1;
+    const dividerIdx = navDivider ? primaryChildren.indexOf(navDivider) : -1;
+    const toolsIdx = tools ? primaryChildren.indexOf(tools) : -1;
+    const navRightGap =
+      nav && tabs.length
+        ? Number(Math.abs(nav.getBoundingClientRect().right - tabs[tabs.length - 1].getBoundingClientRect().right).toFixed(2))
+        : 999;
+
     return {
       sceneId: tools?.dataset.sceneId || "",
       shellBox: shell ? toBox(shell.getBoundingClientRect()) : null,
       primaryBox: primary ? toBox(primary.getBoundingClientRect()) : null,
       navBox: nav ? toBox(nav.getBoundingClientRect()) : null,
+      navHasInnerDivider,
+      hasExternalNavDivider: !!navDivider,
+      navDividerOrderOk: navIdx >= 0 && dividerIdx > navIdx && toolsIdx > dividerIdx,
+      navRightGap,
       collapseBox: collapse ? toBox(collapse.getBoundingClientRect()) : null,
       scrollWidth: primary?.scrollWidth ?? 0,
       clientWidth: primary?.clientWidth ?? 0,
@@ -2241,9 +2256,20 @@ async function initWorkspace() {
     const root = activeCtx.root as HTMLElement;
     applyChromeTheme("light-normal");
     await frame();
+    const excerptTab = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tab[data-scene-id="excerpt"]');
+    if (excerptTab && excerptTab.getAttribute("aria-selected") !== "true") {
+      excerptTab.click();
+      await frame();
+    }
+    const textBtn = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools button.ms-bottom-action[data-ms-tool="excerpt.text"]');
+    if (textBtn && textBtn.getAttribute("aria-pressed") !== "true") {
+      textBtn.click();
+      await frame();
+    }
     const primary = root.querySelector<HTMLElement>(".ms-bottom-primary")!;
     const nav = root.querySelector<HTMLElement>(".ms-bottom-scene-nav")!;
     const activeTab = root.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="true"]')!;
+    const pressedTool = root.querySelector<HTMLElement>('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)')!;
     const collapse = root.querySelector<HTMLElement>(".ms-bottom-collapse")!;
     const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")!;
 
@@ -2251,6 +2277,7 @@ async function initWorkspace() {
       primaryBg: getComputedStyle(primary).backgroundColor,
       navBg: getComputedStyle(nav).backgroundColor,
       activeTabBg: getComputedStyle(activeTab).backgroundColor,
+      pressedToolBg: getComputedStyle(pressedTool).backgroundColor,
       collapseBg: getComputedStyle(collapse).backgroundColor,
       focusRing: getComputedStyle(shell).getPropertyValue("--ms-bottom-focus-ring").trim(),
     });
@@ -2269,6 +2296,7 @@ async function initWorkspace() {
       primaryFollowed: before.primaryBg !== after.primaryBg,
       navFollowed: before.navBg !== after.navBg,
       activeTabFollowed: before.activeTabBg !== after.activeTabBg,
+      pressedToolFollowed: before.pressedToolBg !== after.pressedToolBg,
       collapseFollowed: before.collapseBg !== after.collapseBg,
       accentFollowed: before.focusRing !== after.focusRing,
     };
@@ -3187,6 +3215,312 @@ async function initWorkspace() {
       await frame();
     }
     return { closed: !root.querySelector(".ms-bottom-overflow-menu") };
+  },
+
+  // ---- Segment 3C: R2-UI-04 bottom liquid-glass & zero-tail-protrusion (B10) helpers ----
+  inspectBottomB10Structure: async (checkCompact: boolean) => {
+    const { root } = activeCtx;
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+    const nav = primary?.querySelector<HTMLElement>(".ms-bottom-scene-nav") ?? null;
+    const tools = primary?.querySelector<HTMLElement>(".ms-bottom-scene-tools") ?? null;
+    const navDivider = primary?.querySelector<HTMLElement>(":scope > .ms-bottom-nav-divider") ?? null;
+    const innerDivider = nav?.querySelector<HTMLElement>(".ms-bottom-divider") ?? null;
+    const tabs = [...(nav?.querySelectorAll<HTMLButtonElement>(".ms-bottom-scene-tab") ?? [])].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== "none";
+    });
+    const children = primary ? [...primary.children] : [];
+    const navIdx = nav ? children.indexOf(nav) : -1;
+    const divIdx = navDivider ? children.indexOf(navDivider) : -1;
+    const toolsIdx = tools ? children.indexOf(tools) : -1;
+    const navRect = nav ? nav.getBoundingClientRect() : null;
+    const lastTabRect = tabs.length ? tabs[tabs.length - 1].getBoundingClientRect() : null;
+    const navRightGap =
+      navRect && lastTabRect ? Number(Math.abs(navRect.right - lastTabRect.right).toFixed(2)) : 999;
+
+    let compactNavDividerHidden: boolean | null = null;
+    if (checkCompact) {
+      const prevStatusBar = root.dataset.statusBar;
+      root.dataset.statusBar = "compact";
+      await frame();
+      const d = primary?.querySelector<HTMLElement>(":scope > .ms-bottom-nav-divider") ?? null;
+      compactNavDividerHidden = !!d && getComputedStyle(d).display === "none";
+      if (prevStatusBar === undefined) delete root.dataset.statusBar;
+      else root.dataset.statusBar = prevStatusBar;
+      await frame();
+    }
+
+    return {
+      sceneId: tools?.dataset.sceneId || "",
+      visibleTabCount: tabs.length,
+      navHasInnerDivider: !!innerDivider,
+      hasExternalNavDivider: !!navDivider,
+      navDividerBetweenNavAndTools: navIdx >= 0 && divIdx > navIdx && toolsIdx > divIdx,
+      navWidth: navRect ? Number(navRect.width.toFixed(2)) : 0,
+      navRightGap,
+      compactNavDividerHidden,
+    };
+  },
+
+  inspectBottomB10MaterialAndTier: async (hostTheme: string, readingTheme: string) => {
+    const { root } = activeCtx;
+    applyChromeTheme(hostTheme);
+    activeCtx.plugin.store.settings.readingTheme = readingTheme;
+    root.dataset.readingTheme = readingTheme;
+    await frame();
+    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", true);
+    await (window as any).__chromeApi.ensurePressedExcerptTextTool();
+    await frame();
+
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")!;
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes")!;
+    const status = root.querySelector<HTMLElement>(".ms-bottom-continuous-status")!;
+    const nav = root.querySelector<HTMLElement>(".ms-bottom-scene-nav")!;
+    const activeTab = root.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="true"]')!;
+    const pressedTool = root.querySelector<HTMLElement>('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)')!;
+
+    const parseBlurSat = (bf: string) => {
+      const blurM = bf.match(/blur\\(\\s*([\\d.]+)px\\s*\\)/i);
+      const satM = bf.match(/saturate\\(\\s*([\\d.]+)(%?)\\s*\\)/i);
+      const blurPx = blurM ? parseFloat(blurM[1]) : 0;
+      const saturate = satM ? (satM[2] === "%" ? parseFloat(satM[1]) / 100 : parseFloat(satM[1])) : 0;
+      return { raw: bf, blurPx, saturate };
+    };
+
+    const shellCs = getComputedStyle(shell);
+    const primaryCs = getComputedStyle(primary);
+    const statusCs = getComputedStyle(status);
+    const navCs = getComputedStyle(nav);
+    const tabCs = getComputedStyle(activeTab);
+    const pressedCs = getComputedStyle(pressedTool);
+
+    const primaryBg = parseColor(primaryCs.backgroundColor);
+    const statusBg = parseColor(statusCs.backgroundColor);
+    const navBg = parseColor(navCs.backgroundColor);
+    const borderColor = parseColor(primaryCs.borderTopColor);
+    const tabBg = parseColor(tabCs.backgroundColor);
+    const pressedBg = parseColor(pressedCs.backgroundColor);
+
+    const primaryBf = parseBlurSat((primaryCs as any).backdropFilter || (primaryCs as any).webkitBackdropFilter || "");
+    const statusBf = parseBlurSat((statusCs as any).backdropFilter || (statusCs as any).webkitBackdropFilter || "");
+
+    const isDark = hostTheme === "dark-low-contrast" || readingTheme === "gray" || readingTheme === "dark";
+    const baseBackdrop: ParsedColor = isDark
+      ? { r: 30, g: 32, b: 38, a: 1, raw: "rgb(30, 32, 38)" }
+      : { r: 255, g: 255, b: 255, a: 1, raw: "rgb(255, 255, 255)" };
+    const compPrimary = primaryBg ? composite(primaryBg, baseBackdrop) : baseBackdrop;
+    const compTab = tabBg ? composite(tabBg, compPrimary) : compPrimary;
+    const compPressed = pressedBg ? composite(pressedBg, compPrimary) : compPrimary;
+    const rgbDist = Number(
+      Math.hypot(compTab.r - compPressed.r, compTab.g - compPressed.g, compTab.b - compPressed.b).toFixed(2),
+    );
+    const contrastBetween = Number(contrastRatio(compTab, compPressed).toFixed(3));
+    const borderLum = borderColor ? Number(relLuminance(borderColor).toFixed(3)) : 0;
+
+    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", false);
+
+    return {
+      hostTheme,
+      readingTheme,
+      isDark,
+      shellFilter: shellCs.filter,
+      primaryBg: primaryBg ? { ...primaryBg, a: Number(primaryBg.a.toFixed(3)) } : null,
+      primaryBf,
+      statusBg: statusBg ? { ...statusBg, a: Number(statusBg.a.toFixed(3)) } : null,
+      statusBf,
+      navBg: navBg ? { ...navBg, a: Number(navBg.a.toFixed(3)) } : null,
+      borderColor: borderColor ? { ...borderColor, a: Number(borderColor.a.toFixed(3)), lum: borderLum } : null,
+      tabBg: tabBg ? { ...tabBg, a: Number(tabBg.a.toFixed(3)) } : null,
+      pressedBg: pressedBg ? { ...pressedBg, a: Number(pressedBg.a.toFixed(3)) } : null,
+      rgbDist,
+      contrastBetween,
+      pressedIsDark92: !!pressedBg && pressedBg.a >= 0.92 && pressedBg.r < 100 && pressedBg.g < 100 && pressedBg.b < 100,
+      primaryIsDark92: !!primaryBg && primaryBg.a >= 0.92 && primaryBg.r < 100 && primaryBg.g < 100 && primaryBg.b < 100,
+    };
+  },
+
+  inspectBottomB10WorstBackdropContrast: async (hostTheme: string, readingTheme: string) => {
+    const { root } = activeCtx;
+    applyChromeTheme(hostTheme);
+    activeCtx.plugin.store.settings.readingTheme = readingTheme;
+    root.dataset.readingTheme = readingTheme;
+    await frame();
+    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", true);
+    await (window as any).__chromeApi.ensurePressedExcerptTextTool();
+    await frame();
+
+    const hexToRgb = (hex: string): ParsedColor => {
+      const h = hex.replace("#", "");
+      return {
+        r: parseInt(h.slice(0, 2), 16),
+        g: parseInt(h.slice(2, 4), 16),
+        b: parseInt(h.slice(4, 6), 16),
+        a: 1,
+        raw: hex,
+      };
+    };
+
+    const isDarkHost = hostTheme === "dark-low-contrast";
+    let backdrops: { name: string; color: ParsedColor }[];
+    if (isDarkHost) {
+      backdrops = [{ name: "dark-canvas", color: hexToRgb("#1c1f25") }];
+    } else if (readingTheme === "white") {
+      backdrops = [
+        { name: "paper-white", color: hexToRgb("#ffffff") },
+        { name: "canvas-gray", color: hexToRgb("#e5e5e5") },
+        { name: "blurred-ink", color: hexToRgb("#c8ccd2") },
+      ];
+    } else if (readingTheme === "sepia") {
+      backdrops = [
+        { name: "sepia-paper", color: hexToRgb("#f5efdf") },
+        { name: "sepia-canvas", color: hexToRgb("#e8e2d2") },
+      ];
+    } else if (readingTheme === "green") {
+      backdrops = [
+        { name: "green-paper", color: hexToRgb("#edfacc") },
+        { name: "green-canvas", color: hexToRgb("#dfecc0") },
+      ];
+    } else if (readingTheme === "gray") {
+      backdrops = [
+        { name: "gray-paper", color: hexToRgb("#414141") },
+        { name: "gray-canvas", color: hexToRgb("#626262") },
+      ];
+    } else {
+      backdrops = [
+        { name: "dark-paper", color: hexToRgb("#000000") },
+        { name: "dark-canvas", color: hexToRgb("#212121") },
+      ];
+    }
+
+    const compositeChainOver = (el: Element, stopAt: Element | null, backdrop: ParsedColor): ParsedColor => {
+      const layers: ParsedColor[] = [];
+      let cur: Element | null = el;
+      while (cur) {
+        const c = parseColor(getComputedStyle(cur).backgroundColor);
+        if (c && c.a > 0) {
+          layers.push(c);
+          if (c.a >= 0.999) break;
+        }
+        if (cur === stopAt) break;
+        cur = cur.parentElement;
+      }
+      let acc = backdrop;
+      for (let i = layers.length - 1; i >= 0; i--) acc = composite(layers[i], acc);
+      return acc;
+    };
+
+    const worstRatio = (el: Element | null, stopAt: Element | null, fgProp: "color" | "backgroundColor" | "borderTopColor" | "focusRing") => {
+      if (!el) return { minRatio: 0, worstBackdrop: "missing", fg: "" };
+      const cs = getComputedStyle(el);
+      const rawFg =
+        fgProp === "focusRing"
+          ? cs.getPropertyValue("--ms-bottom-focus-ring").trim()
+          : fgProp === "borderTopColor"
+            ? cs.borderTopColor
+            : fgProp === "backgroundColor"
+              ? cs.backgroundColor
+              : cs.color;
+      let fgColor = parseColor(rawFg);
+      if (!fgColor && fgProp === "focusRing") {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--ms-bottom-focus-ring)";
+        el.appendChild(probe);
+        fgColor = parseColor(getComputedStyle(probe).color);
+        probe.remove();
+      }
+      if (!fgColor) return { minRatio: 0, worstBackdrop: "unparsed:" + rawFg, fg: rawFg };
+      let minRatio = 999;
+      let worstBackdrop = "";
+      for (const bd of backdrops) {
+        const bg =
+          fgProp === "borderTopColor"
+            ? bd.color
+            : fgProp === "backgroundColor"
+              ? compositeChainOver(el.parentElement || el, stopAt, bd.color)
+              : compositeChainOver(el, stopAt, bd.color);
+        const r = contrastRatio(fgColor, bg);
+        if (r < minRatio) {
+          minRatio = r;
+          worstBackdrop = bd.name;
+        }
+      }
+      return { minRatio: Number(minRatio.toFixed(2)), worstBackdrop, fg: fgColor.raw };
+    };
+
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+    const status = root.querySelector<HTMLElement>(".ms-bottom-continuous-status");
+    const selTab = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="true"]') ?? null;
+    const unselTab = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="false"]') ?? null;
+    const unpressedTool = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tools button.ms-bottom-action:not(:disabled):not([aria-pressed="true"]):not(.ms-bottom-overflow-toggle)') ?? null;
+    const pressedTool = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)') ?? null;
+    const collapseBar = shell?.querySelector<HTMLElement>(".ms-bottom-collapse > span") ?? null;
+    const statusLabel = status?.querySelector<HTMLElement>(".ms-bottom-continuous-label") ?? null;
+    const finishBtn = status?.querySelector<HTMLElement>(".ms-bottom-continuous-finish") ?? null;
+
+    const checks = {
+      selectedTabText: worstRatio(selTab, shell, "color"),
+      unselectedTabText: worstRatio(unselTab, shell, "color"),
+      unpressedToolIcon: worstRatio(unpressedTool, shell, "color"),
+      pressedToolIcon: worstRatio(pressedTool, shell, "color"),
+      collapseBar: worstRatio(collapseBar, shell, "backgroundColor"),
+      continuousLabel: worstRatio(statusLabel, shell, "color"),
+      continuousFinishText: worstRatio(finishBtn, shell, "color"),
+      focusRing: worstRatio(selTab, shell, "focusRing"),
+      highContrastBorder: hostTheme === "high-contrast" && readingTheme === "white" ? worstRatio(primary, shell, "borderTopColor") : null,
+    };
+
+    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", false);
+
+    const passed =
+      checks.selectedTabText.minRatio >= 4.5 &&
+      checks.unselectedTabText.minRatio >= 4.5 &&
+      checks.unpressedToolIcon.minRatio >= 3.0 &&
+      checks.pressedToolIcon.minRatio >= 3.0 &&
+      checks.collapseBar.minRatio >= 3.0 &&
+      checks.continuousLabel.minRatio >= 4.5 &&
+      checks.continuousFinishText.minRatio >= 4.5 &&
+      checks.focusRing.minRatio >= 3.0 &&
+      (checks.highContrastBorder ? checks.highContrastBorder.minRatio >= 3.0 : true);
+
+    return { hostTheme, readingTheme, checks, passed };
+  },
+
+  setupCrossSplitBackdrop: async (enable: boolean) => {
+    const { root } = activeCtx;
+    const existing = root.querySelectorAll(".ms-b10-backdrop-probe");
+    for (const n of existing) n.remove();
+    if (!enable) {
+      await frame();
+      return { enabled: false };
+    }
+    const readerHost = root.querySelector<HTMLElement>(".ms-workspace-reader") || root.querySelector<HTMLElement>(".ms-workspace-reader-host");
+    const mapHost = root.querySelector<HTMLElement>(".ms-workspace-map") || root.querySelector<HTMLElement>(".ms-mindmap-root");
+    if (readerHost) {
+      const docStrip = document.createElement("div");
+      docStrip.className = "ms-b10-backdrop-probe";
+      docStrip.style.cssText =
+        "position:absolute;left:24px;right:18px;bottom:8px;height:140px;z-index:2;pointer-events:none;display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-radius:10px;background:linear-gradient(135deg,rgba(255,214,102,0.45),rgba(99,179,237,0.42) 55%,rgba(246,135,179,0.42));border:1px solid rgba(0,0,0,0.08);";
+      docStrip.innerHTML =
+        '<div style="font:700 15px/1.4 -apple-system,sans-serif;color:#111;background:rgba(255,235,130,0.85);padding:3px 8px;border-radius:4px;width:fit-content;">第一章 罪刑法定原则与清晰玻璃折射对照区</div>' +
+        '<div style="font:500 14px/1.5 -apple-system,sans-serif;color:#1a202c;">法无明文规定不为罪，法无明文规定不处罚。此处文字与高饱和标注色块穿越底栏正下方，用于真实检验 backdrop-filter 毛玻璃通透折射效果。</div>' +
+        '<div style="display:flex;gap:10px;margin-top:4px;"><span style="background:#3b82f6;color:#fff;padding:4px 12px;border-radius:6px;font:600 12px sans-serif;">蓝色重点摘录块</span><span style="background:#10b981;color:#fff;padding:4px 12px;border-radius:6px;font:600 12px sans-serif;">绿色法条高亮</span><span style="background:#f59e0b;color:#111;padding:4px 12px;border-radius:6px;font:600 12px sans-serif;">琥珀批注色带</span></div>';
+      readerHost.appendChild(docStrip);
+    }
+    if (mapHost) {
+      const mapStrip = document.createElement("div");
+      mapStrip.className = "ms-b10-backdrop-probe";
+      mapStrip.style.cssText =
+        "position:absolute;left:16px;right:24px;bottom:8px;height:140px;z-index:2;pointer-events:none;display:flex;align-items:center;gap:12px;padding:12px;";
+      mapStrip.innerHTML =
+        '<div style="flex:1;height:108px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#3b82f6);color:#fff;padding:12px;font:600 13px/1.4 sans-serif;box-shadow:0 4px 12px rgba(59,130,246,0.28);">脑图节点 A · 构成要件符合性<div style="font-weight:400;font-size:12px;opacity:.92;margin-top:6px;">右侧彩色卡片横跨底栏下方</div></div>' +
+        '<div style="flex:1;height:108px;border-radius:10px;background:linear-gradient(135deg,#ec4899,#f97316);color:#fff;padding:12px;font:600 13px/1.4 sans-serif;box-shadow:0 4px 12px rgba(236,72,153,0.28);">脑图节点 B · 违法性阻却事由<div style="font-weight:400;font-size:12px;opacity:.92;margin-top:6px;">高饱和折射验证</div></div>' +
+        '<div style="flex:1;height:108px;border-radius:10px;background:linear-gradient(135deg,#14b8a6,#22c55e);color:#fff;padding:12px;font:600 13px/1.4 sans-serif;box-shadow:0 4px 12px rgba(20,184,166,0.28);">脑图节点 C · 有责性评价<div style="font-weight:400;font-size:12px;opacity:.92;margin-top:6px;">文档/脑图中线透光</div></div>';
+      mapHost.appendChild(mapStrip);
+    }
+    await frame();
+    await frame();
+    return { enabled: true };
   },
 };
 
@@ -4451,6 +4785,60 @@ try {
   await evalJson('window.__chromeApi.setReadingTheme("white")');
   await browser("set", "viewport", "1440", "900");
 
+  // ---- Permanent R2-UI-04 Bottom Liquid Glass & Zero-Tail-Protrusion Guard (B10) ----
+  const b10StructureDesktop = {};
+  for (const sceneId of bottomScenes) {
+    await evalJson(`window.__chromeApi.selectBottomScene(${JSON.stringify(sceneId)}, true)`);
+    b10StructureDesktop[sceneId] = await evalJson(`window.__chromeApi.inspectBottomB10Structure(${sceneId === "excerpt"})`);
+  }
+  await browser("set", "viewport", "380", "700");
+  await evalJson('window.__chromeApi.selectBottomScene("excerpt", true)');
+  const b10StructureNarrow380 = await evalJson("window.__chromeApi.inspectBottomB10Structure(false)");
+  if (screenshotDir) {
+    await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-narrow-380-light-white.png`));
+  }
+  await browser("set", "viewport", "1440", "900");
+
+  const b10MaterialMatrix = {};
+  const b10WorstContrastMatrix = {};
+  for (const hostTheme of allHostThemes) {
+    for (const readingTheme of allReadingThemes) {
+      const key = `${hostTheme}/${readingTheme}`;
+      b10MaterialMatrix[key] = await evalJson(
+        `window.__chromeApi.inspectBottomB10MaterialAndTier(${JSON.stringify(hostTheme)}, ${JSON.stringify(readingTheme)})`,
+      );
+      b10WorstContrastMatrix[key] = await evalJson(
+        `window.__chromeApi.inspectBottomB10WorstBackdropContrast(${JSON.stringify(hostTheme)}, ${JSON.stringify(readingTheme)})`,
+      );
+    }
+  }
+
+  // Cross-split translucent refraction screenshot matrix (6 required host x reading combos at 1440x900)
+  if (screenshotDir) {
+    await browser("set", "viewport", "1440", "900");
+    await evalJson("window.__chromeApi.setupCrossSplitBackdrop(true)");
+    const crossSplitCombos = [
+      ["light-normal", "white"],
+      ["light-normal", "sepia"],
+      ["light-normal", "green"],
+      ["dark-low-contrast", "white"],
+      ["dark-low-contrast", "sepia"],
+      ["high-contrast", "white"],
+    ];
+    for (const [ht, rt] of crossSplitCombos) {
+      await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(ht)})`);
+      await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(rt)})`);
+      await evalJson('window.__chromeApi.selectBottomScene("excerpt", true)');
+      await evalJson("window.__chromeApi.ensurePressedExcerptTextTool()");
+      await browser("mouse", "move", "10", "10");
+      await browser("eval", "document.activeElement?.blur?.()");
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b10-crosssplit-${ht}-${rt}.png`));
+    }
+    await evalJson("window.__chromeApi.setupCrossSplitBackdrop(false)");
+  }
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -4841,8 +5229,8 @@ try {
   }
   if (
     !bottomVarFollow.primaryFollowed ||
-    !bottomVarFollow.navFollowed ||
     !bottomVarFollow.activeTabFollowed ||
+    !bottomVarFollow.pressedToolFollowed ||
     !bottomVarFollow.collapseFollowed ||
     !bottomVarFollow.accentFollowed
   ) {
@@ -4857,8 +5245,16 @@ try {
   if (!lightExcerptSnap?.primaryBox || Math.abs(lightExcerptSnap.primaryBox.width - 724) > 4 || Math.abs(lightExcerptSnap.primaryBox.height - 45) > 2) {
     b3Failures.push(`excerpt primary box=${lightExcerptSnap?.primaryBox?.width}x${lightExcerptSnap?.primaryBox?.height} (expected 724±4 x 45±2px)`);
   }
-  if (!lightExcerptSnap?.navBox || Math.abs(lightExcerptSnap.navBox.width - 198) > 4) {
-    b3Failures.push(`excerpt nav width=${lightExcerptSnap?.navBox?.width} (expected 198 ±4px)`);
+  if (
+    !lightExcerptSnap?.navBox ||
+    lightExcerptSnap.navHasInnerDivider ||
+    !lightExcerptSnap.hasExternalNavDivider ||
+    !lightExcerptSnap.navDividerOrderOk ||
+    lightExcerptSnap.navRightGap > 6
+  ) {
+    b3Failures.push(
+      `excerpt nav clean structure failed: navBox=${JSON.stringify(lightExcerptSnap?.navBox)} innerDiv=${lightExcerptSnap?.navHasInnerDivider} extDiv=${lightExcerptSnap?.hasExternalNavDivider} orderOk=${lightExcerptSnap?.navDividerOrderOk} rightGap=${lightExcerptSnap?.navRightGap}`,
+    );
   }
   if ((lightExcerptSnap?.tabs?.length ?? 0) !== 4) {
     b3Failures.push(`expected 4 scene tabs, got ${lightExcerptSnap?.tabs?.length}`);
@@ -5173,6 +5569,95 @@ try {
     }
   }
 
+  // ---- Evaluate Binary Assertions (R2-UI-04: B10 bottom liquid-glass & zero-tail-protrusion) ----
+  const b10Failures = [];
+  // B10-1: Zero gray tail protrusion & clean DOM structure (desktop 4 scenes + narrow 380 + compact statusBar)
+  for (const [sceneId, st] of Object.entries(b10StructureDesktop)) {
+    const tag = `B10-1[desktop/${sceneId}]`;
+    if (st.navHasInnerDivider) b10Failures.push(`${tag}: .ms-bottom-scene-nav still contains .ms-bottom-divider`);
+    if (!st.hasExternalNavDivider || !st.navDividerBetweenNavAndTools) {
+      b10Failures.push(`${tag}: external .ms-bottom-nav-divider missing or not between sceneNav and tools`);
+    }
+    if (st.navRightGap > 6) {
+      b10Failures.push(`${tag}: sceneNav right edge protrudes ${st.navRightGap}px past last visible tab (>6px)`);
+    }
+    if (sceneId === "excerpt" && st.compactNavDividerHidden !== true) {
+      b10Failures.push(`${tag}: [data-status-bar="compact"] did not hide .ms-bottom-nav-divider`);
+    }
+  }
+  if (
+    b10StructureNarrow380.navHasInnerDivider ||
+    !b10StructureNarrow380.hasExternalNavDivider ||
+    !b10StructureNarrow380.navDividerBetweenNavAndTools ||
+    b10StructureNarrow380.navRightGap > 6
+  ) {
+    b10Failures.push(`B10-1[narrow-380]: ${JSON.stringify(b10StructureNarrow380)}`);
+  }
+
+  // B10-2: Light translucent frosted glass (0.70..0.82 alpha, blur>=20px, saturate>=1.4), nav alpha<=0.08, softened border, shell filter=none
+  for (const rt of ["white", "sepia", "green"]) {
+    const key = `light-normal/${rt}`;
+    const m = b10MaterialMatrix[key];
+    const tag = `B10-2[${key}]`;
+    if (!m) {
+      b10Failures.push(`${tag}: missing material snapshot`);
+      continue;
+    }
+    if (m.shellFilter !== "none") {
+      b10Failures.push(`${tag}: shell filter=${m.shellFilter} creates backdrop-root (expected none)`);
+    }
+    if (!m.primaryBg || m.primaryBg.a < 0.7 || m.primaryBg.a > 0.82) {
+      b10Failures.push(`${tag}: primary alpha=${m.primaryBg?.a} outside [0.70, 0.82]`);
+    }
+    if (!m.primaryBf || m.primaryBf.blurPx < 20 || m.primaryBf.saturate < 1.4) {
+      b10Failures.push(`${tag}: primary backdropFilter=${m.primaryBf?.raw} (expected blur>=20px & saturate>=1.4)`);
+    }
+    if (!m.statusBg || m.statusBg.a < 0.7 || m.statusBg.a > 0.82) {
+      b10Failures.push(`${tag}: continuous-status alpha=${m.statusBg?.a} outside [0.70, 0.82]`);
+    }
+    if (!m.statusBf || m.statusBf.blurPx < 20 || m.statusBf.saturate < 1.4) {
+      b10Failures.push(`${tag}: continuous-status backdropFilter=${m.statusBf?.raw} (expected blur>=20px & saturate>=1.4)`);
+    }
+    if (!m.navBg || m.navBg.a > 0.08) {
+      b10Failures.push(`${tag}: sceneNav alpha=${m.navBg?.a} > 0.08 (opaque gray track remains)`);
+    }
+    if (!m.borderColor || !(m.borderColor.lum > 0.72 || m.borderColor.a <= 0.25)) {
+      b10Failures.push(`${tag}: outer border too dark/opaque (${JSON.stringify(m.borderColor)}, need lum>0.72 or alpha<=0.25)`);
+    }
+  }
+
+  // B10-3: Two-tier active differentiation (light translucent pressed tool <=0.25; dark tabActive vs pressedTool separated & dark92)
+  for (const [key, m] of Object.entries(b10MaterialMatrix)) {
+    const tag = `B10-3[${key}]`;
+    if (!m.isDark) {
+      if (!m.pressedBg || m.pressedBg.a > 0.25) {
+        b10Failures.push(`${tag}: light pressed tool alpha=${m.pressedBg?.a} > 0.25 (solid gray block)`);
+      }
+      if (!m.navBg || m.navBg.a > 0.08) {
+        b10Failures.push(`${tag}: light sceneNav alpha=${m.navBg?.a} > 0.08`);
+      }
+    } else {
+      if (!(m.rgbDist >= 14 || m.contrastBetween >= 1.15)) {
+        b10Failures.push(
+          `${tag}: dark tabActive (${m.tabBg?.raw}) vs pressedTool (${m.pressedBg?.raw}) not differentiated (rgbDist=${m.rgbDist}, contrast=${m.contrastBetween})`,
+        );
+      }
+      if (!m.primaryIsDark92) {
+        b10Failures.push(`${tag}: dark primary shell violates dark92 (${JSON.stringify(m.primaryBg)})`);
+      }
+      if (!m.pressedIsDark92) {
+        b10Failures.push(`${tag}: dark pressed tool violates dark92 (${JSON.stringify(m.pressedBg)})`);
+      }
+    }
+  }
+
+  // B10-4: Worst-case backdrop Porter-Duff source-over composited WCAG contrast (3 hosts x 5 reading themes)
+  for (const [key, wc] of Object.entries(b10WorstContrastMatrix)) {
+    if (!wc?.passed) {
+      b10Failures.push(`B10-4[${key}]: worst-backdrop contrast failed ${JSON.stringify(wc?.checks)}`);
+    }
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -5299,7 +5784,7 @@ try {
       details: { failures: b2Failures, bottomVarFollow },
     },
     {
-      name: "R2-UI-03 B3: Bottom-capsule frozen anchor sizes (shell 740±4, primary 724±4x45±2, nav 198, tabs 42x32, 5 tools 34x32, ink/block 38x32, title-links 48x32, more 22x32), <=1px vertical centers & 0 desktop clip across 4 scenes",
+      name: "R2-UI-03 B3: Bottom-capsule clean sceneNav (no inner divider, external .ms-bottom-nav-divider, rightGap<=6px) + frozen anchor sizes (shell 740±4, primary 724±4x45±2, tabs 42x32, tools), <=1px vertical centers & 0 desktop clip across 4 scenes",
       passed: b3Failures.length === 0,
       details: { failures: b3Failures, lightExcerptSnap },
     },
@@ -5357,6 +5842,17 @@ try {
         b9ScopeIsolation,
       },
     },
+    {
+      name: "R2-UI-04 B10: Bottom liquid glass (0.70-0.82 alpha, blur>=20px saturate>=1.4, no gray track/tail, two-tier active contrast & 15-theme worst-backdrop Porter-Duff WCAG)",
+      passed: b10Failures.length === 0,
+      details: {
+        failures: b10Failures,
+        b10StructureDesktop,
+        b10StructureNarrow380,
+        b10MaterialMatrix,
+        b10WorstContrastMatrix,
+      },
+    },
   ];
 
   const fullReport = {
@@ -5402,6 +5898,10 @@ try {
     b9ModeLinkage,
     b9ThemeMatrix,
     b9ScopeIsolation,
+    b10StructureDesktop,
+    b10StructureNarrow380,
+    b10MaterialMatrix,
+    b10WorstContrastMatrix,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
