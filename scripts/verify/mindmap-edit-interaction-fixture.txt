@@ -1,0 +1,267 @@
+/**
+ * [INPUT]: 真实 Store、MindmapRenderer 与合成 Obsidian 宿主。
+ * [OUTPUT]: 从界面操作观察脑图结构、位置、提示与单步撤销。
+ * [POS]: FB-05 浏览器场景，使用公开内存数据。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { notices } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+const report = window as any;
+const results: { name: string; passed: boolean; error?: string }[] = [];
+report.results = results;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function element(selector: string, parent: ParentNode = document): HTMLElement {
+  const found = parent.querySelector<HTMLElement>(selector);
+  assert(found, `缺少 ${selector}`);
+  return found;
+}
+
+function button(label: string, parent: ParentNode): HTMLButtonElement {
+  const found = [...parent.querySelectorAll("button")].find(item => (item.getAttribute("aria-label") ?? item.textContent) === label);
+  assert(found && !found.disabled && found.checkVisibility(), `「${label}」不可用`);
+  return found;
+}
+
+const node = (id: string) => element(`.ms-node[data-id="${id}"]`);
+const bar = () => element(".ms-node-toolbar");
+const menu = () => element("#test-menu");
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+async function fresh() {
+  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: { exists: async () => false } } };
+  const store = new Store({
+    app,
+    loadData: async () => ({}),
+    saveData: async () => {},
+  } as any);
+  await store.load();
+  store.createStudySet("FB-05");
+  const canvasId = store.activeCanvasId!;
+  for (const [id, x, y, parentId] of [
+    ["a", 30, 70, null],
+    ["b", 375, 70, null],
+    ["child", 30, 205, "a"],
+    ["b-child", 645, 70, "b"],
+  ] as const) {
+    store.addCard({ id, type: "comment", docPath: "", front: id, tags: [], links: [], createdAt: "2026-12-02T00:00:00Z" });
+    store.addNode({ id, cardId: id, title: id, canvasId, parentId, x, y, collapsed: false });
+  }
+  const map = new MindmapRenderer({ app, store, refreshSidebar() {}, refreshMindmap() {} } as any);
+  map.mount(host);
+  await frame();
+  const snapshot = () => JSON.stringify({ nodes: store.nodes, cards: store.cards, edges: store.edges });
+  const before = snapshot();
+  const revision = store.getLibraryHistoryState().revision;
+  function undo() {
+    assert(store.getLibraryHistoryState().revision === revision + 1, "操作必须只记录一次撤销");
+    assert(store.undoLibraryChange(), "没有可撤销的操作");
+    assert(snapshot() === before, "单次撤销未完整恢复库状态");
+  }
+  return { store, map, undo, unchanged: () => snapshot() === before && store.getLibraryHistoryState().revision === revision };
+}
+
+function select(id: string, modifiers: MouseEventInit = {}) {
+  node(id).dispatchEvent(new MouseEvent("click", { bubbles: true, ...modifiers }));
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const checks: [string, (fixture: Fixture) => void | Promise<void>][] = [];
+
+for (const [name, modifier] of [["Ctrl", { ctrlKey: true }], ["Cmd", { metaKey: true }]] as const) {
+  checks.push([`${name}+点击显示四个多选操作并支持合并、单次撤销`, async ({ store, undo }) => {
+    select("a");
+    select("b", modifier);
+    assert(host.querySelectorAll(".ms-node.is-selected").length === 2, "未选中两张节点");
+    for (const label of ["合并", "概要", "重组", "链接"]) button(label, bar());
+    button("合并", bar()).click();
+    assert(store.getCard("a")?.mergedCards?.some(card => card.id === "b"), "两张卡未合并成组");
+    assert(!store.getNode("b"), "组员节点仍留在画布");
+    undo();
+    await frame();
+    assert(node("a").checkVisibility() && node("b").checkVisibility(), "撤销后两张节点未重新显示");
+  }]);
+}
+
+checks.push(["开关多选时可通过更多操作合并", ({ store, map, undo }) => {
+  map.toggleSceneMultiSelect();
+  select("a");
+  select("b");
+  button("更多", bar()).click();
+  button("更多操作…", menu()).click();
+  button("合并", menu()).click();
+  assert(store.getCard("a")?.mergedCards?.some(card => card.id === "b"), "更多操作未合并节点");
+  undo();
+}]);
+
+function drag(from: string, to: string, zone: "edge" | "center") {
+  const source = node(from), target = node(to);
+  const start = source.getBoundingClientRect(), end = target.getBoundingClientRect();
+  const pointer = { pointerId: 1, pointerType: "mouse", button: 0, bubbles: true, cancelable: true };
+  const point = { clientX: end.left + end.width / 2, clientY: end.top + end.height * (zone === "edge" ? 0.1 : 0.5) };
+  source.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1,
+    clientX: start.left + start.width / 2, clientY: start.top + start.height / 2 }));
+  window.dispatchEvent(new PointerEvent("pointermove", { ...pointer, ...point, buttons: 1 }));
+  return (type = "pointerup", release = point) => window.dispatchEvent(new PointerEvent(type, { ...pointer, ...release }));
+}
+
+function hint(id: string, text: string) {
+  const target = node(id);
+  const badge = [...target.children].find(item => item.textContent === text && item.checkVisibility());
+  assert(badge && getComputedStyle(target).outlineStyle !== "none", `缺少「${text}」拖拽提示`);
+}
+
+function overlaps(a: string, b: string) {
+  const first = node(a).getBoundingClientRect(), second = node(b).getBoundingClientRect();
+  return first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top;
+}
+
+checks.push(["拖到外缘改挂父级，子树就位、零重叠并可单次撤销", async ({ store, undo }) => {
+  select("a");
+  const release = drag("a", "b", "edge");
+  hint("b", "设为子节点");
+  assert(!bar().checkVisibility(), "拖拽中浮动栏遮挡节点");
+  release();
+  await frame();
+  assert(store.getNode("a")?.parentId === "b" && store.getNode("child")?.parentId === "a", "改挂未保留子树关系");
+  assert(!overlaps("a", "b") && !overlaps("a", "b-child") && !overlaps("a", "child"), "改挂后节点重叠");
+  for (const [parent, child] of [["b", "a"], ["a", "child"]]) {
+    assert(node(child).getBoundingClientRect().left > node(parent).getBoundingClientRect().right, "结构线被迫从右侧回绕");
+    element(`[data-branch-node="${child}"]`);
+  }
+  assert(bar().checkVisibility(), "改挂后浮动栏未恢复");
+  undo();
+}]);
+
+checks.push(["拖到中心合并至目标卡，单次撤销恢复两张卡", ({ store, undo }) => {
+  const release = drag("a", "b", "center");
+  hint("b", "合并到此卡");
+  release();
+  assert(store.getCard("b")?.mergedCards?.some(card => card.id === "a") && !store.getNode("a"), "未保留目标卡并合并来源");
+  assert(node("b").classList.contains("is-selected") && bar().checkVisibility(), "合并后未选中保留卡");
+  undo();
+}]);
+
+checks.push(["改挂保留原有的反向关联与标签，连线沿用结构线轨迹", async ({ store }) => {
+  store.addEdge("a", "b", "既有关联");
+  await frame();
+  const release = drag("a", "b", "edge");
+  release();
+  await frame();
+  const branch = element('[data-branch-node="a"]');
+  const link = element('[data-link-from="a"][data-link-to="b"]');
+  assert(store.edges[0]?.label === "既有关联" && element(".ms-edge-label").textContent === "既有关联", "既有关联或标签丢失");
+  const points = (path: Element) => path.getAttribute("d")?.match(/-?[\d.]+ -?[\d.]+/g) ?? [];
+  const reverse = points(branch).reverse();
+  assert(reverse.length === 4 && points(link).join(",") === reverse.join(","), "反向关联绘制了回环");
+}]);
+
+for (const zone of ["edge", "center"] as const) {
+  checks.push([`拖到自身后代的${zone === "edge" ? "外缘" : "中心"}被拒绝且不会写入撤销历史`, ({ unchanged }) => {
+    const release = drag("a", "child", zone);
+    hint("child", "不能拖到自己的子节点");
+    release();
+    assert(unchanged(), "无效落点改变了脑图");
+    assert(notices.some(text => text.includes("不能拖到自己的子节点")), "松手时缺少拒绝提示");
+  }]);
+}
+
+checks.push(["松手位置为准，空白落点可自由移动并恢复浮动栏", ({ store, undo }) => {
+  select("a");
+  const release = drag("a", "b", "center");
+  hint("b", "合并到此卡");
+  const viewport = element(".ms-mindmap").getBoundingClientRect();
+  release("pointerup", { clientX: viewport.left + 260, clientY: viewport.top + 390 });
+  const moved = store.getNode("a");
+  assert(moved?.parentId === null && moved.y !== 70, "松手后仍按旧悬停目标执行");
+  assert(bar().checkVisibility(), "自由移动后浮动栏未恢复");
+  undo();
+}]);
+
+checks.push(["取消拖拽清理提示并保留原状", ({ unchanged }) => {
+  select("a");
+  const release = drag("a", "b", "center");
+  hint("b", "合并到此卡");
+  release("pointercancel");
+  assert(!node("b").textContent?.includes("合并到此卡") && bar().checkVisibility(), "取消后提示或浮动栏未复位");
+  assert(unchanged(), "取消拖拽写入了库");
+}]);
+
+function press(target: HTMLElement, key: string, modifiers: KeyboardEventInit = {}) {
+  return target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }));
+}
+
+function openContext(id: string) {
+  node(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+}
+
+function openMoreActions() {
+  button("更多", bar()).click();
+  button("更多操作…", menu()).click();
+}
+
+for (const [name, anchor, parentId, create] of [
+  ["Tab 新建子节点", "a", "a", () => press(node("a"), "Tab")],
+  ["Enter 新建同级节点", "child", "a", () => press(node("child"), "Enter")],
+  ["根节点按 Enter 新建子节点", "a", "a", () => press(node("a"), "Enter")],
+  ["右键菜单新建子节点", "b", "b", () => { openContext("b"); button("新建子节点", menu()).click(); }],
+  ["右键菜单新建根节点的同级节点", "b", null, () => { openContext("b"); button("新建同级节点", menu()).click(); }],
+  ["浮动栏更多菜单新建子节点", "b", "b", () => { openMoreActions(); button("新建子节点", menu()).click(); }],
+  ["浮动栏更多菜单新建同级节点", "b-child", "b", () => { openMoreActions(); button("新建同级节点", menu()).click(); }],
+] as const) {
+  checks.push([`${name}，可单次撤销`, async ({ store, undo }) => {
+    const oldIds = new Set(store.nodes.map(item => item.id));
+    select(anchor);
+    create();
+    await frame();
+    const added = store.nodes.filter(item => !oldIds.has(item.id));
+    assert(added.length === 1 && added[0].parentId === parentId, "应在指定层级新增一个节点");
+    const newNode = node(added[0].id);
+    assert(document.activeElement === element(".ms-mindmap") && newNode.classList.contains("is-selected"), "新增后无法继续对新节点使用快捷键");
+    assert(!overlaps(added[0].id, anchor) && !overlaps(added[0].id, "b-child"), "新节点和既有节点重叠");
+    undo();
+    await frame();
+    assert(!host.contains(newNode) && !host.querySelector(`[data-id="${added[0].id}"]`), "撤销后新节点仍可见");
+  }]);
+}
+
+checks.push(["输入框、弹窗、反向 Tab 与多选保留原键盘行为", ({ unchanged }) => {
+  select("a");
+  const input = document.createElement("input");
+  node("a").append(input);
+  input.focus();
+  assert(press(input, "Enter") && press(input, "Tab"), "输入框快捷键被截获");
+  const overlay = document.createElement("div");
+  overlay.className = "ms-modal-bg";
+  document.body.append(overlay);
+  assert(press(node("a"), "Enter") && press(node("a"), "Tab"), "弹窗打开时快捷键被截获");
+  overlay.remove();
+  assert(press(node("a"), "Tab", { shiftKey: true }), "反向 Tab 被截获");
+  select("b", { ctrlKey: true });
+  assert(press(node("b"), "Tab"), "多选时快捷键被截获");
+  assert(unchanged(), "受保护的快捷键修改了库");
+}]);
+
+for (const [name, check] of checks) {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await fresh();
+    await check(fixture);
+    results.push({ name, passed: true });
+  } catch (error) {
+    results.push({ name, passed: false, error: error instanceof Error ? error.stack : String(error) });
+  } finally {
+    fixture?.map.destroy();
+    host.replaceChildren();
+    document.querySelectorAll("#test-menu,.ms-modal-bg").forEach(item => item.remove());
+    notices.length = 0;
+  }
+}
+report.done = true;

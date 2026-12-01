@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 卡片列表、脑图、大纲、看板与合成宿主。
+ * [OUTPUT]: 验证卡片整理、键盘选择联动与视图操作。
+ * [POS]: 整理界面公开验收的浏览器场景。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { openDetail, renderCardList } from '__PROJECT__/src/cards/cardView';
 import { CARD_COLORS } from '__PROJECT__/src/model/cardColors';
 import { mountTemplateControls } from '__PROJECT__/src/review/templates';
@@ -233,7 +239,7 @@ try {
   });
   await test('Only ordinary graph click/keyboard selection emits linkage; reveal expands/scrolls without feedback or permanent hidden changes', async () => {
     const p=await fresh();p.addCard('a','Alpha');p.addCard('b','Beta');p.addNode('one','a',{collapsed:true,hidden:true});p.addNode('two','b',{parentId:'one',x:1800,y:1200,hidden:true});const {host,view}=p.graph();assert(view.revealCard('b'),'reveal failed');assert(p.store.getNode('one')!.collapsed&&p.store.getNode('one')!.hidden&&p.store.getNode('two')!.hidden,'reveal permanently changed collapsed or hidden');assert(graphCard(host,'two')?.classList.contains('is-selected')&&p.events.length===0,'reveal missed selection or echoed callback');
-    graphCard(host,'two').click();key(graphCard(host,'two'),'Enter');assert(p.events.join(',')==='b,b','ordinary click/keyboard not linked');button(graphCard(host,'two'),'跳转到原文').click();await pause();assert(p.events.length===2,'source button emitted selection callback');button(host,'多选').click();graphCard(host,'one').click();assert(p.events.length===2,'multi-select emitted callback');
+    graphCard(host,'two').click();key(graphCard(host,'two'),' ');assert(p.events.join(',')==='b,b','ordinary click/keyboard not linked');button(graphCard(host,'two'),'跳转到原文').click();await pause();assert(p.events.length===2,'source button emitted selection callback');button(host,'多选').click();graphCard(host,'one').click();assert(p.events.length===2,'multi-select emitted callback');
     assert(!view.revealCard('missing'),'nonexistent card falsely revealed');const other=p.store.createCanvas(p.set.id,'Other');p.store.setActiveCanvas(other.id);assert(!view.revealCard('a'),'reveal crossed active canvas');
   });
   await test('[G1-A MAP-01] Loaded legacy parent-child explicit edges survive both selection directions', async () => {
