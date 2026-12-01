@@ -3345,52 +3345,49 @@ async function initWorkspace() {
     activeCtx.plugin.store.settings.readingTheme = readingTheme;
     root.dataset.readingTheme = readingTheme;
     await frame();
-    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", true);
-    await (window as any).__chromeApi.ensurePressedExcerptTextTool();
-    await frame();
 
-    const hexToRgb = (hex: string): ParsedColor => {
-      const h = hex.replace("#", "");
-      return {
-        r: parseInt(h.slice(0, 2), 16),
-        g: parseInt(h.slice(2, 4), 16),
-        b: parseInt(h.slice(4, 6), 16),
-        a: 1,
-        raw: hex,
-      };
+    const resolveCssColor = (raw: string): ParsedColor => {
+      const probe = document.createElement("span");
+      probe.style.color = raw;
+      root.appendChild(probe);
+      const parsed = parseColor(getComputedStyle(probe).color);
+      probe.remove();
+      if (!parsed || !raw) throw new Error("Cannot resolve B10-4 backdrop color: " + raw);
+      return parsed;
     };
 
+    const rootCs = getComputedStyle(root);
+    const paperRaw = rootCs.getPropertyValue("--ms-reading-paper").trim();
+    const canvasRaw = rootCs.getPropertyValue("--ms-reading-canvas").trim();
     const isDarkHost = hostTheme === "dark-low-contrast";
-    let backdrops: { name: string; color: ParsedColor }[];
-    if (isDarkHost) {
-      backdrops = [{ name: "dark-canvas", color: hexToRgb("#1c1f25") }];
-    } else if (readingTheme === "white") {
-      backdrops = [
-        { name: "paper-white", color: hexToRgb("#ffffff") },
-        { name: "canvas-gray", color: hexToRgb("#e5e5e5") },
-        { name: "blurred-ink", color: hexToRgb("#c8ccd2") },
-      ];
-    } else if (readingTheme === "sepia") {
-      backdrops = [
-        { name: "sepia-paper", color: hexToRgb("#f5efdf") },
-        { name: "sepia-canvas", color: hexToRgb("#e8e2d2") },
-      ];
-    } else if (readingTheme === "green") {
-      backdrops = [
-        { name: "green-paper", color: hexToRgb("#edfacc") },
-        { name: "green-canvas", color: hexToRgb("#dfecc0") },
-      ];
-    } else if (readingTheme === "gray") {
-      backdrops = [
-        { name: "gray-paper", color: hexToRgb("#414141") },
-        { name: "gray-canvas", color: hexToRgb("#626262") },
-      ];
-    } else {
-      backdrops = [
-        { name: "dark-paper", color: hexToRgb("#000000") },
-        { name: "dark-canvas", color: hexToRgb("#212121") },
-      ];
-    }
+
+    const paperCanvasBackdrops: { name: string; color: ParsedColor }[] =
+      readingTheme === "white" && !isDarkHost
+        ? [
+            { name: "paper-white", color: resolveCssColor("#ffffff") },
+            { name: "canvas-gray", color: resolveCssColor("#e5e5e5") },
+            { name: "blurred-ink", color: resolveCssColor("#c8ccd2") },
+          ]
+        : [
+            { name: readingTheme + "-paper", color: resolveCssColor(paperRaw) },
+            { name: readingTheme + "-canvas", color: resolveCssColor(canvasRaw) },
+          ];
+
+    const darkHostCanvasBackdrop = { name: "dark-host-canvas", color: resolveCssColor("#1c1f25") };
+    const innerBackdrops = isDarkHost
+      ? [...paperCanvasBackdrops, darkHostCanvasBackdrop]
+      : paperCanvasBackdrops;
+    const borderBackdrops = isDarkHost
+      ? readingTheme === "white"
+        ? paperCanvasBackdrops
+        : [darkHostCanvasBackdrop]
+      : paperCanvasBackdrops;
+
+    const requireOuterBorder3 =
+      hostTheme === "high-contrast" ||
+      isDarkHost ||
+      readingTheme === "gray" ||
+      readingTheme === "dark";
 
     const compositeChainOver = (el: Element, stopAt: Element | null, backdrop: ParsedColor): ParsedColor => {
       const layers: ParsedColor[] = [];
@@ -3409,7 +3406,12 @@ async function initWorkspace() {
       return acc;
     };
 
-    const worstRatio = (el: Element | null, stopAt: Element | null, fgProp: "color" | "backgroundColor" | "borderTopColor" | "focusRing") => {
+    const worstRatio = (
+      el: Element | null,
+      stopAt: Element | null,
+      fgProp: "color" | "backgroundColor" | "borderTopColor" | "focusRing",
+      backdropList: { name: string; color: ParsedColor }[] = innerBackdrops,
+    ) => {
       if (!el) return { minRatio: 0, worstBackdrop: "missing", fg: "" };
       const cs = getComputedStyle(el);
       const rawFg =
@@ -3431,7 +3433,7 @@ async function initWorkspace() {
       if (!fgColor) return { minRatio: 0, worstBackdrop: "unparsed:" + rawFg, fg: rawFg };
       let minRatio = 999;
       let worstBackdrop = "";
-      for (const bd of backdrops) {
+      for (const bd of backdropList) {
         const bg =
           fgProp === "borderTopColor"
             ? bd.color
@@ -3447,9 +3449,56 @@ async function initWorkspace() {
       return { minRatio: Number(minRatio.toFixed(2)), worstBackdrop, fg: fgColor.raw };
     };
 
+    const worstAcross = (
+      els: Element[],
+      stopAt: Element | null,
+      fgProp: "color" | "backgroundColor" | "borderTopColor" | "focusRing",
+      backdropList: { name: string; color: ParsedColor }[] = innerBackdrops,
+    ) => {
+      if (!els.length) return { minRatio: 0, worstBackdrop: "empty", fg: "", count: 0 };
+      let worst = { minRatio: 999, worstBackdrop: "", fg: "", count: els.length };
+      for (const el of els) {
+        const r = worstRatio(el, stopAt, fgProp, backdropList);
+        if (r.minRatio < worst.minRatio) worst = { ...r, count: els.length };
+      }
+      return worst;
+    };
+
+    const isVisibleEl = (el: Element | null | undefined): el is HTMLElement => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && getComputedStyle(el).display !== "none";
+    };
+
+    // Inspect all 4 desktop scenes (tabs, tools, external nav divider)
+    const sceneOrder = ["handwriting", "organize", "recall", "excerpt"];
+    let allSceneTabText = { minRatio: 999, worstBackdrop: "", fg: "", scene: "" };
+    let allSceneToolIcon = { minRatio: 999, worstBackdrop: "", fg: "", scene: "" };
+    let allSceneDivider = { minRatio: 999, worstBackdrop: "", fg: "", scene: "" };
+    for (const sceneId of sceneOrder) {
+      await (window as any).__chromeApi.selectBottomScene(sceneId, true);
+      await frame();
+      const shellEl = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
+      const primaryEl = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+      const tabs = [...(primaryEl?.querySelectorAll(".ms-bottom-scene-tab") ?? [])].filter(isVisibleEl);
+      const tools = [...(primaryEl?.querySelectorAll(".ms-bottom-scene-tools button.ms-bottom-action:not(:disabled)") ?? [])].filter(isVisibleEl);
+      const navDiv = primaryEl?.querySelector<HTMLElement>(":scope > .ms-bottom-nav-divider") ?? null;
+      const tabR = worstAcross(tabs, shellEl, "color", innerBackdrops);
+      const toolR = worstAcross(tools, shellEl, "color", innerBackdrops);
+      const divR = worstRatio(navDiv, shellEl, "backgroundColor", innerBackdrops);
+      if (tabR.minRatio < allSceneTabText.minRatio) allSceneTabText = { minRatio: tabR.minRatio, worstBackdrop: tabR.worstBackdrop, fg: tabR.fg, scene: sceneId };
+      if (toolR.minRatio < allSceneToolIcon.minRatio) allSceneToolIcon = { minRatio: toolR.minRatio, worstBackdrop: toolR.worstBackdrop, fg: toolR.fg, scene: sceneId };
+      if (divR.minRatio < allSceneDivider.minRatio) allSceneDivider = { minRatio: divR.minRatio, worstBackdrop: divR.worstBackdrop, fg: divR.fg, scene: sceneId };
+    }
+
+    await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", true);
+    await (window as any).__chromeApi.ensurePressedExcerptTextTool();
+    await frame();
+
     const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
     const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
     const status = root.querySelector<HTMLElement>(".ms-bottom-continuous-status");
+    const collapse = shell?.querySelector<HTMLElement>(".ms-bottom-collapse") ?? null;
     const selTab = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="true"]') ?? null;
     const unselTab = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="false"]') ?? null;
     const unpressedTool = primary?.querySelector<HTMLElement>('.ms-bottom-scene-tools button.ms-bottom-action:not(:disabled):not([aria-pressed="true"]):not(.ms-bottom-overflow-toggle)') ?? null;
@@ -3457,33 +3506,170 @@ async function initWorkspace() {
     const collapseBar = shell?.querySelector<HTMLElement>(".ms-bottom-collapse > span") ?? null;
     const statusLabel = status?.querySelector<HTMLElement>(".ms-bottom-continuous-label") ?? null;
     const finishBtn = status?.querySelector<HTMLElement>(".ms-bottom-continuous-finish") ?? null;
+    const navDivider = primary?.querySelector<HTMLElement>(":scope > .ms-bottom-nav-divider") ?? null;
 
-    const checks = {
-      selectedTabText: worstRatio(selTab, shell, "color"),
-      unselectedTabText: worstRatio(unselTab, shell, "color"),
-      unpressedToolIcon: worstRatio(unpressedTool, shell, "color"),
-      pressedToolIcon: worstRatio(pressedTool, shell, "color"),
-      collapseBar: worstRatio(collapseBar, shell, "backgroundColor"),
-      continuousLabel: worstRatio(statusLabel, shell, "color"),
-      continuousFinishText: worstRatio(finishBtn, shell, "color"),
-      focusRing: worstRatio(selTab, shell, "focusRing"),
-      highContrastBorder: hostTheme === "high-contrast" && readingTheme === "white" ? worstRatio(primary, shell, "borderTopColor") : null,
+    const primaryBorder = requireOuterBorder3 ? worstRatio(primary, shell, "borderTopColor", borderBackdrops) : null;
+    const statusBorder = requireOuterBorder3 ? worstRatio(status, shell, "borderTopColor", borderBackdrops) : null;
+    const collapseBorder = requireOuterBorder3 ? worstRatio(collapse, shell, "borderTopColor", borderBackdrops) : null;
+
+    const baseChecks = {
+      selectedTabText: worstRatio(selTab, shell, "color", innerBackdrops),
+      unselectedTabText: worstRatio(unselTab, shell, "color", innerBackdrops),
+      allSceneTabText,
+      unpressedToolIcon: worstRatio(unpressedTool, shell, "color", innerBackdrops),
+      pressedToolIcon: worstRatio(pressedTool, shell, "color", innerBackdrops),
+      allSceneToolIcon,
+      navDivider: worstRatio(navDivider, shell, "backgroundColor", innerBackdrops),
+      allSceneDivider,
+      collapseBar: worstRatio(collapseBar, shell, "backgroundColor", innerBackdrops),
+      continuousLabel: worstRatio(statusLabel, shell, "color", innerBackdrops),
+      continuousFinishText: worstRatio(finishBtn, shell, "color", innerBackdrops),
+      focusRing: worstRatio(selTab, shell, "focusRing", innerBackdrops),
+      highContrastBorder: hostTheme === "high-contrast" ? primaryBorder : null,
+      primaryBorder,
+      statusBorder,
+      collapseBorder,
     };
 
     await (window as any).__chromeApi.setContinuousScenario("standard", "excerpt", false);
 
+    // Clean pen strip worst-backdrop contrast (text + outer border)
+    await (window as any).__chromeApi.setCleanViewMode(true, true);
+    await frame();
+    const penStrip = root.querySelector<HTMLElement>(".ms-clean-pen-strip:not([hidden])");
+    const penBtns = [...(penStrip?.querySelectorAll(".ms-clean-pen-action:not(:disabled)") ?? [])].filter(isVisibleEl);
+    const penStripText = worstAcross(penBtns, penStrip, "color", innerBackdrops);
+    const penStripBorder = requireOuterBorder3 ? worstRatio(penStrip, penStrip, "borderTopColor", borderBackdrops) : null;
+    await (window as any).__chromeApi.setCleanViewMode(false, false);
+    await frame();
+
+    const checks = {
+      ...baseChecks,
+      penStripText,
+      penStripBorder,
+    };
+
     const passed =
       checks.selectedTabText.minRatio >= 4.5 &&
       checks.unselectedTabText.minRatio >= 4.5 &&
+      checks.allSceneTabText.minRatio >= 4.5 &&
       checks.unpressedToolIcon.minRatio >= 3.0 &&
       checks.pressedToolIcon.minRatio >= 3.0 &&
+      checks.allSceneToolIcon.minRatio >= 3.0 &&
+      checks.navDivider.minRatio >= 3.0 &&
+      checks.allSceneDivider.minRatio >= 3.0 &&
       checks.collapseBar.minRatio >= 3.0 &&
       checks.continuousLabel.minRatio >= 4.5 &&
       checks.continuousFinishText.minRatio >= 4.5 &&
       checks.focusRing.minRatio >= 3.0 &&
-      (checks.highContrastBorder ? checks.highContrastBorder.minRatio >= 3.0 : true);
+      checks.penStripText.minRatio >= 4.5 &&
+      (checks.primaryBorder ? checks.primaryBorder.minRatio >= 3.0 : true) &&
+      (checks.statusBorder ? checks.statusBorder.minRatio >= 3.0 : true) &&
+      (checks.collapseBorder ? checks.collapseBorder.minRatio >= 3.0 : true) &&
+      (checks.penStripBorder ? checks.penStripBorder.minRatio >= 3.0 : true);
 
-    return { hostTheme, readingTheme, checks, passed };
+    return { hostTheme, readingTheme, paperRaw, canvasRaw, requireOuterBorder3, checks, passed };
+  },
+
+  inspectBottomB10OverflowMenuContrast: async (hostTheme: string, readingTheme: string) => {
+    const { root } = activeCtx;
+    applyChromeTheme(hostTheme);
+    activeCtx.plugin.store.settings.readingTheme = readingTheme;
+    root.dataset.readingTheme = readingTheme;
+    await frame();
+    await (window as any).__chromeApi.selectBottomScene("excerpt", true);
+    await frame();
+    const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+    if (toggle && !root.querySelector(".ms-bottom-overflow-menu")) {
+      toggle.click();
+      await frame();
+      await frame();
+    }
+    const menu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    const resolveCssColor = (raw: string): ParsedColor => {
+      const probe = document.createElement("span");
+      probe.style.color = raw;
+      root.appendChild(probe);
+      const parsed = parseColor(getComputedStyle(probe).color);
+      probe.remove();
+      if (!parsed || !raw) throw new Error("Cannot resolve B10-4 overflow backdrop color: " + raw);
+      return parsed;
+    };
+    const rootCs = getComputedStyle(root);
+    const paperRaw = rootCs.getPropertyValue("--ms-reading-paper").trim();
+    const canvasRaw = rootCs.getPropertyValue("--ms-reading-canvas").trim();
+    const isDarkHost = hostTheme === "dark-low-contrast";
+    const paperCanvasBackdrops =
+      readingTheme === "white" && !isDarkHost
+        ? [
+            { name: "paper-white", color: resolveCssColor("#ffffff") },
+            { name: "canvas-gray", color: resolveCssColor("#e5e5e5") },
+            { name: "blurred-ink", color: resolveCssColor("#c8ccd2") },
+          ]
+        : [
+            { name: readingTheme + "-paper", color: resolveCssColor(paperRaw) },
+            { name: readingTheme + "-canvas", color: resolveCssColor(canvasRaw) },
+          ];
+    const darkHostCanvasBackdrop = { name: "dark-host-canvas", color: resolveCssColor("#1c1f25") };
+    const innerBackdrops = isDarkHost ? [...paperCanvasBackdrops, darkHostCanvasBackdrop] : paperCanvasBackdrops;
+    const borderBackdrops = isDarkHost
+      ? readingTheme === "white"
+        ? paperCanvasBackdrops
+        : [darkHostCanvasBackdrop]
+      : paperCanvasBackdrops;
+    const requireOuterBorder3 =
+      hostTheme === "high-contrast" || isDarkHost || readingTheme === "gray" || readingTheme === "dark";
+
+    const menuBg = menu ? parseColor(getComputedStyle(menu).backgroundColor) : null;
+    const items = [...(menu?.querySelectorAll<HTMLElement>(".ms-bottom-overflow-item:not(:disabled)") ?? [])];
+    let itemMinRatio = items.length && menuBg ? 999 : 0;
+    let itemWorstBackdrop = items.length ? "" : "missing";
+    for (const item of items) {
+      const fg = parseColor(getComputedStyle(item).color);
+      if (!fg || !menuBg) { itemMinRatio = 0; break; }
+      for (const bd of innerBackdrops) {
+        const bg = composite(menuBg, bd.color);
+        const r = contrastRatio(fg, bg);
+        if (r < itemMinRatio) {
+          itemMinRatio = r;
+          itemWorstBackdrop = bd.name;
+        }
+      }
+    }
+    let borderMinRatio: number | null = null;
+    let borderWorstBackdrop = "";
+    if (requireOuterBorder3) {
+      const borderColor = menu ? parseColor(getComputedStyle(menu).borderTopColor) : null;
+      if (!borderColor) {
+        borderMinRatio = 0;
+        borderWorstBackdrop = "missing";
+      } else {
+        borderMinRatio = 999;
+        for (const bd of borderBackdrops) {
+          const r = contrastRatio(borderColor, bd.color);
+          if (r < borderMinRatio) {
+            borderMinRatio = r;
+            borderWorstBackdrop = bd.name;
+          }
+        }
+        borderMinRatio = Number(borderMinRatio.toFixed(2));
+      }
+    }
+    if (root.querySelector(".ms-bottom-overflow-menu")) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await frame();
+    }
+    itemMinRatio = Number(itemMinRatio.toFixed(2));
+    const passed = !!menu && itemMinRatio >= 4.5 && (borderMinRatio === null ? true : borderMinRatio >= 3.0);
+    return {
+      hostTheme,
+      readingTheme,
+      opened: !!menu,
+      itemCount: items.length,
+      menuItemText: { minRatio: itemMinRatio, worstBackdrop: itemWorstBackdrop },
+      menuBorder: borderMinRatio === null ? null : { minRatio: borderMinRatio, worstBackdrop: borderWorstBackdrop },
+      passed,
+    };
   },
 
   setupCrossSplitBackdrop: async (enable: boolean) => {
@@ -4801,6 +4987,7 @@ try {
 
   const b10MaterialMatrix = {};
   const b10WorstContrastMatrix = {};
+  const b10OverflowContrastMatrix = {};
   for (const hostTheme of allHostThemes) {
     for (const readingTheme of allReadingThemes) {
       const key = `${hostTheme}/${readingTheme}`;
@@ -4812,8 +4999,18 @@ try {
       );
     }
   }
+  await browser("set", "viewport", "420", "800");
+  for (const hostTheme of allHostThemes) {
+    for (const readingTheme of allReadingThemes) {
+      const key = `${hostTheme}/${readingTheme}`;
+      b10OverflowContrastMatrix[key] = await evalJson(
+        `window.__chromeApi.inspectBottomB10OverflowMenuContrast(${JSON.stringify(hostTheme)}, ${JSON.stringify(readingTheme)})`,
+      );
+    }
+  }
+  await browser("set", "viewport", "1440", "900");
 
-  // Cross-split translucent refraction screenshot matrix (6 required host x reading combos at 1440x900)
+  // Cross-split translucent refraction screenshot matrix (7 host x reading combos at 1440x900, including high-contrast/sepia)
   if (screenshotDir) {
     await browser("set", "viewport", "1440", "900");
     await evalJson("window.__chromeApi.setupCrossSplitBackdrop(true)");
@@ -4824,6 +5021,7 @@ try {
       ["dark-low-contrast", "white"],
       ["dark-low-contrast", "sepia"],
       ["high-contrast", "white"],
+      ["high-contrast", "sepia"],
     ];
     for (const [ht, rt] of crossSplitCombos) {
       await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(ht)})`);
@@ -5651,10 +5849,15 @@ try {
     }
   }
 
-  // B10-4: Worst-case backdrop Porter-Duff source-over composited WCAG contrast (3 hosts x 5 reading themes)
+  // B10-4: Worst-case backdrop Porter-Duff source-over composited WCAG contrast (3 hosts x 5 reading themes x 4 scenes + divider + high-contrast/dark borders + overflow + pen strip)
   for (const [key, wc] of Object.entries(b10WorstContrastMatrix)) {
     if (!wc?.passed) {
       b10Failures.push(`B10-4[${key}]: worst-backdrop contrast failed ${JSON.stringify(wc?.checks)}`);
+    }
+  }
+  for (const [key, oc] of Object.entries(b10OverflowContrastMatrix)) {
+    if (!oc?.passed) {
+      b10Failures.push(`B10-4[overflow/${key}]: worst-backdrop overflow contrast failed ${JSON.stringify(oc)}`);
     }
   }
 
@@ -5851,6 +6054,7 @@ try {
         b10StructureNarrow380,
         b10MaterialMatrix,
         b10WorstContrastMatrix,
+        b10OverflowContrastMatrix,
       },
     },
   ];
@@ -5902,6 +6106,7 @@ try {
     b10StructureNarrow380,
     b10MaterialMatrix,
     b10WorstContrastMatrix,
+    b10OverflowContrastMatrix,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
