@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型和插件存储。
- * [OUTPUT]: 提供 PDF 与 Word 共用的标注控制器。
+ * [OUTPUT]: 提供阅读器共用的标注控制器和文档批注编辑入口。
  * [POS]: 连接阅读器交互、标注操作和保存活动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -945,7 +945,7 @@ export abstract class BaseAnnotationController {
     lasso.addEventListener("click", () => this.toggleLasso());
     this.lassoBtn = lasso;
     container.append(lasso);
-    const assistive=el("button",{class:"ms-tb-btn",text:"辅助识别摘录","aria-label":"辅助识别摘录",title:"辅助识别摘录（原有一键摘录）"});assistive.addEventListener("click",()=>this.toggleLegacyAssistive());container.append(assistive);
+    const assistive=el("button",{class:"ms-tb-btn ms-tb-text-btn",text:"辅助识别摘录","aria-label":"辅助识别摘录",title:"辅助识别摘录（原有一键摘录）"});assistive.addEventListener("click",()=>this.toggleLegacyAssistive());container.append(assistive);
     container.append(el("span", { class: "ms-tb-hint", text: "选中文本后浮现工具" }));
   }
 
@@ -3092,9 +3092,7 @@ export abstract class BaseAnnotationController {
         if (node) this.plugin.store.toggleNodeOcclusion([node.id]); else this.plugin.store.toggleCardOcclusion([ann.cardId]);
         this.syncOcclusionElements();
       }));
-      if (ann.type === "note" || ann.noteText) {
-        pop.append(mk(ann.noteText ? "编辑批注" : "加批注", () => this.editNote(ann)));
-      }
+      pop.append(mk(ann.noteText ? "编辑批注" : "加批注", () => this.editNote(ann)));
       if (ann.type === "region") {
         pop.append(mk("加入脑图", () => this.addRegionToMindmap(ann)));
       }
@@ -3213,14 +3211,22 @@ export abstract class BaseAnnotationController {
   }
 
   protected editNote(ann: Annotation): void {
+    const revision = this.documentRevision;
+    const before = ann.noteText;
     openTextModal({
-      title: "编辑批注",
+      title: before ? "编辑批注" : "加批注",
       placeholder: "输入你的批注内容…",
-      initial: ann.noteText ?? "",
+      initial: before ?? "",
       onOk: (v) => {
-        ann.noteText = v;
+        const current = this.cache.find(item => item.id === ann.id);
+        if (this.disposed || this.releasing || revision !== this.documentRevision || !current ||
+            this.isNotebookReference(current) || !this.isAnnotationVisible(current) || current.noteText !== before) {
+          new Notice("批注来源已变化，请重新打开批注");
+          return;
+        }
+        current.noteText = v.trim() ? v : "";
         this.persist();
-        this.afterNoteEdited(ann);
+        this.afterNoteEdited(current);
       },
     });
   }

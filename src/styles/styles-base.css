@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。正文高亮根据纸面混合背景。
+ * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立 PDF 目录和批注提示使用阅读器配色。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -247,6 +247,17 @@
   top: -4px;
   box-shadow: 0 0 0 2px #fff;
 }
+.ms-ann-note-indicator {
+  position: absolute;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--interactive-accent, var(--ms-accent));
+  box-shadow: 0 0 0 1px var(--ms-reading-paper, #fff);
+  pointer-events: none;
+}
+.ms-reader-pdf.ms-recall .ms-ann-note-indicator { display: none; }
 .ms-ann-region {
   box-sizing: border-box;
   background: rgba(255, 213, 79, 0.18);
@@ -930,6 +941,18 @@ body.ms-theme-dark .ms-word-body {
 }
 .ms-tb-btn:hover { border-color: var(--ms-accent); color: var(--ms-accent); }
 .ms-tb-btn.is-active { background: var(--ms-accent); color: #fff; border-color: var(--ms-accent); }
+.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-btn { flex-shrink: 0; }
+.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-text-btn {
+  width: auto;
+  white-space: nowrap;
+  gap: 4px;
+}
+.ms-reader-pdf > .ms-toolbar .ms-pdf-toc-toggle[hidden] { display: none; }
+.ms-pdf-toc-toggle svg { width: 14px; height: 14px; flex: none; }
+.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar > .ms-tb-ann {
+  min-width: 0;
+  flex-wrap: wrap;
+}
 
 /* 选择框 / 下拉 */
 .ms-select { border: 1px solid var(--ms-line); background: var(--ms-card-bg); color: var(--text-normal); border-radius: 8px; font-size: 12px; padding: 3px 6px; }
@@ -1060,6 +1083,32 @@ body.ms-theme-dark .ms-word-body {
 .ms-reader-root > .ms-toolbar { grid-row: 1; grid-column: 1 / span 2; }
 .ms-reader-root > .ms-thumb-panel { grid-row: 2; grid-column: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; border-right: 1px solid var(--ms-line); background: var(--background-secondary); transition: width .2s ease; }
 .ms-reader-root > .ms-scroll { grid-row: 2; grid-column: 2; min-height: 0; }
+.ms-reader-pdf:has(> .ms-pdf-toc:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr); }
+.ms-reader-pdf:has(> .ms-pdf-toc:not([hidden])) > :is(.ms-scroll, .ms-thumb-panel) { grid-row: 3; }
+.ms-pdf-toc {
+  grid-area: 2 / 1 / 3 / -1;
+  max-height: min(35vh, 16rem);
+  overflow: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ms-line);
+  background: var(--background-secondary);
+}
+.ms-pdf-toc > ul, .ms-pdf-toc li > ul { margin: 0; padding-inline-start: 16px; list-style: none; }
+.ms-pdf-toc li > button {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ms-pdf-toc li > button:hover:not(:disabled) { background: var(--background-modifier-hover); }
+.ms-pdf-toc li > button:disabled { opacity: .55; }
 
 .ms-page-bar {
   position: absolute; top: 0; left: 0; right: 0;
