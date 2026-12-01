@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 pdfjs-dist、Obsidian 安装目录和 vault.adapter。
  * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf、getPdfWorkerMemoryState 与 pdfjsLib。
- * [POS]: 启动时登记 Worker 路径。首次读盘合并并发请求并诊断安装缺件。最后一份 PDF 关闭时释放 Worker 源码和 Promise。
+ * [POS]: 合并 Worker 首次读取并诊断安装错误。CSP 拦截 Worker 时在私有容器执行。最后一份 PDF 关闭时释放 Worker 源码和 Promise。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import * as pdfjsLib from "pdfjs-dist";
@@ -127,22 +127,26 @@ async function tryWorker(signal?: AbortSignal): Promise<Worker | null> {
 
 /**
  * 旧版 Obsidian 的 CSP 可能禁止 Worker。兼容降级在私有容器内解释固定版本的
- * PDF.js worker：self/globalThis/fetch/module 全部局部化，字体 fetch 钩子也不泄漏。
+ * PDF.js worker：self/window/globalThis/fetch/module 全部局部化，字体 fetch 钩子也不泄漏。
  */
 function prepareIsolatedFallback(workerPath: string): void {
   if (isolatedFallbackPrepared) return;
   if (!workerCode) throw new Error("PDF worker 尚未加载，请检查插件安装文件");
   const sandbox = Object.create(globalThis) as Record<string, any>;
-  sandbox.fetch = globalThis.fetch.bind(globalThis);
-  sandbox.self = sandbox;
-  sandbox.globalThis = sandbox;
+  // 定义自有属性，避免赋值触发 Window 原型上的访问器。
+  Object.defineProperties(sandbox, {
+    fetch: { value: globalThis.fetch.bind(globalThis), writable: true, configurable: true },
+    self: { value: sandbox, writable: true, configurable: true },
+    window: { value: sandbox, writable: true, configurable: true },
+    globalThis: { value: sandbox, writable: true, configurable: true },
+  });
   const localModule = { exports: {} as Record<string, unknown> };
   let handler: { setup?: unknown };
   try {
     const evaluate = new Function("self", "globalThis", "module", "exports", "require", "fetch", "window", "process",
       workerCode + "\nreturn module.exports;");
     const exports = evaluate.call(sandbox, sandbox, sandbox, localModule, localModule.exports, undefined,
-      (...args: Parameters<typeof fetch>) => sandbox.fetch(...args), {}, undefined);
+      (...args: Parameters<typeof fetch>) => sandbox.fetch(...args), sandbox.window, undefined);
     handler = exports.WorkerMessageHandler;
     if (typeof handler?.setup !== "function") throw new Error("PDF Worker 缺少 WorkerMessageHandler.setup");
   } catch (error) {

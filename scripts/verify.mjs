@@ -205,6 +205,7 @@ const BROWSER_SUITES=new Set([
   "reader-goto-race",
   "study-home-visual",
   "startup-lazy-worker",
+  "plugin-install-resilience",
   "toc-mindmap-dedup",
   "toc-tooltip",
   "card-title-fallback",
