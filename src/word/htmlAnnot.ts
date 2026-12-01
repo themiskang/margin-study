@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: HTML 阅读器的正文 DOM、已保存批注和公共批注控制器。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。行内高亮向样式层传递原始批注色。
+ * [POS]: Word、EPUB、HTML 与 Markdown 阅读器共用的批注渲染和定位层。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationType, DomRange, HandwritingPresetId, Stroke } from "../types";
 import { uid } from "../utils/id";
@@ -704,7 +710,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       const span = document.createElement("span");
       span.className = `ms-hl ms-hl-${ann.type}`;
       span.dataset.annId = ann.id;
-      if (ann.type === "highlight") span.style.background = ann.color;
+      if (ann.type === "highlight") span.style.setProperty("--ms-hl-color", ann.color);
       else if (ann.type === "underline") span.style.borderBottom = `2px solid ${ann.color}`;
       else if (ann.type === "strike") {
         span.style.textDecoration = "line-through";

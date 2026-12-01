@@ -149,6 +149,7 @@ const automatedSuites=[
   ["toc-tooltip","scripts/verify/toc-tooltip-acceptance.mjs"],
   ["card-title-fallback","scripts/verify/card-title-fallback-acceptance.mjs"],
   ["workspace-chrome-visual","scripts/verify/workspace-chrome-visual-acceptance.mjs"],
+  ["html-highlight-contrast","scripts/verify/html-highlight-contrast-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -210,6 +211,7 @@ const BROWSER_SUITES=new Set([
   "toc-tooltip",
   "card-title-fallback",
   "workspace-chrome-visual",
+  "html-highlight-contrast",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[

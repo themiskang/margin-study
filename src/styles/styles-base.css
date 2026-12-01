@@ -1,6 +1,6 @@
 /*
- * [INPUT]: 插件界面类名和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。
+ * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
+ * [OUTPUT]: 阅读器、通用控件和同步面板样式。正文高亮根据纸面混合背景。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -50,8 +50,24 @@
   filter: brightness(0.94);
 }
 .ms-hl-highlight {
-  opacity: 0.38;
-  mix-blend-mode: multiply;
+  --ms-hl-wash: color-mix(in srgb, var(--ms-hl-paper, var(--background-primary, #fff)) var(--ms-hl-paper-weight, 58%), transparent);
+  color: var(--ms-hl-text, var(--text-normal, inherit));
+  background-color: var(--ms-hl-color);
+  /* 纸面色盖在高亮底色上。旧标记的内联 background 也使用这一层。 */
+  background-image: linear-gradient(var(--ms-hl-wash), var(--ms-hl-wash)) !important;
+}
+:is(body.theme-dark, body.ms-theme-dark) .ms-word-body {
+  --ms-hl-paper-weight: 75%;
+}
+.ms-study-workspace[data-reading-theme] .ms-workspace-child-view .ms-word-body {
+  --ms-hl-paper: var(--ms-reading-paper);
+  --ms-hl-text: var(--ms-reading-text);
+}
+.ms-study-workspace:is([data-reading-theme=sepia], [data-reading-theme=green]) .ms-workspace-child-view .ms-word-body {
+  --ms-hl-paper-weight: 58%;
+}
+.ms-study-workspace:is([data-reading-theme=gray], [data-reading-theme=dark]) .ms-workspace-child-view .ms-word-body {
+  --ms-hl-paper-weight: 75%;
 }
 .ms-hl-underline {
   background: transparent;
@@ -873,7 +889,12 @@ body.ms-theme-dark .ms-modal {
 body.ms-theme-dark .ms-scroll { background: #15171f; }
 body.ms-theme-dark .ms-modal-bg { background: rgba(0, 0, 0, 0.62); }
 body.ms-theme-dark .ms-page { background: #2a2d39; box-shadow: 0 2px 10px rgba(0,0,0,0.4); }
-body.ms-theme-dark .ms-word-body { background: #20232e; color: #e6e8ef; }
+body.ms-theme-dark .ms-word-body {
+  --ms-hl-paper: #20232e;
+  --ms-hl-text: #e6e8ef;
+  background: var(--ms-hl-paper);
+  color: var(--ms-hl-text);
+}
 
 /* =======================================================================
    MN4 风格视觉 overhaul（v1.0）：浅色通透、圆角、柔和阴影、蓝紫主色
