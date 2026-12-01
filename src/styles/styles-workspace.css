@@ -1,6 +1,6 @@
 /*
  * [INPUT]: studyWorkspace.ts 输出的工作区和主页类名，以及宿主主题变量。
- * [OUTPUT]: 工作区、主页和原生面板样式。
+ * [OUTPUT]: 工作区和主页样式。分栏控件使用底栏净空与局部主题变量。
  * [POS]: 工作区视觉层，与阅读和复习样式并列。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -222,13 +222,63 @@ body:not(.theme-light):not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace 
 .ms-workspace-splitter-library {order:1;}
 .ms-workspace-splitter-main {order:3;}
 .ms-workspace-splitter-auxiliary {order:5;}
-.ms-native-divider-link {position:absolute!important;top:75%;left:50%;transform:translate(-50%,-50%);z-index:2;border:1px solid #a6b3c2!important;box-shadow:0 1px 3px #0002!important;border-radius:5px!important;background:#668cb7!important;color:#fff!important;width:29px;height:25px;padding:0!important;font-size:21px!important;line-height:1!important;}
-.ms-native-divider-link:not([data-link=both]) {background:#f8f8f8!important;color:#7c8390!important;border-color:#c8c8cc!important;}
+/* 分栏控件沿分隔线定位。横向分隔线只有 1px 高，控件自然停在分隔线上方。 */
+.ms-study-workspace :is(.ms-native-divider-link,.ms-native-divider-visibility) {
+  --ms-divider-visibility-y:min(var(--ms-divider-preferred-y,84%),calc(100% - var(--ms-divider-bottom-safe,0px) - 25.5px));
+  --ms-divider-surface:var(--background-primary);
+  --ms-divider-ink:var(--text-normal);
+  --ms-divider-opacity:78%;
+  --ms-divider-edge:color-mix(in srgb,var(--ms-divider-ink) 64%,var(--ms-divider-surface));
+  --ms-divider-fill:color-mix(in srgb,var(--ms-divider-surface) var(--ms-divider-opacity),transparent);
+  --ms-divider-hover:color-mix(in srgb,var(--ms-divider-ink) 7%,var(--ms-divider-surface));
+  --ms-divider-active:color-mix(in srgb,var(--ms-divider-ink) 11%,var(--ms-divider-surface));
+  position:absolute;left:50%;transform:translate(-50%,-50%);z-index:2;
+  box-sizing:border-box;border:1px solid var(--ms-divider-edge);border-radius:22px;
+  background:var(--ms-divider-fill);color:var(--ms-divider-ink);
+  backdrop-filter:blur(22px) saturate(1.45);-webkit-backdrop-filter:blur(22px) saturate(1.45);
+  box-shadow:0 2px 8px color-mix(in srgb,var(--ms-divider-edge) 16%,transparent);
+}
+@media (max-height:500px) {
+  .ms-study-workspace :is(.ms-native-divider-link,.ms-native-divider-visibility) {--ms-divider-preferred-y:55%;}
+}
+.ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) :is(.ms-native-divider-link,.ms-native-divider-visibility) {
+  --ms-divider-surface:var(--ms-reading-raised);
+  --ms-divider-ink:var(--ms-reading-text);
+}
+.ms-study-workspace[data-reading-theme]:is([data-reading-theme=gray],[data-reading-theme=dark]) :is(.ms-native-divider-link,.ms-native-divider-visibility),
+:is(body.ms-theme-dark,body.theme-dark) .ms-study-workspace :is(.ms-native-divider-link,.ms-native-divider-visibility) {
+  --ms-divider-opacity:94%;
+}
+.ms-study-workspace[data-reading-theme=gray] :is(.ms-native-divider-link,.ms-native-divider-visibility) {
+  --ms-divider-surface:color-mix(in srgb,var(--ms-reading-raised) 70%,var(--ms-reading-paper));
+}
+:is(body.ms-theme-dark,body.theme-dark) .ms-study-workspace[data-reading-theme] :is(.ms-native-divider-link,.ms-native-divider-visibility) {
+  --ms-divider-surface:var(--background-secondary-alt);
+  --ms-divider-ink:var(--text-on-accent);
+}
+.ms-study-workspace button.ms-native-divider-link {
+  top:min(75%,calc(var(--ms-divider-visibility-y) - 44px));
+  width:29px;height:25px;min-width:0;min-height:0;padding:0;
+  font-size:21px;line-height:1;
+}
+.ms-study-workspace button.ms-native-divider-link[data-link=both] {
+  background:color-mix(in srgb,var(--interactive-accent) 10%,var(--ms-divider-fill));
+}
 .ms-native-divider-link:disabled {opacity:.4;cursor:default;}
-.ms-native-divider-visibility {position:absolute;top:84%;left:50%;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;gap:0;width:60px;height:43px;border-radius:26px;background:#fafafae8;box-shadow:0 2px 10px #0000000b;z-index:2;}
-.ms-native-divider-visibility .ms-tb-btn {width:24px;padding:0;height:30px;}
-.ms-native-divider-visibility span {color:#91969e;font-weight:600;}
-@media (max-height:500px) {.ms-native-divider-visibility {top:55%;}}
+.ms-native-divider-visibility {
+  top:var(--ms-divider-visibility-y);
+  display:flex;align-items:center;justify-content:center;width:60px;height:43px;
+}
+.ms-study-workspace .ms-native-divider-visibility button.ms-tb-btn {
+  width:24px;min-width:0;height:30px;padding:0;color:var(--ms-divider-ink);
+}
+.ms-native-divider-visibility span {font-weight:600;}
+.ms-study-workspace button.ms-native-divider-link:hover:not(:disabled),
+.ms-study-workspace .ms-native-divider-visibility button.ms-tb-btn:hover:not(:disabled) {background:var(--ms-divider-hover);color:var(--ms-divider-ink);}
+.ms-study-workspace button.ms-native-divider-link:active:not(:disabled),
+.ms-study-workspace .ms-native-divider-visibility button.ms-tb-btn:active:not(:disabled) {background:var(--ms-divider-active);color:var(--ms-divider-ink);}
+.ms-study-workspace button.ms-native-divider-link:focus-visible,
+.ms-study-workspace .ms-native-divider-visibility button.ms-tb-btn:focus-visible {outline:2px solid var(--ms-divider-ink);outline-offset:-3px;}
 .ms-workspace-tabs {--ms-top-tabbar-bg:var(--background-secondary);--ms-top-tab-active-bg:var(--background-primary);--ms-top-text:var(--text-normal);--ms-top-text-muted:color-mix(in srgb,var(--ms-top-text) 82%,var(--text-muted,var(--ms-native-ink)));--ms-top-icon:color-mix(in srgb,var(--ms-top-text) 74%,var(--text-muted,var(--ms-native-ink)));--ms-top-border:var(--background-modifier-border,var(--ms-workspace-border));--ms-top-hover-bg:color-mix(in srgb,var(--ms-top-text) 9%,var(--ms-top-tabbar-bg));--ms-top-active-bg:color-mix(in srgb,var(--ms-top-text) 15%,var(--ms-top-tabbar-bg));--ms-top-tab-hover-bg:color-mix(in srgb,var(--ms-top-text) 9%,var(--ms-top-tab-active-bg));--ms-top-tab-active-press-bg:color-mix(in srgb,var(--ms-top-text) 15%,var(--ms-top-tab-active-bg));--ms-top-focus-ring:color-mix(in srgb,var(--interactive-accent,var(--ms-native-blue)) 50%,var(--ms-top-text));display:flex;align-items:center;flex:none;height:32px;box-sizing:border-box;max-width:100%;overflow:hidden;border-bottom:1px solid var(--ms-top-border);background:var(--ms-top-tabbar-bg);}
 .ms-workspace-tab-strip {display:flex;align-items:center;flex:1;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;}
 .ms-workspace-tab-strip::-webkit-scrollbar {display:none;}

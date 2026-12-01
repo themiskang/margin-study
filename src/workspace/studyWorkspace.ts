@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件和本地文档选择器。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调学习集工作区的导航、菜单和辅助面板。
+ * [POS]: 协调学习集工作区的导航、菜单和辅助面板。底栏测量同时提供阅读区与分栏控件的净空。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -1459,7 +1459,9 @@ export class StudyWorkspaceView extends ItemView {
   }
   private syncBottomClearance(): void {
     if (!this.root || !this.bottomCapsule) return;
+    const splitter = this.body.querySelector<HTMLElement>(".ms-workspace-splitter-main");
     if (this.root.dataset.inlineTextEditing === "true") {
+      splitter?.style.removeProperty("--ms-divider-bottom-safe");
       const stylebar = this.root.querySelector<HTMLElement>(".ms-overlay-stylebar");
       const stylebarRect = stylebar?.getBoundingClientRect() ?? null;
       const stylebarHeight = stylebar
@@ -1501,6 +1503,15 @@ export class StudyWorkspaceView extends ItemView {
       containerHeight: this.root.clientHeight,
     };
     const capsuleRect = this.bottomCapsule.getBoundingClientRect();
+    if (splitter) {
+      // 分栏控件与底栏的坐标原点不同，竖排时分隔线只有 1px 高。
+      const safe = capsuleVisible && !baseFlags.collapsed && capsuleRect.height > 0
+        ? Math.max(0, splitter.getBoundingClientRect().bottom - capsuleRect.top + 8) : 0;
+      const inset = `${safe}px`;
+      if (splitter.style.getPropertyValue("--ms-divider-bottom-safe") !== inset) {
+        splitter.style.setProperty("--ms-divider-bottom-safe", inset);
+      }
+    }
     const capsuleHeight = Math.max(this.bottomCapsule.offsetHeight, capsuleRect.height);
     const capsuleBottom = this.readElementBottomOffset(this.bottomCapsule);
     const overlays: BottomBarClearanceInput[] = [

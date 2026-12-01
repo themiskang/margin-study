@@ -10,7 +10,7 @@
 - `styles-review.css` 提供复习界面样式。
 - `styles-import.css` 提供导入界面样式。
 - `styles-organize.css` 提供组织视图样式。
-- `styles-workspace.css` 提供学习集工作区样式。
+- `styles-workspace.css` 提供学习集工作区样式。分栏控件读取底栏测量给出的净空。
 - `styles-ai.css` 提供 AI 面板样式。
 - `styles-research.css` 提供研究视图样式。
 

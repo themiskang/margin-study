@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、styles-mindmap.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段、R2-BUG-05 连续摘录状态胶囊段 B9、R2-UI-04 底栏通透玻璃与去凸出段 B10 与脑图选择器跨主题对比度 M1），可选输出 JSON 报告与真实 Chromium 截图。
+ * [OUTPUT]: 验收目录、顶栏、底栏、脑图选择器与分栏控件。B9-8 记录分栏净空、真实点击、状态恢复及跨主题对比度。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,6 +33,7 @@ function argValue(flag) {
 const reportPath = argValue("--report") ? resolve(argValue("--report")) : null;
 const screenshotDir = argValue("--screenshots") ? resolve(argValue("--screenshots")) : null;
 const screenshotPrefix = argValue("--prefix") || "after";
+const dividerOnly = process.argv.includes("--divider-only");
 
 // ============================================================
 // Static Audit (R2-UI-01): TOC & Document Navigation CSS colors === 0
@@ -55,6 +56,8 @@ const topHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) =>
 // ============================================================
 const BOTTOM_SCOPE_RE = /\.ms-bottom-|\.ms-clean-pen-|\.ms-clean-view-handle\b/;
 const bottomHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => BOTTOM_SCOPE_RE.test(sel));
+const DIVIDER_SCOPE_RE = /\.ms-native-divider-(?:link|visibility)\b/;
+const dividerHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => DIVIDER_SCOPE_RE.test(sel));
 
 function parseCssRules(cssText) {
   const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
@@ -265,6 +268,7 @@ import { applyTheme } from "${project}/src/theme";
 import { TFile } from "obsidian";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const nativeSetPointerCapture = Element.prototype.setPointerCapture;
 Element.prototype.setPointerCapture = function () {};
 Element.prototype.releasePointerCapture = function () {};
 
@@ -2383,6 +2387,7 @@ async function initWorkspace() {
 
   checkTokenDyeIsolation: async (prefix = "--ms-bottom-") => {
     const isMenu = prefix === "--ms-map-menu-";
+    const isDivider = prefix === "--ms-divider-";
     const { view, root } = activeCtx;
     (view as any).state.auxiliary = "cards";
     (view as any).state.documentNavigation = true;
@@ -2410,7 +2415,7 @@ async function initWorkspace() {
           const st = (rule as CSSStyleRule).style;
           for (let i = 0; i < st.length; i++) {
             const prop = st.item(i);
-            if (prop.startsWith(prefix) && prop !== "--ms-bottom-bar-clearance") {
+            if (prop.startsWith(prefix) && !["--ms-bottom-bar-clearance", "--ms-divider-visibility-y", "--ms-divider-preferred-y"].includes(prop)) {
               tokenNames.add(prop);
               mutations.push({ style: st, prop, prev: st.getPropertyValue(prop) });
             }
@@ -2451,12 +2456,16 @@ async function initWorkspace() {
       tabs: ".ms-workspace-tabs",
     };
 
-    if (isMenu) outerSelectors.bottom = ".ms-bottom-primary";
+    if (isMenu || isDivider) outerSelectors.bottom = ".ms-bottom-primary";
+    if (isDivider) outerSelectors.mapMenu = ".ms-native-canvas-menu";
 
     const readGroup = () => {
       const outer: Record<string, any> = {};
       for (const [k, sel] of Object.entries(outerSelectors)) outer[k] = sampleNode(root.querySelector(sel));
-      const inner = isMenu ? { menu: sampleNode(root.querySelector(".ms-native-canvas-menu")) } : {
+      const inner = isDivider ? {
+        link: sampleNode(root.querySelector(".ms-native-divider-link")),
+        visibility: sampleNode(root.querySelector(".ms-native-divider-visibility")),
+      } : isMenu ? { menu: sampleNode(root.querySelector(".ms-native-canvas-menu")) } : {
         capsuleShell: sampleNode(root.querySelector(".ms-bottom-capsule-shell")),
         primary: sampleNode(root.querySelector(".ms-bottom-primary")),
         sceneNav: sampleNode(root.querySelector(".ms-bottom-scene-nav")),
@@ -2867,7 +2876,7 @@ async function initWorkspace() {
   },
 
   // ---- Segment 3B: R2-BUG-05 continuous excerpt status capsule (B9) helpers ----
-  setContinuousScenario: async (templateId: string, sceneId: string, active: boolean) => {
+  setContinuousScenario: async (templateId: string, sceneId: string, active: boolean, ratio?: number) => {
     const { store, view, root, set, delta } = activeCtx;
     document.querySelector("#test-menu")?.remove();
     (view as any).dismissPopup?.();
@@ -2886,6 +2895,10 @@ async function initWorkspace() {
     (view as any).state.documentNavigation = false;
     (view as any).state.reader = true;
     (view as any).state.mindmap = true;
+    if (ratio !== undefined) {
+      (view as any).state.ratio = ratio;
+      (view as any).state.placement = "left";
+    }
     store.setStudyInterface(set.id, "scenes");
     store.selectStudyScene(set.id, templateId as any, sceneId as any);
     (view as any).setRecallActive?.(false);
@@ -2904,6 +2917,146 @@ async function initWorkspace() {
       active: reader.getContinuousExcerpt().active,
       count: reader.getContinuousExcerpt().count,
       docPath: delta.path,
+    };
+  },
+
+  inspectDivider: async () => {
+    const { root, view } = activeCtx;
+    await frame();
+    await frame();
+    const box = (selector: string) => {
+      const el = root.querySelector(selector);
+      return el?.checkVisibility() ? el.getBoundingClientRect().toJSON() : null;
+    };
+    const body = box(".ms-workspace-body")!;
+    const splitter = box(".ms-workspace-splitter-main");
+    const visibility = box(".ms-native-divider-visibility");
+    const link = box(".ms-native-divider-link");
+    const bottom = {
+      shell: box(".ms-bottom-capsule-shell"),
+      status: box(".ms-bottom-continuous-status"),
+      collapse: box(".ms-bottom-collapse"),
+      primary: box(".ms-bottom-primary"),
+    };
+    const overlap = (a: DOMRect | null, b: DOMRect | null) =>
+      a && b ? Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+        Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)) : 0;
+    const clip = (r: DOMRect | null) => r && [
+      Math.max(0, body.left - r.left), Math.max(0, body.top - r.top),
+      Math.max(0, r.right - body.right), Math.max(0, r.bottom - body.bottom),
+    ];
+    const hits = Object.fromEntries([
+      ["reader", '.ms-native-divider-visibility [aria-label="隐藏文档"]'],
+      ["mindmap", '.ms-native-divider-visibility [aria-label="隐藏脑图"]'],
+      ["link", ".ms-native-divider-link"],
+      ["finish", ".ms-bottom-continuous-finish"],
+    ].map(([key, selector]) => {
+      const r = box(selector);
+      if (!r) return [key, null];
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return [key, {
+        x, y, hitSelf: !!hit?.closest(selector),
+        hitClass: hit?.getAttribute("class"),
+        hitStatus: !!hit?.closest(".ms-bottom-continuous-status"),
+      }];
+    }));
+    return {
+      viewport: [innerWidth, innerHeight],
+      ratio: Number(root.style.getPropertyValue("--ms-reader-ratio")),
+      direction: getComputedStyle(root.querySelector(".ms-workspace-body")!).flexDirection,
+      reader: root.dataset.reader === "true" && !!box(".ms-workspace-reader"),
+      mindmap: root.dataset.mindmap === "true" && !!box(".ms-workspace-map"),
+      linkMode: root.dataset.link,
+      safe: parseFloat(root.querySelector<HTMLElement>(".ms-workspace-splitter-main")?.style.getPropertyValue("--ms-divider-bottom-safe") || "0"),
+      active: (view.getReader() as ReaderView).getContinuousExcerpt().active,
+      body, splitter, visibility, link, bottom, hits,
+      clip: { visibility: clip(visibility), link: clip(link) },
+      gap: visibility && link ? visibility.top - link.bottom : null,
+      overlap: {
+        controls: overlap(visibility, link),
+        visibility: Object.fromEntries(Object.entries(bottom).map(([key, rect]) => [key, overlap(visibility, rect)])),
+        link: Object.fromEntries(Object.entries(bottom).map(([key, rect]) => [key, overlap(link, rect)])),
+      },
+    };
+  },
+
+  configureDividerFixture: async (layout: "traditional" | "bottom" | "hidden" | "clean") => {
+    const { store, root, view, set } = activeCtx;
+    if (layout === "traditional") {
+      store.setStudyInterface(set.id, "traditional");
+      (view as any).state.linkMode = "both";
+    }
+    if (layout === "bottom") (view as any).state.placement = "bottom";
+    if (layout === "clean") view.setCleanView(true);
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    if (layout === "hidden") {
+      root.dataset.statusBar = "hidden";
+      (view as any).syncBottomLayout();
+    }
+    await frame();
+    await frame();
+  },
+
+  enableDividerPointerCapture: () => {
+    activeCtx.root.querySelector(".ms-workspace-splitter-main")!.setPointerCapture = nativeSetPointerCapture;
+    return true;
+  },
+
+  measureDividerColor: async (selector: string) => {
+    const { root } = activeCtx;
+    await frame();
+    await frame();
+    const target = root.querySelector<HTMLElement>(selector)!;
+    const shell = target.closest<HTMLElement>(".ms-native-divider-visibility,.ms-native-divider-link")!;
+    const cs = getComputedStyle(target);
+    const shellCs = getComputedStyle(shell);
+    const rootCs = getComputedStyle(root);
+    const resolveColor = (raw: string) => {
+      const probe = document.createElement("span");
+      probe.style.color = raw;
+      root.appendChild(probe);
+      const color = parseColor(getComputedStyle(probe).color);
+      probe.remove();
+      if (!color || !raw) throw new Error("Cannot resolve divider backdrop: " + raw);
+      return color;
+    };
+    const shellBg = parseColor(shellCs.backgroundColor)!;
+    const ownBg = parseColor(cs.backgroundColor)!;
+    const ink = parseColor(cs.color)!;
+    const ring = parseColor(cs.outlineColor)!;
+    const border = parseColor(shellCs.borderTopColor)!;
+    const reading = root.dataset.readingTheme;
+    const darkHost = document.body.classList.contains("theme-dark");
+    const readingBackdrops = reading === "white" && !darkHost
+      ? ["#ffffff", "#e5e5e5", "#c8ccd2"].map(resolveColor)
+      : ["--ms-reading-paper", "--ms-reading-canvas"].map(name => resolveColor(rootCs.getPropertyValue(name).trim()));
+    const r = shell.getBoundingClientRect();
+    const leftBehind = document.elementFromPoint(r.left - 1, r.top + r.height / 2);
+    const rightBehind = document.elementFromPoint(r.right + 1, r.top + r.height / 2);
+    const actual = [leftBehind, rightBehind].filter((el): el is Element => !!el).map(effectiveBackground);
+    const backdrops = [...readingBackdrops, ...actual];
+    if (darkHost) backdrops.push(effectiveBackground(document.body));
+    const samples = backdrops.map(backdrop => {
+      const base = composite(shellBg, backdrop);
+      const fill = target === shell ? base : composite(ownBg, base);
+      const edge = composite(border, base);
+      return {
+        backdrop: backdrop.raw, fill,
+        ink: contrastRatio(ink, fill),
+        ring: contrastRatio(ring, fill),
+        edge: contrastRatio(edge, backdrop),
+        edgeInside: contrastRatio(edge, base),
+      };
+    });
+    return {
+      reading, darkHost, raw: cs.backgroundColor, shellBg, samples,
+      hover: target.matches(":hover"), active: target.matches(":active"), focus: target.matches(":focus-visible"),
+      outline: cs.outlineStyle, outlineWidth: parseFloat(cs.outlineWidth), outlineOffset: parseFloat(cs.outlineOffset),
+      reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      inlineOverrides: document.body.style.length,
     };
   },
 
@@ -4023,6 +4176,243 @@ const session = `marginstudy-chrome-visual-${process.pid}`;
 const browser = (...args) => runBrowser(session, ...args);
 const evalJson = async (expr) => JSON.parse((await browser("eval", expr)).stdout);
 
+const dividerViewports = [[1512, 862], [1280, 800], [900, 760], [380, 700], [1280, 560]];
+const dividerScenarios = [["standard", "excerpt"], ["read-write-recall", "writing"]];
+const inspectDivider = () => evalJson("window.__chromeApi.inspectDivider()");
+const dividerScenario = (template, scene, active, ratio) =>
+  evalJson(`window.__chromeApi.setContinuousScenario(...${JSON.stringify([template, scene, active, ratio])})`);
+async function movePointer({ x, y }) {
+  await browser("mouse", "move", String(x), String(y));
+}
+async function clickPoint(point) {
+  await movePointer(point);
+  await browser("mouse", "down", "left");
+  await browser("mouse", "up", "left");
+}
+async function measureDividerMatrix() {
+  const matrix = [];
+  const failures = [];
+  for (const [w, h] of dividerViewports) {
+    await browser("set", "viewport", String(w), String(h));
+    for (const [template, scene] of dividerScenarios) {
+      for (const ratio of [0.35, 0.50, 0.65]) {
+        for (const active of [false, true]) {
+          const key = `${w}x${h}/${template}/${ratio}/${active ? "continuous" : "normal"}`;
+          await dividerScenario(template, scene, active, ratio);
+          const snap = await inspectDivider();
+          const clicks = {};
+          matrix.push({ key, ...snap, clicks });
+          if (screenshotDir && template === "standard" && ratio === 0.5 && w !== 900) {
+            await movePointer({ x: 10, y: 10 });
+            await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-divider-${w}x${h}-light-white-${active ? "continuous" : "normal"}.png`));
+          }
+          if (!snap.visibility || !snap.link || !snap.bottom.shell || snap.active !== active ||
+              snap.viewport.join("x") !== `${w}x${h}` || snap.ratio !== ratio || Boolean(snap.bottom.status) !== active ||
+              snap.gap < 10 || Object.values(snap.clip).some(edges => !edges || edges.some(Boolean)) ||
+              snap.overlap.controls !== 0 || [snap.overlap.visibility, snap.overlap.link].some(areas => Object.values(areas).some(Boolean))) {
+            failures.push(`${key}: overlap, clipping, clearance or fixture state`);
+          }
+          const targets = active ? ["link", "reader", "mindmap", "finish"] : ["link", "reader", "mindmap"];
+          for (const target of targets) {
+            if (!snap.hits[target]?.hitSelf) failures.push(`${key}: ${target} center missed`);
+          }
+          if (!active) continue;
+          for (const target of targets) {
+            const before = await inspectDivider();
+            const point = before.hits[target];
+            if (!point) {
+              failures.push(`${key}: ${target} is missing before click`);
+              continue;
+            }
+            await clickPoint(point);
+            const after = await inspectDivider();
+            const changed = target === "link" ? before.linkMode !== after.linkMode :
+              target === "finish" ? before.active && !after.active && !after.bottom.status :
+              before[target] && !after[target] && after[target === "reader" ? "mindmap" : "reader"];
+            clicks[target] = { point, changed, active: after.active, reader: after.reader, mindmap: after.mindmap, linkMode: after.linkMode };
+            if (!point.hitSelf || !changed) failures.push(`${key}: ${target} real click failed`);
+            if (target === "reader" || target === "mindmap") await dividerScenario(template, scene, true, ratio);
+          }
+        }
+      }
+    }
+  }
+  if (screenshotDir) {
+    await browser("set", "viewport", "1280", "800");
+    await evalJson('window.__chromeApi.setTheme("dark-low-contrast")');
+    await evalJson('window.__chromeApi.setReadingTheme("sepia")');
+    for (const active of [false, true]) {
+      await dividerScenario("standard", "excerpt", active, 0.5);
+      await movePointer({ x: 10, y: 10 });
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-divider-1280x800-dark-sepia-${active ? "continuous" : "normal"}.png`));
+    }
+    await evalJson('window.__chromeApi.setTheme("light-normal")');
+    await evalJson('window.__chromeApi.setReadingTheme("white")');
+  }
+  return { matrix, failures };
+}
+
+async function measureDividerThemes() {
+  const matrix = {};
+  const failures = [];
+  await browser("set", "viewport", "1280", "800");
+  await dividerScenario("standard", "excerpt", false, 0.5);
+  await evalJson('window.__chromeApi.configureDividerFixture("traditional")');
+  if (isEgoBrowserBackend()) {
+    await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features:
+      [{ name: "prefers-reduced-motion", value: "reduce" }] }));
+  } else {
+    await browser("set", "media", "light", "reduced-motion");
+  }
+  for (const host of ["light-normal", "dark-low-contrast", "high-contrast", "obsidian-dark-only"]) {
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(host)})`);
+    for (const reading of ["white", "sepia", "green", "gray", "dark"]) {
+      await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(reading)})`);
+      const snap = await inspectDivider();
+      const key = `${host}/${reading}`;
+      const samples = matrix[key] = {};
+      const targets = [
+        ["reader", '.ms-native-divider-visibility [aria-label="隐藏文档"]'],
+        ["mindmap", '.ms-native-divider-visibility [aria-label="隐藏脑图"]'],
+        ["link", ".ms-native-divider-link"],
+      ];
+      for (const [target, selector] of targets) {
+        const color = () => evalJson(`window.__chromeApi.measureDividerColor(${JSON.stringify(selector)})`);
+        const point = snap.hits[target];
+        if (!point?.hitSelf) {
+          failures.push(`${key}: ${target} not hittable`);
+          continue;
+        }
+        await movePointer({ x: 10, y: 10 });
+        await browser("eval", "document.activeElement?.blur()");
+        const normal = await color();
+        await movePointer(point);
+        const hover = await color();
+        await browser("mouse", "down", "left");
+        const active = await color();
+        await movePointer({ x: 10, y: 10 });
+        await browser("mouse", "up", "left");
+        await browser("eval", `document.querySelector(${JSON.stringify(selector)}).focus()`);
+        await browser("press", "Tab");
+        await browser("press", "Shift+Tab");
+        const focus = await color();
+        const states = samples[target] = { normal, hover, active, focus };
+        const dark = host === "dark-low-contrast" || host === "obsidian-dark-only" || reading === "gray" || reading === "dark";
+        for (const [state, sample] of Object.entries(states)) {
+          const bg = sample.shellBg;
+          if (sample.reading !== reading || !sample.reducedMotion ||
+              dark && (Math.max(bg.r, bg.g, bg.b) >= 100 || bg.a < 0.92) ||
+              !dark && state === "normal" && (bg.a < 0.70 || bg.a > 0.82) ||
+              host === "light-normal" && sample.inlineOverrides !== 0 ||
+              sample.samples.some(s => s.ink < 3 || Math.max(s.edge, s.edgeInside) < 3)) {
+            failures.push(`${key}/${target}/${state}: contrast, surface or fixture`);
+          }
+        }
+        if (normal.focus || normal.hover || normal.active || !hover.hover || !active.active || !focus.focus ||
+            normal.raw === hover.raw || hover.raw === active.raw ||
+            focus.outline !== "solid" || focus.outlineWidth < 2 || focus.outlineOffset >= 0 ||
+            focus.samples.some(s => s.ring < 3)) {
+          failures.push(`${key}/${target}: real hover, active or focus feedback`);
+        }
+      }
+      samples.separator = await evalJson('window.__chromeApi.measureDividerColor(".ms-native-divider-visibility span")');
+      if (samples.separator.samples.some(s => s.ink < 3)) failures.push(`${key}: separator contrast`);
+    }
+  }
+  if (isEgoBrowserBackend()) {
+    await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features: [] }));
+  } else {
+    await browser("set", "media", "light");
+  }
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await dividerScenario("standard", "excerpt", false, 0.5);
+  const isolation = await evalJson('window.__chromeApi.checkTokenDyeIsolation("--ms-divider-")');
+  const tokensOutOfScope = parsedWorkspaceRules.filter(rule =>
+    rule.decls.some(d => d.prop.startsWith("--ms-divider-")) &&
+    !splitTopLevelSelectors(rule.selector).every(selector => DIVIDER_SCOPE_RE.test(selector)),
+  );
+  if (!isolation.passed || dividerHardcodedColors.length || tokensOutOfScope.length ||
+      broadHostVarRemappings.length !== 5 || broadHostVarRemappings.some(r => !BASELINE_BROAD_HOST_VARS.has(r.prop))) {
+    failures.push("CSS audit or token dye isolation");
+  }
+  return { matrix, isolation, dividerHardcodedColors, tokensOutOfScope, broadHostVarRemappings, failures };
+}
+
+async function measureDividerTransitions() {
+  const failures = [];
+  const rows = {};
+  const standard = active => dividerScenario("standard", "excerpt", active, 0.5);
+  const resize = (w, h) => browser("set", "viewport", String(w), String(h));
+  const centerFor = selector => evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(selector)}, 0)`);
+  const dividerY = state => [state.visibility?.top, state.link?.top];
+  const atSameY = (a, b) => dividerY(a).every((value, i) => value !== undefined && value === dividerY(b)[i]);
+  for (const [w, h] of [[1280, 560], [756, 851]]) {
+    await resize(w, h);
+    await standard(false);
+    const normal = await inspectDivider();
+    await standard(true);
+    const active = await inspectDivider();
+    await clickPoint(active.hits.finish);
+    const finished = await inspectDivider();
+    await standard(true);
+    await clickPoint(await centerFor(".ms-bottom-collapse"));
+    const collapsed = await inspectDivider();
+    await clickPoint(await centerFor(".ms-bottom-collapse"));
+    const expanded = await inspectDivider();
+    const { splitter } = expanded;
+    const point = { x: splitter.left + splitter.width / 2, y: splitter.top + (w === 756 ? 0.5 : 140) };
+    await evalJson("window.__chromeApi.enableDividerPointerCapture()");
+    await movePointer(point);
+    await browser("mouse", "down", "left");
+    await movePointer({ x: point.x + (w === 756 ? 0 : 50), y: point.y + (w === 756 ? 50 : 0) });
+    await browser("mouse", "up", "left");
+    const dragged = await inspectDivider();
+    await browser("eval", 'document.querySelector(".ms-workspace-splitter-main").focus()');
+    await browser("press", "ArrowRight");
+    const keyed = await inspectDivider();
+    await browser("press", "ArrowLeft");
+    const keyedBack = await inspectDivider();
+    rows[`${w}x${h}`] = { normal, active, finished, collapsed, expanded, dragged, keyed, keyedBack };
+    if (finished.active || finished.bottom.status || !atSameY(normal, finished) ||
+        !collapsed.active || collapsed.bottom.status || collapsed.bottom.primary || collapsed.safe !== 0 ||
+        dividerY(collapsed).some((y, i) => y < dividerY(normal)[i]) ||
+        !atSameY(active, expanded) || !expanded.bottom.status ||
+        (w === 756 && expanded.direction !== "column") ||
+        dragged.ratio <= expanded.ratio || Math.abs(keyed.ratio - dragged.ratio - 0.025) > 1e-6 ||
+        Math.abs(keyedBack.ratio - dragged.ratio) > 1e-6) {
+      failures.push(`${w}x${h}: transition or splitter input`);
+    }
+  }
+  await resize(1280, 800);
+  await standard(true);
+  await evalJson('window.__chromeApi.configureDividerFixture("bottom")');
+  rows.explicitStack = await inspectDivider();
+  for (const layout of ["hidden", "clean"]) {
+    await standard(true);
+    await evalJson(`window.__chromeApi.configureDividerFixture(${JSON.stringify(layout)})`);
+    rows[layout] = await inspectDivider();
+    if (rows[layout].bottom.shell || rows[layout].safe !== 0) failures.push(`${layout}: hidden shell clearance`);
+  }
+  for (const [key, states] of Object.entries(rows)) {
+    for (const snap of states.viewport ? [states] : Object.values(states)) {
+      if (snap.gap < 10 || !snap.hits.link?.hitSelf || !snap.hits.reader?.hitSelf || !snap.hits.mindmap?.hitSelf ||
+          Object.values(snap.clip).some(edges => !edges || edges.some(Boolean)) ||
+          Object.values(snap.overlap.visibility).some(Boolean) || Object.values(snap.overlap.link).some(Boolean)) {
+        failures.push(`${key}: controls clipped, overlapping or obscured`);
+      }
+    }
+  }
+  await standard(false);
+  return { rows, failures };
+}
+
+async function verifyDividerControls() {
+  const geometry = await measureDividerMatrix();
+  const transitions = await measureDividerTransitions();
+  const themes = await measureDividerThemes();
+  return { geometry, transitions, themes, failures: [...geometry.failures, ...transitions.failures, ...themes.failures] };
+}
+
 async function measureMapMatrix() {
   const matrix = {}, failures = [];
   const snapshot = () => evalJson("window.__chromeApi.measureMapMenu()");
@@ -4089,6 +4479,7 @@ async function measureMapMatrix() {
 
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  if (reportPath) await mkdir(dirname(reportPath), { recursive: true });
   await browser("open", "about:blank");
   await browser("set", "viewport", "1440", "900");
   await browser("open", `http://127.0.0.1:${server.address().port}`);
@@ -4101,6 +4492,27 @@ try {
   }
   await evalJson("window.__chromeApi.init()");
 
+  if (dividerOnly) {
+    const report = {
+      appCssReal: obsidianCss.appCssReal,
+      appCssBytes: obsidianCss.appCssBytes,
+      appCssSource: obsidianCss.source,
+      ...await verifyDividerControls(),
+    };
+    await evalJson("window.__chromeApi.cleanup()");
+    if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n");
+    console.log(`B9-8 divider controls: ${report.geometry.matrix.length} geometry combinations, ${report.failures.length} failures`);
+    process.exitCode = report.failures.length ? 1 : 0;
+  } else {
+    await runFullSuite();
+  }
+} finally {
+  await browser("close").catch(() => {});
+  server.close();
+  await rm(temporary, { recursive: true, force: true }).catch(() => {});
+}
+
+async function runFullSuite() {
   // ---- Segment 1: toc-panel (R2-UI-01) ----
   const themeNames = ["light-normal", "dark-low-contrast", "high-contrast"];
   const themeResults = {};
@@ -5265,6 +5677,7 @@ try {
   }
   await evalJson('window.__chromeApi.setTheme("light-normal")');
   await evalJson('window.__chromeApi.setReadingTheme("white")');
+  const b9Divider = await verifyDividerControls();
   await browser("set", "viewport", "1440", "900");
 
   // ---- Permanent R2-UI-04 Bottom Liquid Glass & Zero-Tail-Protrusion Guard (B10) ----
@@ -6361,6 +6774,11 @@ try {
       },
     },
     {
+      name: "R2-BUG-07 B9-8: Divider controls avoid the bottom capsule with real clicks, state restoration and theme contrast",
+      passed: b9Divider.failures.length === 0,
+      details: b9Divider,
+    },
+    {
       name: "R2-BUG-06 M1: Main map selector across 4 hosts, 5 reading colors, 2 viewports and 4 input states",
       passed: m1.failures.length === 0 && m1Isolation.passed && menuHardcodedColors.length === 0 &&
         menuTokensOutOfScope.length === 0 && unexpectedBroadHost.length === 0 && broadHostVarRemappings.length === 5,
@@ -6450,7 +6868,6 @@ try {
   };
 
   if (reportPath) {
-    await mkdir(dirname(reportPath), { recursive: true });
     await writeFile(reportPath, JSON.stringify(fullReport, null, 2));
   }
 
@@ -6467,8 +6884,4 @@ try {
   if (!fullReport.passed) {
     process.exitCode = 1;
   }
-} finally {
-  await browser("close").catch(() => {});
-  server.close();
-  await rm(temporary, { recursive: true, force: true }).catch(() => {});
 }
