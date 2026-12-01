@@ -4,7 +4,7 @@
 
 `esbuild.config.mjs` 按固定顺序拼接样式分片，输出根目录的 `styles.css`。验收夹具也直接读取各自需要的分片。
 
-- `styles-base.css` 提供基础布局、控件和通用样式。
+- `styles-base.css` 提供基础布局、控件和通用样式。正文高亮按纸面混合底色，兼容旧内联背景。
 - `styles-reader.css` 提供阅读器和批注样式。
 - `styles-mindmap.css` 提供脑图画布和节点样式。
 - `styles-review.css` 提供复习界面样式。

@@ -34,6 +34,7 @@
 - `startup-host-chrome.css` 模拟 macOS 原生交通灯。无本机 Obsidian 时补足宿主外壳几何。
 - `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 使用公开夹具验证学习集主页外观与交互（OPT-UI-HOME-01）。加载宿主样式验证窄窗导航首屏可见与点击（A4d），并输出三种桌面视口的计算几何供基线比对。
+- `html-highlight-contrast-acceptance.mjs` 加载宿主与阅读主题，对正文高亮采样截图像素。验证旧内联背景、自定义颜色、忆模式和参考笔记本覆盖层。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。
 - `workspace-aux-cards.mjs` 为 C11 提供真实宿主下的配色、鼠标与键盘状态及染色隔离检查。
 - `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。

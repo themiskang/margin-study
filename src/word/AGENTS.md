@@ -1,0 +1,10 @@
+# src/word/
+
+> L2 · 上级 [AGENTS.md](../../AGENTS.md)
+
+- `wordReader.ts` 挂载 Word 阅读器，交给批注控制器渲染转换后的 HTML。
+- `htmlAnnot.ts` 为 Word 和通用文档阅读器定位、渲染批注。行内高亮向样式层传递原始批注色。
+- `hw-eraser-acceptance.mjs` 运行 Word 橡皮擦专项验收。
+- `hw-eraser-fixture.txt` 为阅读器验收提供 Word 橡皮擦场景。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md
