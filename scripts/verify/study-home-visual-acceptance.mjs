@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 StudyWorkspaceView、Store、styles-workspace.css、styles-base.css 与默认浏览器验收后端，零私有夹具依赖。
- * [OUTPUT]: 执行 OPT-UI-HOME-01 断言 1–5（0 硬编码颜色、0 emoji、亮暗双主题 WCAG AA 对比度与变量跟随、四视口零溢出与顶栏零重叠、结构化层次与交互全通），可选输出真实 Chromium 截图与 JSON 报告。
+ * [OUTPUT]: 验证 OPT-UI-HOME-01 与 R2-UI-07 的主页外观、交互和窄窗导航。输出桌面几何供基线比对，可选输出 Chromium 截图与 JSON 报告。
  * [POS]: 常驻公开验收套件 study-home-visual，防止学习集主页与弹窗视觉及主题融合回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -332,6 +332,8 @@ function intersectArea(a: DOMRect, b: DOMRect): number {
 }
 
 const THEME_PRESETS: Record<string, { bodyClass: string; dark: boolean; vars: Record<string, string> }> = {
+  "light-normal": { bodyClass: "theme-light", dark: false, vars: {} },
+  "dark-normal": { bodyClass: "theme-dark", dark: true, vars: {} },
   "light-default": {
     bodyClass: "theme-light",
     dark: false,
@@ -602,16 +604,18 @@ async function createHomeHarness() {
   // Also register a missing/unavailable local file to verify disabled-row exemption in A3b
   store.registerDocument("法考/已移走的参考书.pdf");
 
+  // 给「最近创建」排序稳定的次序，同时保留「刚刚」的短时间标签。
+  const now = Date.now();
   const set1 = store.createStudySet("刑法总则精读", [pdf1.path, web1.path]);
-  store.updateStudySet(set1.id, { pinned: true, category: "核心法考" });
+  store.updateStudySet(set1.id, { pinned: true, category: "核心法考", createdAt: new Date(now - 3000).toISOString() });
   const c1 = store.canvases.find((c) => c.studySetId === set1.id);
   if (c1) {
     store.addNode({ id: "node-1", canvasId: c1.id, parentId: null, title: "犯罪构成四要件与阶层论", x: 100, y: 100, collapsed: false });
   }
   const set2 = store.createStudySet("民法典物权编", [doc2.path, md1.path]);
-  store.updateStudySet(set2.id, { category: "民商法" });
+  store.updateStudySet(set2.id, { category: "民商法", createdAt: new Date(now - 2000).toISOString() });
   const set3 = store.createStudySet("行政法专题训练", [md1.path]);
-  store.updateStudySet(set3.id, { category: "公法" });
+  store.updateStudySet(set3.id, { category: "公法", createdAt: new Date(now - 1000).toISOString() });
 
   store.setActiveStudySet(set1.id);
 
@@ -866,47 +870,47 @@ async function createHomeHarness() {
   return { viewport: [width, height], tabOverflows, controls, overlaps, popoverOverflow };
 };
 
+function scanVerticalStacking(container: HTMLElement, contextLabel: string) {
+  const stacked: any[] = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let node: Text | null;
+  while ((node = walker.nextNode() as Text | null)) {
+    const text = (node.nodeValue ?? "").trim();
+    if (text.length < 3) continue;
+    const parent = node.parentElement;
+    if (!parent) continue;
+    const cs = getComputedStyle(parent);
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    const elRect = parent.getBoundingClientRect();
+    if (elRect.width <= 0 || elRect.height <= 0) continue;
+    // Check if hidden by ancestor display:none
+    if (!parent.offsetParent && cs.position !== "fixed" && cs.position !== "sticky") continue;
+    const fontSize = parseFloat(cs.fontSize) || 14;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    const w = Math.min(r.width, elRect.width);
+    const ht = Math.max(r.height, elRect.height);
+    if (w < 3 * fontSize && ht > w * 1.5) {
+      stacked.push({
+        context: contextLabel,
+        text: text.slice(0, 40),
+        chars: text.length,
+        width: Number(w.toFixed(1)),
+        height: Number(ht.toFixed(1)),
+        fontSize: Number(fontSize.toFixed(1)),
+        selector: parent.tagName.toLowerCase() + (parent.className ? "." + String(parent.className).trim().split(/\\s+/).join(".") : ""),
+      });
+    }
+  }
+  return stacked;
+}
+
 (window as any).runA4bNarrowVerticalCheck = async (width: number, height: number) => {
   const h = await createHomeHarness();
   applyObsidianTheme("light-default", h.plugin);
   h.view.showStudyHome();
   await frame();
-
-  const scanVerticalStacking = (container: HTMLElement, contextLabel: string) => {
-    const stacked: any[] = [];
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-    let node: Text | null;
-    while ((node = walker.nextNode() as Text | null)) {
-      const text = (node.nodeValue ?? "").trim();
-      if (text.length < 3) continue;
-      const parent = node.parentElement;
-      if (!parent) continue;
-      const cs = getComputedStyle(parent);
-      if (cs.display === "none" || cs.visibility === "hidden") continue;
-      const elRect = parent.getBoundingClientRect();
-      if (elRect.width <= 0 || elRect.height <= 0) continue;
-      // Check if hidden by ancestor display:none
-      if (!parent.offsetParent && cs.position !== "fixed" && cs.position !== "sticky") continue;
-      const fontSize = parseFloat(cs.fontSize) || 14;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      const r = range.getBoundingClientRect();
-      const w = Math.min(r.width, elRect.width);
-      const ht = Math.max(r.height, elRect.height);
-      if (w < 3 * fontSize && ht > w * 1.5) {
-        stacked.push({
-          context: contextLabel,
-          text: text.slice(0, 40),
-          chars: text.length,
-          width: Number(w.toFixed(1)),
-          height: Number(ht.toFixed(1)),
-          fontSize: Number(fontSize.toFixed(1)),
-          selector: parent.tagName.toLowerCase() + (parent.className ? "." + String(parent.className).trim().split(/\\s+/).join(".") : ""),
-        });
-      }
-    }
-    return stacked;
-  };
 
   const home = h.root.querySelector<HTMLElement>(".ms-study-home-screen")!;
   const violations: any[] = [];
@@ -935,6 +939,106 @@ async function createHomeHarness() {
     stackedCount: violations.length,
     violations: violations.slice(0, 12),
   };
+};
+
+const navigationHome = () => document.querySelector<HTMLElement>(".ms-study-home-screen")!;
+const homeSectionButtons = ["学习集", "卡组", "资料库"] as const;
+let trustedNavigationClick: string | undefined;
+
+(window as any).measureHomeNavigation = () => {
+  const home = navigationHome();
+  const nav = home.querySelector<HTMLElement>(".ms-study-home-navigation")!;
+  trustedNavigationClick = undefined;
+  nav.addEventListener("click", (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>("[data-home-section-button]");
+    trustedNavigationClick = event.isTrusted ? button?.dataset.homeSectionButton : undefined;
+  });
+  const rect = nav.getBoundingClientRect();
+  const homeRect = home.getBoundingClientRect();
+  const left = Math.max(0, homeRect.left + home.clientLeft, rect.left + nav.clientLeft);
+  const right = Math.min(innerWidth, homeRect.left + home.clientLeft + home.clientWidth, rect.left + nav.clientLeft + nav.clientWidth);
+  const buttons = [...nav.querySelectorAll("button")].filter((button) => button.getClientRects().length).map((button) => {
+    const bounds = button.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const label = button.textContent?.trim() ?? "";
+    const text = range.getBoundingClientRect();
+    const leftClip = Math.max(0, left - bounds.left);
+    const rightClip = Math.max(0, bounds.right - right);
+    const style = getComputedStyle(button);
+    const textFits = !label || (style.writingMode === "horizontal-tb" && range.getClientRects().length === 1 &&
+      text.left >= bounds.left && text.right <= bounds.right && text.top >= bounds.top && text.bottom <= bounds.bottom);
+    const center = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    return {
+      section: button.dataset.homeSectionButton, label: button.getAttribute("aria-label"),
+      bounds: bounds.toJSON(), leftClip, rightClip, textFits, hit: !!center && button.contains(center),
+      ...navigationButtonStyle(button),
+    };
+  });
+  return {
+    viewport: [innerWidth, innerHeight],
+    hostCssEnabled: !(document.getElementById("obsidian-host-css") as HTMLLinkElement).disabled,
+    hostVariableOverrides: [...document.body.style].filter((name) => name.startsWith("--")),
+    navHeight: rect.height, navClientWidth: nav.clientWidth, navScrollWidth: nav.scrollWidth,
+    overflowX: getComputedStyle(nav).overflowX, mask: getComputedStyle(nav).maskImage,
+    endOverlay: getComputedStyle(nav, "::after").backgroundImage, buttons,
+  };
+};
+
+function navigationButtonStyle(button: HTMLButtonElement) {
+  const style = getComputedStyle(button);
+  const background = effectiveBackground(button);
+  const foreground = parseColor(style.color);
+  const outline = parseColor(style.outlineColor);
+  return {
+    background: background.raw, color: style.color,
+    minContrast: button.classList.contains("ms-tb-btn") ? 3 : 4.5,
+    contrast: foreground ? contrastRatio(foreground, background) : 0,
+    hover: button.matches(":hover"), active: button.matches(":active"),
+    focusVisible: button.matches(":focus-visible"),
+    focusContrast: outline && style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0
+      ? contrastRatio(outline, background) : 0,
+    transitionDisabled: style.transitionDuration.split(",").every((duration) => parseFloat(duration) === 0),
+  };
+}
+
+(window as any).readNavigationButtonStyle = async (selector: string) => {
+  await frame();
+  return navigationButtonStyle(navigationHome().querySelector<HTMLButtonElement>(selector)!);
+};
+
+(window as any).readHomeNavigationSection = async (section: string) => {
+  await frame();
+  const home = navigationHome();
+  const visibleSections = [...home.querySelectorAll<HTMLElement>("[data-home-section]:not([hidden])")].map((node) => node.dataset.homeSection);
+  const selected = home.querySelector<HTMLButtonElement>('[data-home-section-button][aria-pressed="true"]');
+  return {
+    trustedClick: trustedNavigationClick === section,
+    sectionSelected: visibleSections.length === 1 && visibleSections[0] === section && selected?.dataset.homeSectionButton === section,
+    pageOverflowX: Math.max(0, home.scrollWidth - home.clientWidth, document.documentElement.scrollWidth - innerWidth),
+    scrollHeight: home.scrollHeight,
+    stacked: scanVerticalStacking(home, section),
+  };
+};
+
+(window as any).measureDesktopHomeGeometry = async () => {
+  const home = navigationHome();
+  const sections = [];
+  for (const section of homeSectionButtons) {
+    home.querySelector<HTMLButtonElement>(\`[data-home-section-button="\${section}"]\`)!.click();
+    await frame();
+    const nodes = [home, ...home.querySelectorAll("*")].filter((node) => node.getClientRects().length).map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return {
+        tag: node.localName, class: node.getAttribute("class"), label: node.getAttribute("aria-label"),
+        rect: [x, y, width, height],
+        grid: [style.gridTemplateColumns, style.gridTemplateRows, style.columnGap, style.rowGap],
+      };
+    });
+    sections.push({ section, nodes });
+  }
+  return { viewport: [innerWidth, innerHeight], sections };
 };
 
 (window as any).setHostAppCssEnabled = (enabled: boolean) => {
@@ -1308,10 +1412,10 @@ try {
       await mkdir(screenshotDir, { recursive: true });
       const shots = [
         { name: `${screenshotPrefix}-1510x962-light.png`, w: "1510", h: "962", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
-        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-default", section: "学习集", opts: {}, hover: null },
-        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
-        { name: `${screenshotPrefix}-380x700-dark.png`, w: "380", h: "700", dpr: "2", theme: "dark-default", section: "学习集", opts: {}, hover: null },
-        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-default", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-1510x962-dark.png`, w: "1510", h: "962", dpr: "2", theme: "dark-normal", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-380x700-light.png`, w: "380", h: "700", dpr: "2", theme: "light-normal", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-380x700-dark.png`, w: "380", h: "700", dpr: "2", theme: "dark-normal", section: "学习集", opts: {}, hover: null },
+        { name: `${screenshotPrefix}-320x568-light.png`, w: "320", h: "568", dpr: "2", theme: "light-normal", section: "学习集", opts: {}, hover: null },
         { name: `${screenshotPrefix}-1280x800-search-open.png`, w: "1280", h: "800", dpr: "2", theme: "light-default", section: "学习集", opts: { openSearch: true }, hover: null },
         { name: `${screenshotPrefix}-1510x962-sepia-reading-light.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: { readingTheme: "sepia" }, hover: null },
         { name: `${screenshotPrefix}-r4-light-purple-hover.png`, w: "1510", h: "962", dpr: "2", theme: "obsidian-default-light", section: "学习集", opts: {}, hover: ".ms-study-home-create" },
@@ -1393,6 +1497,75 @@ try {
       await browser("set", "viewport", String(w), String(h), "1");
       const vpRes = JSON.parse((await browser("eval", `window.runA4cSearchAndNarrowSelects(${w}, ${h})`)).stdout);
       a4cViewports.push(vpRes);
+    }
+
+    const navigationViewports = [];
+    const navigationSections = ["学习集", "卡组", "资料库"];
+    const maxNarrowHomeHeight = Math.round(700 * 1.2);
+    for (const [w, h] of [[380, 700], [320, 568]]) {
+      await browser("set", "viewport", String(w), String(h), "1");
+      await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features: [{ name: "prefers-reduced-motion", value: "reduce" }] }));
+      for (const theme of ["light-normal", "dark-normal"]) {
+        await browser("eval", `window.setupVisualScene(${JSON.stringify(theme)})`);
+        await browser("hover", ".ms-study-home-brand");
+        const layout = JSON.parse((await browser("eval", "window.measureHomeNavigation()")).stdout);
+        const sectionSelector = (section) => `[data-home-section-button="${section}"]`;
+        const buttonStyle = async (selector) => JSON.parse((await browser("eval", `window.readNavigationButtonStyle(${JSON.stringify(selector)})`)).stdout);
+        const hoverChecks = [];
+        if (w === 380) {
+          for (const button of layout.buttons.filter((b) => b.section !== "学习集" && b.rightClip === 0 && b.hit)) {
+            const selector = `.ms-study-home-navigation button[aria-label="${button.label}"]`;
+            await browser("hover", selector);
+            const hovered = await buttonStyle(selector);
+            hoverChecks.push({ label: button.label, ...hovered, changed: hovered.background !== button.background || hovered.color !== button.color });
+          }
+        }
+        const sections = [];
+        let active;
+        let focus;
+        for (const section of navigationSections) {
+          const button = layout.buttons.find((item) => item.section === section && item.hit);
+          if (button) {
+            const selector = sectionSelector(section);
+            if (w === 380 && section === "卡组") {
+              const { x, y, width, height } = button.bounds;
+              await browser("mouse", "move", String(x + width / 2), String(y + height / 2));
+              await browser("mouse", "down", "left");
+              active = await buttonStyle(selector);
+              await browser("mouse", "up", "left");
+            } else {
+              await browser("click", selector);
+            }
+          }
+          const state = JSON.parse((await browser("eval", `window.readHomeNavigationSection(${JSON.stringify(section)})`)).stdout);
+          sections.push({ section, ...state });
+          if (w === 380 && section === "学习集") {
+            await browser("press", "Tab");
+            focus = await buttonStyle(sectionSelector("卡组"));
+          }
+        }
+        const interactionStylesPass = w === 320 || (
+          hoverChecks.length === 7 && hoverChecks.every((b) => b.hover && b.changed && b.contrast >= b.minContrast) &&
+          active?.active && active.contrast >= active.minContrast && focus?.focusVisible && focus.focusContrast >= 3
+        );
+        const ok = layout.viewport[0] === w && layout.viewport[1] === h && layout.hostCssEnabled &&
+          layout.hostVariableOverrides.length === 0 && layout.navHeight <= 80 &&
+          layout.navScrollWidth === layout.navClientWidth &&
+          layout.buttons.length === 8 && layout.buttons.every((b) => b.leftClip === 0 && b.rightClip === 0 && b.textFits && b.hit &&
+            b.contrast >= b.minContrast && b.transitionDisabled) && interactionStylesPass &&
+          sections.every((s) => s.trustedClick && s.sectionSelected && s.pageOverflowX === 0 &&
+            s.stacked.length === 0 && s.scrollHeight <= maxNarrowHomeHeight);
+        navigationViewports.push({ theme, ...layout, sections, hoverChecks, active, focus, ok });
+      }
+    }
+    await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features: [] }));
+
+    const desktopGeometry = [];
+    for (const [w, h] of [[1510, 962], [1280, 800], [900, 700]]) {
+      await browser("set", "viewport", String(w), String(h), "1");
+      await browser("mouse", "move", String(w - 1), "0");
+      await browser("eval", `window.setupVisualScene("dark-normal")`);
+      desktopGeometry.push(JSON.parse((await browser("eval", "window.measureDesktopHomeGeometry()")).stdout));
     }
 
     await browser("set", "viewport", "1510", "962", "1");
@@ -1517,6 +1690,12 @@ try {
         details: { viewports: a4cViewports },
       },
       {
+        id: "A4d",
+        name: "窄窗主页导航完整可见、可点击且整页无横向溢出",
+        passed: navigationViewports.every((viewport) => viewport.ok),
+        details: { maxNarrowHomeHeight, viewports: navigationViewports },
+      },
+      {
         id: "A5",
         name: "结构化层次（卡组摘要/列表、资料库 SVG）与完整交互",
         passed: a5Passed,
@@ -1529,6 +1708,7 @@ try {
       passedCount: results.filter((r) => r.passed).length,
       totalCount: results.length,
       capturedScreenshots,
+      desktopGeometry,
       results,
     };
 
