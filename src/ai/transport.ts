@@ -1,5 +1,10 @@
-import * as http from "http";
-import * as https from "https";
+/**
+ * [INPUT]: 依赖 AI 请求契约。桌面流式请求按协议加载 Node HTTP 模块。
+ * [OUTPUT]: 提供端点校验、桌面流式请求和 SSE 解析。
+ * [POS]: 将请求和流式响应接入 AI 服务。插件启用时无需 Node HTTP 模块。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import type * as http from "http";
 import { AiError } from "./contracts";
 import type { ChatTransport, CompletionBody, CompletionResult, ToolCall } from "./contracts";
 
@@ -21,6 +26,12 @@ export class DesktopChatTransport implements ChatTransport {
   async *stream(endpoint: string, apiKey: string, body: CompletionBody, signal?: AbortSignal): AsyncIterable<Uint8Array> {
     if (signal?.aborted) throw new AiError("aborted", "已停止生成。" );
     const url = new URL(validateEndpoint(endpoint));
+    let transport: typeof http | typeof import("https");
+    try {
+      transport = url.protocol === "https:" ? require("https") : require("http");
+    } catch {
+      throw new AiError("network", "当前宿主缺少 Node.js 网络模块，无法使用桌面 AI 连接。请在 Obsidian 桌面版中重试。");
+    }
     const payload = JSON.stringify(body);
     let request: http.ClientRequest | undefined;
     let response: http.IncomingMessage | undefined;
@@ -28,7 +39,7 @@ export class DesktopChatTransport implements ChatTransport {
     signal?.addEventListener("abort", abort, { once: true });
     try {
       response = await new Promise<http.IncomingMessage>((resolve, reject) => {
-        request = (url.protocol === "https:" ? https : http).request(url, {
+        request = transport.request(url, {
           method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream", "Content-Length": Buffer.byteLength(payload),
             ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
         }, resolve);
