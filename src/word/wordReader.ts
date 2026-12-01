@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器和阅读位置跟踪器。打开 DOCX 时加载 Mammoth。
+ * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。
+ * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { HandwritingPresetId, HandwritingPresetSpec, ReaderContentsEntry } from "../types";
@@ -6,7 +12,6 @@ import type { ReaderEditHistoryState } from "../annot/baseController";
 import { HtmlAnnotationController, HtmlReader } from "./htmlAnnot";
 import { el, clear, hasBlockingHistoryOverlay } from "../utils/dom";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
-import * as mammoth from "mammoth";
 import { ReadingSpeechControls, documentSpeechSections } from "../audio/speechControls";
 import { ReadingPositionTracker } from "../documents/readingPosition";
 
@@ -249,6 +254,8 @@ export class WordReaderView extends ItemView implements HtmlReader {
       this.scrollEl.append(this.bodyEl);
       new Notice(`正在转换 ${file.name} …`);
       const buf = await this.app.vault.readBinary(file);
+      if (!current()) return;
+      const mammoth = await import("mammoth");
       if (!current()) return;
       const result = await mammoth.convertToHtml({ arrayBuffer: buf });
       if (!current()) return;

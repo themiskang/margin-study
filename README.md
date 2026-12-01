@@ -23,11 +23,13 @@
 
 ## 安装
 
-1. 打开 [Releases](https://github.com/themiskang/margin-study/releases)，下载最新版的 `main.js`、`manifest.json`、`styles.css`、`pdf.worker.js`。
+1. 打开 [Releases](https://github.com/themiskang/margin-study/releases)，从最新版的 **Assets** 下载 `main.js`、`manifest.json`、`styles.css` 和 `pdf.worker.js`，四个文件缺一不可。切勿下载 **Source code (zip)** 用于安装。
 2. 在你的 Obsidian 库中建立目录 `.obsidian/plugins/margin-study/`，把 4 个文件放进去。
 3. 重启 Obsidian → 设置 → 第三方插件 → 关闭安全模式 → 启用 **MarginStudy**。
 
 要求 Obsidian 1.4.0 及以上。已知问题见 [已知问题](docs/known-issues.md)。
+
+暂不建议仅用 BRAT 安装或更新。BRAT 不同步 `pdf.worker.js`，缺少该文件时无法打开 PDF。
 
 > **第一次用？** 先看 [完整使用手册](docs/使用教程.md)：19 章、覆盖阅读/摘录/手写/卡片/脑图/复习/设置逐项说明，所有按钮名与默认值都对着源码核过。
 
@@ -68,7 +70,7 @@ npm run verify
 
 验收使用合成数据、临时文档与隔离浏览器。公开验收需要 Node.js 26、Chrome 或 Chromium，以及 Python 3。`npm ci` 安装验收使用的 `agent-browser`。运行时打印结果目录。各套件及整体状态分别写入日志与 `results.json`。详细边界见 [阅读器验收](src/documents/ACCEPTANCE.md) 和 [L3 契约报告](docs/archive/acceptance/l3-contract-impl-acceptance.md)。
 
-手动安装时，在 Obsidian 库的 `.obsidian/plugins/margin-study/` 中放置 `manifest.json`、`main.js`、`styles.css`、`pdf.worker.js` 和 `ocr.swift`，然后在第三方插件设置中启用 MarginStudy。macOS 原生功能需要构建生成的 `native/` 运行时文件。
+安装本地构建时，按[安装](#安装)中的 4 个文件清单复制产物，再启用 MarginStudy。使用额外的 macOS 原生功能时，随本地构建复制 `ocr.swift` 和 `native/` 运行时文件。
 
 ## 测试与验证
 

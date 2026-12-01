@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 Obsidian 宿主、Store、导入事务和插件各视图。
+ * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务和插件各视图。
  * [OUTPUT]: 注册 MarginStudy 插件、界面和命令。
- * [POS]: 将宿主生命周期接入 Store。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
+ * [POS]: 将宿主生命周期接入 Store。启用时登记 PDF Worker 的安装目录。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Plugin, WorkspaceLeaf, TFile, TFolder, Notice, Menu, Platform } from "obsidian";
@@ -83,7 +83,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.localCliUnloaded = false;
     this.sourceRecoveryLoaded = false;
     this.fingerprintAbort = new AbortController();
-    pdfjs.registerPdfWorkerApp?.(this.app);
+    pdfjs.registerPdfWorkerApp?.(this.app, this.manifest?.dir);
     this.store = new Store(this);
     await this.store.load();
     applyTheme(this);

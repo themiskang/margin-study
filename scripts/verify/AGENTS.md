@@ -39,5 +39,6 @@
 - `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。
 - `pdf-render-cache-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PDF-01），验证同页多倍率缩放与空闲高清升级的 `imageRects`/`textContent` 去重与 `textLayer` 复用、切文档/页编辑（旋转·删页·插页）/`onClose()` 彻底失效、40 页连续渲染下 `textContent` LRU 缓存 ≤16 页且不突破硬像素预算，以及双留白页连续 3 次升级零漂移、`orderTextColumns` 幂等与未复用基线坐标一致（A1–A7）。
 - `startup-lazy-worker-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PERF-01），验证冷启动 0 读取 `pdf.worker.js`（注入 300ms 延迟下 `onloadMs < 150ms`）、首次并发 `loadPdf` 单飞加载、首次读取失败可重试恢复、卸载中止指纹补齐扫描、主动扫描不被后台补指纹阻塞、布局就绪前调用恢复命令不误报无待办、以及关闭最后一份 PDF 释放 Worker 源码与 Promise（A1–A7）。
+- `plugin-install-resilience-acceptance.mjs` 用公开 PDF 和生产 Worker 验证安装诊断与恢复。真实 Chromium 验证损毁后重试原生 Worker、CSP 降级与动态求值错误。Node 隔离宿主验证生产入口可加载。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
