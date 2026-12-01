@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段与 R2-UI-02 top-chrome 段，后续 R2-UI-03 在同套件内递增段落），可选输出 JSON 报告与真实 Chromium 截图。
+ * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段与 R2-UI-03 bottom-capsule 段），可选输出 JSON 报告与真实 Chromium 截图。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -48,6 +48,12 @@ const tocHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) =>
 const TOP_CHROME_SCOPE_RE =
   /\.ms-workspace-toolbar\b|\.ms-workspace-toolbar-|\.ms-workspace-context\b|\.ms-workspace-context-|\.ms-workspace-follow-selection\b|\.ms-excerpt-destination\b|\.ms-workspace-tabs\b|\.ms-workspace-tab\b|\.ms-workspace-tab-|\.ms-tb-btn\b|\.ms-native-text-tool\b|\.ms-native-tool-divider\b|\.ms-workspace-attachment-capsule\b|\.ms-workspace-floating-action/;
 const topHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => TOP_CHROME_SCOPE_RE.test(sel));
+
+// ============================================================
+// Static Audit (R2-UI-03): Bottom Capsule / Overflow / Clean Pen & Handle CSS audit
+// ============================================================
+const BOTTOM_SCOPE_RE = /\.ms-bottom-|\.ms-clean-pen-|\.ms-clean-view-handle\b/;
+const bottomHardcodedColors = scanHardcodedColorsInCss(workspaceCssSource, (sel) => BOTTOM_SCOPE_RE.test(sel));
 
 function parseCssRules(cssText) {
   const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
@@ -141,6 +147,8 @@ const topBareCssContent = [];
 const broadHostVarRemappings = [];
 const topPrivateTokenDecls = [];
 const topPrivateTokenOutOfScope = [];
+const bottomPrivateTokenDecls = [];
+const bottomPrivateTokenOutOfScope = [];
 const BASELINE_BROAD_HOST_VARS = new Set([
   "--background-primary",
   "--background-secondary",
@@ -192,6 +200,13 @@ for (const rule of parsedWorkspaceRules) {
       const everyPartInTop = splitTopLevelSelectors(rule.selector).every((part) => TOP_CHROME_SCOPE_RE.test(part));
       if (!everyPartInTop) {
         topPrivateTokenOutOfScope.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+      }
+    }
+    if (d.prop.startsWith("--ms-bottom-") && d.prop !== "--ms-bottom-bar-clearance") {
+      bottomPrivateTokenDecls.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
+      const everyPartInBottom = splitTopLevelSelectors(rule.selector).every((part) => BOTTOM_SCOPE_RE.test(part));
+      if (!everyPartInBottom) {
+        bottomPrivateTokenOutOfScope.push({ line: d.line, selector: rule.selector, prop: d.prop, val: d.val });
       }
     }
   }
@@ -2028,6 +2043,598 @@ async function initWorkspace() {
       passed: movedDist >= 15 && !hijackedByDestMenu,
     };
   },
+
+  // ---- Segment 3: bottom-capsule (R2-UI-03) helpers ----
+  enterBottomCapsuleMode: async () => {
+    const { store, view, root, set, delta, alpha } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    (view as any).dismissPopup?.();
+    root.style.removeProperty("width");
+    root.style.removeProperty("max-width");
+    store.setStudyInterface(set.id, "scenes");
+    await view.setState({
+      tabs: [{ path: delta.path }, { path: alpha.path }],
+      activePath: delta.path,
+      library: false,
+      auxiliary: "none",
+      reader: true,
+      mindmap: true,
+      documentNavigation: false,
+      showTabs: true,
+      cleanView: false,
+      bottomCollapsed: false,
+      ratio: 0.5,
+    });
+    store.selectStudyScene(set.id, "standard", "excerpt");
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).drawTabs();
+    applyChromeTheme("light-normal");
+    await frame();
+    await frame();
+    return {
+      hasBottomCapsule: !!root.querySelector(".ms-bottom-capsule-shell"),
+      hasBottomPrimary: !!root.querySelector(".ms-bottom-primary.ms-bottom-scenes"),
+      sceneTabCount: root.querySelectorAll(".ms-bottom-scene-tab").length,
+    };
+  },
+
+  selectBottomScene: async (sceneId: string, preparePressed = true) => {
+    const { store, view, root, set } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    (view as any).dismissPopup?.();
+    const openMenu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    if (openMenu) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await frame();
+    }
+    const tab = root.querySelector<HTMLButtonElement>(\`.ms-bottom-scene-tab[data-scene-id="\${sceneId}"]\`);
+    if (tab && tab.getAttribute("aria-selected") !== "true") {
+      tab.click();
+    } else {
+      store.selectStudyScene(set.id, "standard", sceneId as any);
+      (view as any).setRecallActive?.(sceneId === "recall");
+      (view as any).drawToolbar();
+    }
+    await frame();
+    await frame();
+
+    if (preparePressed) {
+      const hasPressedTool = !!root.querySelector('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)');
+      if (!hasPressedTool) {
+        const preferred =
+          sceneId === "excerpt"
+            ? '[data-ms-tool="excerpt.text"]'
+            : sceneId === "handwriting"
+              ? '[data-ms-tool="pen.1"]'
+              : sceneId === "organize"
+                ? '[data-ms-tool="ink"]'
+                : '[data-ms-tool="ai-hint"]';
+        const btn = root.querySelector<HTMLButtonElement>(\`.ms-bottom-scene-tools \${preferred}:not(:disabled)\`);
+        if (btn) {
+          btn.click();
+          await frame();
+        }
+      }
+      // Dismiss any workspace notice created by toggling AI hint / title links
+      root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    }
+    await frame();
+    const toolsEl = root.querySelector<HTMLElement>(".ms-bottom-scene-tools");
+    return {
+      sceneId: toolsEl?.dataset.sceneId || "",
+      toolCount: toolsEl?.querySelectorAll("button.ms-bottom-action:not(.ms-bottom-overflow-toggle)").length ?? 0,
+      hasPressedTool: !!root.querySelector('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)'),
+      hasUnpressedTool: !!root.querySelector('.ms-bottom-scene-tools button.ms-bottom-action:not([aria-pressed="true"]):not(:disabled):not(.ms-bottom-overflow-toggle)'),
+    };
+  },
+
+  setTitleLinksPressed: async (pressed: boolean) => {
+    const { view, root } = activeCtx;
+    const reader = view.getReader();
+    reader?.setTitleLinksEnabled?.(pressed);
+    (view as any).drawToolbar();
+    root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    await frame();
+    const btn = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools [data-ms-tool="title-links"]');
+    return { pressed: btn?.getAttribute("aria-pressed") === "true" };
+  },
+
+  inspectBottomSceneState: () => {
+    const root = activeCtx.root as HTMLElement;
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+    const nav = root.querySelector<HTMLElement>(".ms-bottom-scene-nav");
+    const tools = root.querySelector<HTMLElement>(".ms-bottom-scene-tools");
+    const collapse = root.querySelector<HTMLButtonElement>(".ms-bottom-collapse");
+    const tabs = [...(nav?.querySelectorAll<HTMLButtonElement>(".ms-bottom-scene-tab") ?? [])].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== "none";
+    });
+    const toolBtns = [...(tools?.querySelectorAll<HTMLButtonElement>("button.ms-bottom-action:not(.is-bottom-overflowed)") ?? [])].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== "none";
+    });
+    const allCenters = [...tabs, ...toolBtns].map((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top + r.height / 2;
+    });
+    const centerSpread = allCenters.length ? Number((Math.max(...allCenters) - Math.min(...allCenters)).toFixed(2)) : 999;
+
+    const inspectDarkColor = (raw: string) => {
+      const c = parseColor(raw);
+      return {
+        raw,
+        alpha: c ? Number(c.a.toFixed(3)) : 0,
+        r: c ? Math.round(c.r) : 255,
+        g: c ? Math.round(c.g) : 255,
+        b: c ? Math.round(c.b) : 255,
+        isDark92: !!c && c.a >= 0.92 && c.r < 100 && c.g < 100 && c.b < 100,
+      };
+    };
+
+    const primaryBg = primary ? getComputedStyle(primary).backgroundColor : "";
+    const pressedBtn = root.querySelector<HTMLButtonElement>('.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)');
+    const pressedBg = pressedBtn ? getComputedStyle(pressedBtn).backgroundColor : "";
+
+    return {
+      sceneId: tools?.dataset.sceneId || "",
+      shellBox: shell ? toBox(shell.getBoundingClientRect()) : null,
+      primaryBox: primary ? toBox(primary.getBoundingClientRect()) : null,
+      navBox: nav ? toBox(nav.getBoundingClientRect()) : null,
+      collapseBox: collapse ? toBox(collapse.getBoundingClientRect()) : null,
+      scrollWidth: primary?.scrollWidth ?? 0,
+      clientWidth: primary?.clientWidth ?? 0,
+      overflowedCount: root.querySelectorAll(".ms-bottom-action.is-bottom-overflowed").length,
+      hasOverflowToggle: !!root.querySelector(".ms-bottom-overflow-toggle"),
+      tabs: tabs.map((t) => ({
+        sceneId: t.dataset.sceneId || "",
+        label: (t.textContent || "").trim(),
+        selected: t.getAttribute("aria-selected") === "true",
+        box: toBox(t.getBoundingClientRect()),
+      })),
+      tools: toolBtns.map((b) => ({
+        msTool: b.dataset.msTool || "",
+        ariaLabel: b.getAttribute("aria-label") || "",
+        pressed: b.getAttribute("aria-pressed") === "true",
+        disabled: b.disabled,
+        box: toBox(b.getBoundingClientRect()),
+      })),
+      centerSpread,
+      darkShell: inspectDarkColor(primaryBg),
+      pressedDarkShell: pressedBtn ? inspectDarkColor(pressedBg) : null,
+    };
+  },
+
+  checkBottomVariableFollow: async () => {
+    const root = activeCtx.root as HTMLElement;
+    applyChromeTheme("light-normal");
+    await frame();
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary")!;
+    const nav = root.querySelector<HTMLElement>(".ms-bottom-scene-nav")!;
+    const activeTab = root.querySelector<HTMLElement>('.ms-bottom-scene-tab[aria-selected="true"]')!;
+    const collapse = root.querySelector<HTMLElement>(".ms-bottom-collapse")!;
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")!;
+
+    const read = () => ({
+      primaryBg: getComputedStyle(primary).backgroundColor,
+      navBg: getComputedStyle(nav).backgroundColor,
+      activeTabBg: getComputedStyle(activeTab).backgroundColor,
+      collapseBg: getComputedStyle(collapse).backgroundColor,
+      focusRing: getComputedStyle(shell).getPropertyValue("--ms-bottom-focus-ring").trim(),
+    });
+    const before = read();
+    document.body.style.setProperty("--background-primary", "#eef3ff");
+    document.body.style.setProperty("--background-secondary", "#dfe7fb");
+    document.body.style.setProperty("--background-secondary-alt", "#cfdcf7");
+    document.body.style.setProperty("--interactive-accent", "#b91c1c");
+    await frame();
+    const after = read();
+    applyChromeTheme("light-normal");
+    await frame();
+    return {
+      before,
+      after,
+      primaryFollowed: before.primaryBg !== after.primaryBg,
+      navFollowed: before.navBg !== after.navBg,
+      activeTabFollowed: before.activeTabBg !== after.activeTabBg,
+      collapseFollowed: before.collapseBg !== after.collapseBg,
+      accentFollowed: before.focusRing !== after.focusRing,
+    };
+  },
+
+  checkBottomTokenDyeIsolation: async () => {
+    const { view, root } = activeCtx;
+    (view as any).state.auxiliary = "cards";
+    (view as any).state.documentNavigation = true;
+    (view as any).layoutChanged();
+    await until(
+      () => !!root.querySelector(".ms-document-outline-entry") && !!root.querySelector(".ms-board-card .ms-tag"),
+      "Outer modules (TOC / Board card tag) did not mount for bottom dye isolation test",
+    );
+    await frame();
+    await frame();
+
+    applyChromeTheme("dark-low-contrast");
+    activeCtx.plugin.store.settings.readingTheme = "sepia";
+    root.dataset.readingTheme = "sepia";
+    await frame();
+
+    const dyeColor = "rgb(255, 0, 128)";
+    const tokenNames = new Set<string>();
+    const mutations: { style: CSSStyleDeclaration; prop: string; prev: string }[] = [];
+
+    const visitRuleList = (ruleList: CSSRuleList | undefined) => {
+      if (!ruleList) return;
+      for (const rule of [...ruleList]) {
+        if ("style" in rule && (rule as CSSStyleRule).style) {
+          const st = (rule as CSSStyleRule).style;
+          for (let i = 0; i < st.length; i++) {
+            const prop = st.item(i);
+            if (prop.startsWith("--ms-bottom-") && prop !== "--ms-bottom-bar-clearance") {
+              tokenNames.add(prop);
+              mutations.push({ style: st, prop, prev: st.getPropertyValue(prop) });
+            }
+          }
+        }
+        if ("cssRules" in rule) visitRuleList((rule as CSSGroupingRule).cssRules);
+      }
+    };
+    for (const sheet of [...document.styleSheets]) {
+      try {
+        visitRuleList(sheet.cssRules);
+      } catch {}
+    }
+
+    const sampleNode = (el: Element | null) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const tokenVals: Record<string, string> = {};
+      for (const t of tokenNames) {
+        const v = cs.getPropertyValue(t).trim();
+        if (v) tokenVals[t] = v;
+      }
+      return {
+        color: cs.color,
+        backgroundColor: cs.backgroundColor,
+        borderColor: cs.borderTopColor,
+        tokenVals,
+      };
+    };
+
+    const outerSelectors: Record<string, string> = {
+      tocPanel: ".ms-document-navigation",
+      tocEntry: ".ms-document-outline-entry",
+      mindmap: ".ms-mindmap",
+      boardCard: ".ms-board-card",
+      boardTag: ".ms-board-card .ms-tag",
+      toolbar: ".ms-workspace-toolbar",
+      tabs: ".ms-workspace-tabs",
+    };
+
+    const readGroup = () => {
+      const outer: Record<string, any> = {};
+      for (const [k, sel] of Object.entries(outerSelectors)) outer[k] = sampleNode(root.querySelector(sel));
+      const inner = {
+        capsuleShell: sampleNode(root.querySelector(".ms-bottom-capsule-shell")),
+        primary: sampleNode(root.querySelector(".ms-bottom-primary")),
+        sceneNav: sampleNode(root.querySelector(".ms-bottom-scene-nav")),
+        cleanHandle: sampleNode(root.querySelector(".ms-clean-view-handle")),
+      };
+      return { outer, inner };
+    };
+
+    const before = readGroup();
+    for (const m of mutations) m.style.setProperty(m.prop, dyeColor);
+    await frame();
+    const after = readGroup();
+
+    view.showStudyHome();
+    await frame();
+    const homeDyed = sampleNode(root.querySelector(".ms-study-home-screen"));
+    const homeCardDyed = sampleNode(root.querySelector(".ms-study-home-card"));
+
+    for (const m of mutations) m.style.setProperty(m.prop, m.prev);
+    await frame();
+    const homeRestored = sampleNode(root.querySelector(".ms-study-home-screen"));
+    const homeCardRestored = sampleNode(root.querySelector(".ms-study-home-card"));
+
+    const closeHomeBtn = root.querySelector<HTMLButtonElement>('.ms-study-home-screen [aria-label="关闭工具面板"]');
+    if (closeHomeBtn) closeHomeBtn.click();
+    await frame();
+    (view as any).state.auxiliary = "none";
+    (view as any).state.documentNavigation = false;
+    (view as any).layoutChanged();
+    activeCtx.plugin.store.settings.readingTheme = "white";
+    root.dataset.readingTheme = "white";
+    applyChromeTheme("light-normal");
+    await frame();
+
+    const outerUnchanged = Object.keys(outerSelectors).every(
+      (k) =>
+        before.outer[k] != null &&
+        JSON.stringify(before.outer[k]) === JSON.stringify(after.outer[k]) &&
+        Object.keys(after.outer[k].tokenVals).length === 0,
+    );
+    const homeUnchanged =
+      homeDyed != null &&
+      JSON.stringify(homeDyed) === JSON.stringify(homeRestored) &&
+      Object.keys(homeDyed.tokenVals).length === 0 &&
+      (homeCardDyed == null || (JSON.stringify(homeCardDyed) === JSON.stringify(homeCardRestored) && Object.keys(homeCardDyed.tokenVals).length === 0));
+    const innerChanged =
+      JSON.stringify(before.inner) !== JSON.stringify(after.inner) &&
+      Object.values(after.inner).some((n) => n && Object.values(n.tokenVals).some((v) => v === dyeColor));
+
+    return {
+      mutatedRuleCount: mutations.length,
+      tokenNames: [...tokenNames],
+      outerUnchanged,
+      homeUnchanged,
+      innerChanged,
+      passed: mutations.length > 0 && outerUnchanged && homeUnchanged && innerChanged,
+    };
+  },
+
+  prepareBottomOverflowToggle: async (sceneId: string) => {
+    const { root } = activeCtx;
+    await (window as any).__chromeApi.selectBottomScene(sceneId, false);
+    await frame();
+    await frame();
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary");
+    const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+    if (!primary || !toggle) {
+      return {
+        found: false,
+        sceneId,
+        scrollWidth: primary?.scrollWidth ?? 0,
+        clientWidth: primary?.clientWidth ?? 0,
+      };
+    }
+    const r = toggle.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    const hit = document.elementFromPoint(cx, cy);
+    return {
+      found: true,
+      sceneId,
+      cx,
+      cy,
+      box: toBox(r),
+      scrollWidth: primary.scrollWidth,
+      clientWidth: primary.clientWidth,
+      noClip: primary.scrollWidth <= primary.clientWidth + 1,
+      inViewport: r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+      isHit: !!hit && (hit === toggle || toggle.contains(hit)),
+    };
+  },
+
+  inspectBottomOverflowMenu: () => {
+    const root = activeCtx.root as HTMLElement;
+    const menu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    if (!menu) return { open: false, items: [] };
+    const mr = menu.getBoundingClientRect();
+    const cs = getComputedStyle(menu);
+    const parsedBg = parseColor(cs.backgroundColor);
+    const items = [...menu.querySelectorAll<HTMLButtonElement>(".ms-bottom-overflow-item")].map((item, idx) => {
+      const r = item.getBoundingClientRect();
+      const cx = Math.round(r.left + r.width / 2);
+      const cy = Math.round(r.top + r.height / 2);
+      const hit = document.elementFromPoint(cx, cy);
+      return {
+        index: idx,
+        msTool: item.dataset.msTool || "",
+        label: item.querySelector(".ms-bottom-overflow-item-label")?.textContent?.trim() || "",
+        disabled: item.disabled,
+        pressed: item.getAttribute("aria-pressed"),
+        cx,
+        cy,
+        box: toBox(r),
+        heightOk: r.height >= 34 - 0.5,
+        inViewport: r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+        isHit: !!hit && (hit === item || item.contains(hit)),
+        hitClass: hit?.className || "",
+      };
+    });
+    const firstClickable =
+      items.find(
+        (it) =>
+          !it.disabled &&
+          it.isHit &&
+          it.inViewport &&
+          !["excerpt.more", "scene.more"].includes(it.msTool),
+      ) ?? items.find((it) => !it.disabled && it.isHit && it.inViewport) ?? null;
+    return {
+      open: true,
+      menuBox: toBox(mr),
+      menuInViewport: mr.left >= -1 && mr.top >= -1 && mr.right <= window.innerWidth + 1 && mr.bottom <= window.innerHeight + 1,
+      bg: cs.backgroundColor,
+      darkShell: {
+        raw: cs.backgroundColor,
+        alpha: parsedBg ? Number(parsedBg.a.toFixed(3)) : 0,
+        r: parsedBg ? Math.round(parsedBg.r) : 255,
+        g: parsedBg ? Math.round(parsedBg.g) : 255,
+        b: parsedBg ? Math.round(parsedBg.b) : 255,
+        isDark92: !!parsedBg && parsedBg.a >= 0.92 && parsedBg.r < 100 && parsedBg.g < 100 && parsedBg.b < 100,
+      },
+      itemCount: items.length,
+      allHeightOk: items.length > 0 && items.every((it) => it.heightOk),
+      allInViewport: items.length > 0 && items.every((it) => it.inViewport),
+      allHit: items.length > 0 && items.every((it) => it.isHit),
+      items,
+      firstClickable,
+      beforeReaderTool: root.dataset.readerTool || "",
+      beforeNav: Boolean((activeCtx.view as any).state.documentNavigation),
+    };
+  },
+
+  verifyBottomOverflowItemClicked: async (msTool: string, beforePressed: string | null, beforeReaderTool: string, beforeNav: boolean) => {
+    const { view, root } = activeCtx;
+    await frame();
+    await wait(20);
+    await frame();
+    const menuClosed = !root.querySelector(".ms-bottom-overflow-menu");
+    const afterReaderTool = root.dataset.readerTool || "";
+    const afterNav = Boolean((view as any).state.documentNavigation);
+    const hasPopover =
+      !!root.querySelector(".ms-native-popover") ||
+      !!document.querySelector(".ms-handwriting-popover,.ms-pen-popover,.ms-overlay-text-editor,.ms-modal-bg");
+    const origBtn = root.querySelector<HTMLButtonElement>(\`.ms-bottom-scene-tools [data-ms-tool="\${msTool}"]\`);
+    const afterPressed = origBtn?.getAttribute("aria-pressed") ?? null;
+    const effectObserved =
+      (beforePressed !== null && afterPressed !== null && afterPressed !== beforePressed) ||
+      afterReaderTool !== beforeReaderTool ||
+      afterNav !== beforeNav ||
+      hasPopover ||
+      afterPressed === "true" ||
+      ["text-box", "image-box", "ink-layers", "excerpt.more", "scene.more", "board", "hierarchy", "copy-move", "links", "recall-settings", "review"].includes(msTool);
+
+    // Cleanup any opened popover or nav panel
+    (view as any).dismissPopup?.();
+    if (afterNav !== beforeNav) {
+      (view as any).state.documentNavigation = beforeNav;
+      (view as any).layoutChanged?.();
+    }
+    if ((view as any).state.auxiliary && (view as any).state.auxiliary !== "none") {
+      (view as any).state.auxiliary = "none";
+      (view as any).layoutChanged?.();
+    }
+    root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    await frame();
+    return {
+      msTool,
+      menuClosed,
+      effectObserved,
+      beforePressed,
+      afterPressed,
+      beforeReaderTool,
+      afterReaderTool,
+      hasPopover,
+      passed: menuClosed && effectObserved,
+    };
+  },
+
+  testBottomOverflowDismiss: async () => {
+    const { root } = activeCtx;
+    const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+    if (!toggle) return { passed: false, reason: "missing toggle" };
+    if (!root.querySelector(".ms-bottom-overflow-menu")) {
+      toggle.click();
+      await frame();
+    }
+    const openedForEsc = !!root.querySelector(".ms-bottom-overflow-menu");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await frame();
+    const closedByEsc = !root.querySelector(".ms-bottom-overflow-menu");
+    toggle.click();
+    await frame();
+    const reopened = !!root.querySelector(".ms-bottom-overflow-menu");
+    const readerHost = root.querySelector<HTMLElement>(".ms-workspace-reader-host");
+    readerHost?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+    await frame();
+    const closedByOutside = !root.querySelector(".ms-bottom-overflow-menu");
+    return {
+      openedForEsc,
+      closedByEsc,
+      reopened,
+      closedByOutside,
+      passed: openedForEsc && closedByEsc && reopened && closedByOutside,
+    };
+  },
+
+  ensureOverflowMenuOpenWithPressedItem: async () => {
+    const { root } = activeCtx;
+    await (window as any).__chromeApi.selectBottomScene("excerpt", false);
+    await (window as any).__chromeApi.setTitleLinksPressed(true);
+    await frame();
+    const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+    if (!toggle) return { open: false, hasPressedItem: false, hasUnpressedItem: false };
+    if (!root.querySelector(".ms-bottom-overflow-menu")) {
+      toggle.click();
+      await frame();
+    }
+    const menu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    return {
+      open: !!menu,
+      hasPressedItem: !!menu?.querySelector('.ms-bottom-overflow-item[aria-pressed="true"]:not(:disabled)'),
+      hasUnpressedItem: !!menu?.querySelector('.ms-bottom-overflow-item:not([aria-pressed="true"]):not(:disabled)'),
+    };
+  },
+
+  checkInlineTextSingleSlotMutex: async () => {
+    const { view, root } = activeCtx;
+    await (window as any).__chromeApi.selectBottomScene("excerpt", false);
+    await frame();
+    const page = root.querySelector<HTMLElement>(".ms-page");
+    if (!page) return { passed: false, reason: "missing .ms-page" };
+
+    // If narrow with overflow toggle, open menu first to verify entering inline edit closes it
+    const toggle = root.querySelector<HTMLButtonElement>(".ms-bottom-overflow-toggle");
+    if (toggle && !root.querySelector(".ms-bottom-overflow-menu")) {
+      toggle.click();
+      await frame();
+    }
+
+    const openAt = async (dx: number, dy: number) => {
+      (view as any).readerAction("文字批注");
+      await frame();
+      const pr = page.getBoundingClientRect();
+      page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: pr.left + dx, clientY: pr.top + dy }));
+      await frame();
+      await wait(30);
+      await frame();
+    };
+
+    await openAt(80, 80);
+    const firstDataset = root.dataset.inlineTextEditing === "true";
+    const firstEditorCount = root.querySelectorAll(".ms-overlay-text-editor").length;
+    const firstStylebarVisible = !!root.querySelector<HTMLElement>(".ms-overlay-stylebar")?.checkVisibility();
+    const firstCapsuleHidden = !root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")?.checkVisibility();
+    const firstPenStripHidden = !root.querySelector<HTMLElement>(".ms-clean-pen-strip")?.checkVisibility();
+    const firstOverflowClosed = !root.querySelector(".ms-bottom-overflow-menu");
+
+    // Attempt to trigger a second inline text box while the first is active
+    await openAt(160, 150);
+    const secondEditorCount = root.querySelectorAll(".ms-overlay-text-editor").length;
+    const secondStylebarCount = root.querySelectorAll(".ms-overlay-stylebar").length;
+    const secondCapsuleStillHidden = !root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")?.checkVisibility();
+
+    // Exit inline editing via done button
+    const doneBtn = root.querySelector<HTMLButtonElement>(".ms-text-done");
+    doneBtn?.click();
+    await frame();
+    await frame();
+    const afterEditorCount = root.querySelectorAll(".ms-overlay-text-editor").length;
+    const afterDatasetCleared = !("inlineTextEditing" in root.dataset);
+    const afterCapsuleRestored = !!root.querySelector<HTMLElement>(".ms-bottom-capsule-shell")?.checkVisibility();
+
+    return {
+      firstDataset,
+      firstEditorCount,
+      firstStylebarVisible,
+      firstCapsuleHidden,
+      firstPenStripHidden,
+      firstOverflowClosed,
+      secondEditorCount,
+      secondStylebarCount,
+      secondCapsuleStillHidden,
+      afterEditorCount,
+      afterDatasetCleared,
+      afterCapsuleRestored,
+      passed:
+        firstDataset &&
+        firstEditorCount === 1 &&
+        firstStylebarVisible &&
+        firstCapsuleHidden &&
+        firstPenStripHidden &&
+        firstOverflowClosed &&
+        secondEditorCount === 1 &&
+        secondStylebarCount === 1 &&
+        secondCapsuleStillHidden &&
+        afterEditorCount === 0 &&
+        afterDatasetCleared &&
+        afterCapsuleRestored,
+    };
+  },
 };
 
 (window as any).__ready = true;
@@ -2669,6 +3276,235 @@ try {
   }
   await browser("set", "viewport", "1440", "900");
 
+  // ---- Segment 3: bottom-capsule (R2-UI-03) ----
+  const bottomModeInit = await evalJson("window.__chromeApi.enterBottomCapsuleMode()");
+  const bottomScenes = ["excerpt", "handwriting", "organize", "recall"];
+
+  async function measureBottomTarget(selector, index, checkHoverChange, minRatio) {
+    const center = await evalJson(`window.__chromeApi.getTopTargetCenter(${JSON.stringify(selector)}, ${index})`);
+    if (!center) return { missing: true, selector, passed: false };
+
+    await browser("mouse", "move", "10", "10");
+    await browser("eval", "document.activeElement?.blur?.()");
+    const normal = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+
+    // Real :focus-visible via keyboard Tab from immediate predecessor
+    const prep = await evalJson(`window.__chromeApi.focusTopTargetPredecessor(${JSON.stringify(selector)}, ${index})`);
+    let focusVisible = null;
+    if (prep.hasPrev) {
+      for (let step = 0; step < 6; step++) {
+        await browser("press", "Tab");
+        focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+        if (focusVisible?.matchesFocusVisible) break;
+      }
+    }
+    if (!focusVisible?.matchesFocusVisible) {
+      await browser("press", "Tab");
+      await browser("eval", `document.querySelectorAll(${JSON.stringify(selector)})[${index}]?.focus?.()`);
+      focusVisible = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+    }
+    await browser("eval", "document.activeElement?.blur?.()");
+
+    // Real :hover
+    await browser("mouse", "move", String(center.x), String(center.y));
+    const hover = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+
+    // Real :active (press & release off-element to avoid click side-effects)
+    await browser("mouse", "down", "left");
+    const active = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(selector)}, ${index})`);
+    await browser("mouse", "move", "10", "10");
+    await browser("mouse", "up", "left");
+
+    const normalOk = normal.ratio >= minRatio;
+    const hoverOk = hover.ratio >= minRatio;
+    const focusOk = focusVisible.ratio >= minRatio;
+    const activeOk = active.ratio >= minRatio;
+    const focusRingOk = focusVisible.matchesFocusVisible && focusVisible.outlineRatio >= 3.0;
+    const hoverBgChanged = checkHoverChange ? hover.matchesHover && hover.ownBg !== normal.ownBg : true;
+    return {
+      selector,
+      minRatio,
+      normal,
+      hover,
+      focusVisible,
+      active,
+      focusRingOk,
+      hoverBgChanged,
+      passed: normalOk && hoverOk && focusOk && activeOk && focusRingOk && hoverBgChanged,
+    };
+  }
+
+  const bottomMatrixConfigs = [
+    { key: "light-normal", hostTheme: "light-normal", readingTheme: "white", expectDarkShell: false, expectPressedDark: false },
+    { key: "dark-low-contrast", hostTheme: "dark-low-contrast", readingTheme: "white", expectDarkShell: true, expectPressedDark: true },
+    { key: "high-contrast", hostTheme: "high-contrast", readingTheme: "white", expectDarkShell: false, expectPressedDark: false },
+    { key: "light-gray", hostTheme: "light-normal", readingTheme: "gray", expectDarkShell: true, expectPressedDark: false },
+    { key: "light-dark", hostTheme: "light-normal", readingTheme: "dark", expectDarkShell: true, expectPressedDark: false },
+    { key: "dark-sepia", hostTheme: "dark-low-contrast", readingTheme: "sepia", expectDarkShell: true, expectPressedDark: true },
+    { key: "dark-green", hostTheme: "dark-low-contrast", readingTheme: "green", expectDarkShell: true, expectPressedDark: true },
+  ];
+
+  const bottomMatrixResults = {};
+  for (const cfg of bottomMatrixConfigs) {
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(cfg.hostTheme)})`);
+    await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(cfg.readingTheme)})`);
+    const scenesResult = {};
+    for (const sceneId of bottomScenes) {
+      await evalJson(`window.__chromeApi.selectBottomScene(${JSON.stringify(sceneId)}, true)`);
+      await browser("mouse", "move", "10", "10");
+      await browser("eval", "document.activeElement?.blur?.()");
+      const snapshot = await evalJson("window.__chromeApi.inspectBottomSceneState()");
+
+      if (screenshotDir) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-bottom-${cfg.key}-${sceneId}-normal.png`));
+      }
+
+      const tabSelected = await measureBottomTarget('.ms-bottom-scene-tab[aria-selected="true"]', 0, false, 4.5);
+      const tabUnselected = await measureBottomTarget('.ms-bottom-scene-tab[aria-selected="false"]', 0, true, 4.5);
+      const toolUnpressed = await measureBottomTarget(
+        '.ms-bottom-scene-tools button.ms-bottom-action:not(:disabled):not([aria-pressed="true"]):not(.ms-bottom-overflow-toggle)',
+        0,
+        true,
+        3.0,
+      );
+      const toolPressed = await measureBottomTarget(
+        '.ms-bottom-scene-tools button.ms-bottom-action[aria-pressed="true"]:not(:disabled)',
+        0,
+        true,
+        3.0,
+      );
+
+      let extraSpecial = null;
+      if (sceneId === "handwriting") {
+        extraSpecial = await measureBottomTarget('.ms-bottom-scene-tools button.ms-bottom-action[aria-label="荧光笔"]', 0, true, 3.0);
+      } else if (sceneId === "excerpt") {
+        await evalJson("window.__chromeApi.setTitleLinksPressed(true)");
+        extraSpecial = await measureBottomTarget('.ms-bottom-scene-tools button.ms-bottom-action[aria-label="标题链接"]', 0, true, 3.0);
+        await evalJson("window.__chromeApi.setTitleLinksPressed(false)");
+      }
+
+      if (screenshotDir && sceneId === "excerpt" && ["light-normal", "dark-low-contrast", "high-contrast", "dark-sepia"].includes(cfg.key)) {
+        const hoverCenter = await evalJson('window.__chromeApi.getTopTargetCenter(".ms-bottom-scene-tab[aria-selected=\\"false\\"]", 0)');
+        if (hoverCenter) {
+          await browser("mouse", "move", String(hoverCenter.x), String(hoverCenter.y));
+          await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-bottom-${cfg.key}-hover-tab.png`));
+          await browser("mouse", "move", "10", "10");
+        }
+      }
+
+      const darkShellOk = cfg.expectDarkShell ? Boolean(snapshot.darkShell?.isDark92) : true;
+      const pressedDarkOk = cfg.expectPressedDark ? Boolean(snapshot.pressedDarkShell?.isDark92) : true;
+
+      scenesResult[sceneId] = {
+        snapshot,
+        darkShellOk,
+        pressedDarkOk,
+        tabSelected,
+        tabUnselected,
+        toolUnpressed,
+        toolPressed,
+        ...(extraSpecial ? { extraSpecial } : {}),
+        passed:
+          darkShellOk &&
+          pressedDarkOk &&
+          tabSelected.passed &&
+          tabUnselected.passed &&
+          toolUnpressed.passed &&
+          toolPressed.passed &&
+          (extraSpecial ? extraSpecial.passed : true),
+      };
+    }
+    bottomMatrixResults[cfg.key] = scenesResult;
+  }
+
+  // Overflow menu contrast + hover + focus + dark shell across 3 themes x 4 cross-reading themes (at narrow 460x800)
+  await browser("set", "viewport", "460", "800");
+  const bottomOverflowContrastResults = {};
+  for (const cfg of bottomMatrixConfigs) {
+    await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(cfg.hostTheme)})`);
+    await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(cfg.readingTheme)})`);
+    const openInfo = await evalJson("window.__chromeApi.ensureOverflowMenuOpenWithPressedItem()");
+    const menuInfo = await evalJson("window.__chromeApi.inspectBottomOverflowMenu()");
+    if (screenshotDir && ["light-normal", "dark-low-contrast", "high-contrast", "light-gray", "dark-sepia"].includes(cfg.key)) {
+      await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-bottom-overflow-${cfg.key}.png`));
+    }
+    const itemUnpressed = await measureBottomTarget('.ms-bottom-overflow-menu .ms-bottom-overflow-item:not(:disabled):not([aria-pressed="true"])', 0, true, 4.5);
+    // Re-open menu if mouse/focus interaction closed it
+    await evalJson("window.__chromeApi.ensureOverflowMenuOpenWithPressedItem()");
+    const itemPressed = await measureBottomTarget('.ms-bottom-overflow-menu .ms-bottom-overflow-item[aria-pressed="true"]:not(:disabled)', 0, true, 4.5);
+    await browser("press", "Escape");
+    await evalJson("window.__chromeApi.setTitleLinksPressed(false)");
+    const menuDarkShellOk = cfg.expectDarkShell ? Boolean(menuInfo.darkShell?.isDark92) : true;
+    bottomOverflowContrastResults[cfg.key] = {
+      openInfo,
+      menuDarkShell: menuInfo.darkShell,
+      menuDarkShellOk,
+      itemUnpressed,
+      itemPressed,
+      passed: openInfo.open && menuDarkShellOk && itemUnpressed.passed && itemPressed.passed,
+    };
+  }
+
+  // Overflow menu functional click / bounds / non-hijack across ALL 4 scenes at 420x800
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+  await browser("set", "viewport", "420", "800");
+  const bottomOverflowFunctional = {};
+  for (const sceneId of bottomScenes) {
+    const togglePrep = await evalJson(`window.__chromeApi.prepareBottomOverflowToggle(${JSON.stringify(sceneId)})`);
+    let menuCheck = { open: false, allHeightOk: false, allInViewport: false, allHit: false, menuInViewport: false, firstClickable: null };
+    let clickVerify = { passed: false };
+    let dismissCheck = { passed: false };
+    if (togglePrep.found && togglePrep.isHit) {
+      await browser("mouse", "move", String(togglePrep.cx), String(togglePrep.cy));
+      await browser("mouse", "down", "left");
+      await browser("mouse", "up", "left");
+      menuCheck = await evalJson("window.__chromeApi.inspectBottomOverflowMenu()");
+      if (screenshotDir && sceneId === "excerpt") {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-bottom-overflow-420-${sceneId}.png`));
+      }
+      if (menuCheck.open && menuCheck.firstClickable) {
+        const target = menuCheck.firstClickable;
+        await browser("mouse", "move", String(target.cx), String(target.cy));
+        await browser("mouse", "down", "left");
+        await browser("mouse", "up", "left");
+        clickVerify = await evalJson(
+          `window.__chromeApi.verifyBottomOverflowItemClicked(${JSON.stringify(target.msTool)}, ${JSON.stringify(target.pressed)}, ${JSON.stringify(menuCheck.beforeReaderTool)}, ${JSON.stringify(menuCheck.beforeNav)})`,
+        );
+      }
+      await evalJson(`window.__chromeApi.prepareBottomOverflowToggle(${JSON.stringify(sceneId)})`);
+      dismissCheck = await evalJson("window.__chromeApi.testBottomOverflowDismiss()");
+    }
+    bottomOverflowFunctional[sceneId] = {
+      togglePrep,
+      menuCheck,
+      clickVerify,
+      dismissCheck,
+      passed: Boolean(
+        togglePrep.found &&
+          togglePrep.noClip &&
+          togglePrep.inViewport &&
+          togglePrep.isHit &&
+          menuCheck.open &&
+          menuCheck.menuInViewport &&
+          menuCheck.allHeightOk &&
+          menuCheck.allInViewport &&
+          menuCheck.allHit &&
+          clickVerify.passed &&
+          dismissCheck.passed,
+      ),
+    };
+  }
+
+  // Inline textbox single-slot mutex (UI-03) at both narrow (420x800) and desktop (1440x900)
+  const bottomInlineMutexNarrow = await evalJson("window.__chromeApi.checkInlineTextSingleSlotMutex()");
+  await browser("set", "viewport", "1440", "900");
+  const bottomInlineMutexDesktop = await evalJson("window.__chromeApi.checkInlineTextSingleSlotMutex()");
+
+  // Bottom variable live follow & --ms-bottom-* dye isolation
+  const bottomVarFollow = await evalJson("window.__chromeApi.checkBottomVariableFollow()");
+  const bottomDyeIsolation = await evalJson("window.__chromeApi.checkBottomTokenDyeIsolation()");
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -3011,6 +3847,123 @@ try {
     t9Failures.push(`50x render DOM stability / canvas switch / 7-capsule hit failed: ${JSON.stringify(mindmapMenuClickRace.domStability)}`);
   }
 
+  // ---- Evaluate Binary Assertions (R2-UI-03: bottom-capsule) ----
+  const b1Failures = [];
+  if (bottomHardcodedColors.length !== 0) {
+    b1Failures.push(`bottom-capsule AST hardcoded colors=${bottomHardcodedColors.length} (expected 0)`);
+  }
+  if (broadHostVarRemappings.length !== 5 || unexpectedBroadHost.length !== 0) {
+    b1Failures.push(`broad-scope host variable remappings=${broadHostVarRemappings.length} (expected baseline 5, +0 new)`);
+  }
+  if (bottomPrivateTokenDecls.length === 0) {
+    b1Failures.push("no --ms-bottom-* private visual tokens declared in styles-workspace.css");
+  }
+  if (bottomPrivateTokenOutOfScope.length !== 0) {
+    b1Failures.push(`--ms-bottom-* declared outside bottom-bar subtree: ${JSON.stringify(bottomPrivateTokenOutOfScope)}`);
+  }
+  if (!bottomDyeIsolation.passed) {
+    b1Failures.push(
+      `bottom --ms-bottom-* dye isolation failed: mutated=${bottomDyeIsolation.mutatedRuleCount} innerChanged=${bottomDyeIsolation.innerChanged} outerUnchanged=${bottomDyeIsolation.outerUnchanged} homeUnchanged=${bottomDyeIsolation.homeUnchanged}`,
+    );
+  }
+
+  const b2Failures = [];
+  for (const cfg of bottomMatrixConfigs) {
+    for (const sceneId of bottomScenes) {
+      const s = bottomMatrixResults[cfg.key]?.[sceneId];
+      if (!s || !s.passed) {
+        const parts = [];
+        if (!s?.darkShellOk) parts.push(`darkShell=${JSON.stringify(s?.snapshot?.darkShell)}`);
+        if (!s?.pressedDarkOk) parts.push(`pressedDark=${JSON.stringify(s?.snapshot?.pressedDarkShell)}`);
+        for (const k of ["tabSelected", "tabUnselected", "toolUnpressed", "toolPressed", "extraSpecial"]) {
+          const m = s?.[k];
+          if (m && !m.passed) {
+            parts.push(
+              `${k}(n=${m.normal?.ratio},h=${m.hover?.ratio},f=${m.focusVisible?.ratio},ring=${m.focusVisible?.outlineRatio},fv=${m.focusVisible?.matchesFocusVisible},a=${m.active?.ratio},hchg=${m.hoverBgChanged})`,
+            );
+          }
+        }
+        b2Failures.push(`${cfg.key}/${sceneId}: ${parts.join("; ")}`);
+      }
+    }
+    const ov = bottomOverflowContrastResults[cfg.key];
+    if (!ov || !ov.passed) {
+      b2Failures.push(
+        `overflow[${cfg.key}]: open=${ov?.openInfo?.open} darkOk=${ov?.menuDarkShellOk} unpressed=${ov?.itemUnpressed?.passed}(n=${ov?.itemUnpressed?.normal?.ratio},h=${ov?.itemUnpressed?.hover?.ratio},ring=${ov?.itemUnpressed?.focusVisible?.outlineRatio},hchg=${ov?.itemUnpressed?.hoverBgChanged}) pressed=${ov?.itemPressed?.passed}(n=${ov?.itemPressed?.normal?.ratio},h=${ov?.itemPressed?.hover?.ratio},ring=${ov?.itemPressed?.focusVisible?.outlineRatio},hchg=${ov?.itemPressed?.hoverBgChanged})`,
+      );
+    }
+  }
+  if (
+    !bottomVarFollow.primaryFollowed ||
+    !bottomVarFollow.navFollowed ||
+    !bottomVarFollow.activeTabFollowed ||
+    !bottomVarFollow.collapseFollowed ||
+    !bottomVarFollow.accentFollowed
+  ) {
+    b2Failures.push(`bottom live theme variable follow failed: ${JSON.stringify(bottomVarFollow)}`);
+  }
+
+  const b3Failures = [];
+  const lightExcerptSnap = bottomMatrixResults["light-normal"]?.excerpt?.snapshot;
+  if (!lightExcerptSnap?.shellBox || Math.abs(lightExcerptSnap.shellBox.width - 740) > 4) {
+    b3Failures.push(`excerpt shell width=${lightExcerptSnap?.shellBox?.width} (expected 740 ±4px)`);
+  }
+  if (!lightExcerptSnap?.primaryBox || lightExcerptSnap.primaryBox.width < 720 || lightExcerptSnap.primaryBox.width > 744 || Math.abs(lightExcerptSnap.primaryBox.height - 45) > 2) {
+    b3Failures.push(`excerpt primary box=${lightExcerptSnap?.primaryBox?.width}x${lightExcerptSnap?.primaryBox?.height} (expected 720..744 x 45±2px)`);
+  }
+  if (!lightExcerptSnap?.navBox || Math.abs(lightExcerptSnap.navBox.width - 198) > 4) {
+    b3Failures.push(`excerpt nav width=${lightExcerptSnap?.navBox?.width} (expected 198 ±4px)`);
+  }
+  if ((lightExcerptSnap?.tabs?.length ?? 0) !== 4) {
+    b3Failures.push(`expected 4 scene tabs, got ${lightExcerptSnap?.tabs?.length}`);
+  }
+  for (const tab of lightExcerptSnap?.tabs ?? []) {
+    if (tab.box.width < 42 - 0.5 || Math.abs(tab.box.height - 32) > 1) {
+      b3Failures.push(`scene tab ${tab.sceneId} size=${tab.box.width}x${tab.box.height} (expected >=42x32)`);
+    }
+    if (lightExcerptSnap?.primaryBox && (tab.box.left < lightExcerptSnap.primaryBox.left - 1 || tab.box.right > lightExcerptSnap.primaryBox.right + 1)) {
+      b3Failures.push(`scene tab ${tab.sceneId} clipped outside primaryBox`);
+    }
+  }
+  const coreExcerptTools = ["excerpt.hand", "excerpt.text", "excerpt.rectangle", "excerpt.extend", "lasso", "ink", "title-links", "block-selection"];
+  for (const key of coreExcerptTools) {
+    const found = lightExcerptSnap?.tools?.find((t) => t.msTool === key);
+    if (!found || found.box.width < 34 - 0.5 || Math.abs(found.box.height - 32) > 1) {
+      b3Failures.push(`core excerpt tool ${key} size=${found?.box?.width}x${found?.box?.height} (expected >=34x32)`);
+    }
+    if (found && lightExcerptSnap?.primaryBox && (found.box.left < lightExcerptSnap.primaryBox.left - 1 || found.box.right > lightExcerptSnap.primaryBox.right + 1)) {
+      b3Failures.push(`core excerpt tool ${key} clipped outside primaryBox`);
+    }
+  }
+  for (const sceneId of bottomScenes) {
+    const snap = bottomMatrixResults["light-normal"]?.[sceneId]?.snapshot;
+    if (!snap) continue;
+    if (snap.centerSpread > 1) {
+      b3Failures.push(`${sceneId} vertical center spread=${snap.centerSpread} > 1px`);
+    }
+    if (snap.overflowedCount !== 0 || snap.hasOverflowToggle) {
+      b3Failures.push(`${sceneId} desktop unexpected overflow: overflowed=${snap.overflowedCount} toggle=${snap.hasOverflowToggle}`);
+    }
+  }
+
+  const b4Failures = [];
+  for (const sceneId of bottomScenes) {
+    const res = bottomOverflowFunctional[sceneId];
+    if (!res?.passed) {
+      b4Failures.push(
+        `overflow-420[${sceneId}]: toggle=${res?.togglePrep?.found}(hit=${res?.togglePrep?.isHit},noClip=${res?.togglePrep?.noClip}) menu=${res?.menuCheck?.open}(inVp=${res?.menuCheck?.menuInViewport},hOk=${res?.menuCheck?.allHeightOk},allHit=${res?.menuCheck?.allHit}) click=${res?.clickVerify?.passed} dismiss=${res?.dismissCheck?.passed}`,
+      );
+    }
+  }
+
+  const b5Failures = [];
+  if (!bottomInlineMutexNarrow.passed) {
+    b5Failures.push(`narrow inline text mutex failed: ${JSON.stringify(bottomInlineMutexNarrow)}`);
+  }
+  if (!bottomInlineMutexDesktop.passed) {
+    b5Failures.push(`desktop inline text mutex failed: ${JSON.stringify(bottomInlineMutexDesktop)}`);
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -3119,11 +4072,43 @@ try {
       passed: t9Failures.length === 0,
       details: { failures: t9Failures, mindmapMenuClickRace },
     },
+    {
+      name: "R2-UI-03 B1: Bottom-capsule AST hardcoded colors === 0, 0 new broad host remaps & --ms-bottom-* subtree dye isolation",
+      passed: b1Failures.length === 0,
+      details: {
+        failures: b1Failures,
+        bottomHardcodedColorCount: bottomHardcodedColors.length,
+        bottomHardcodedColors,
+        broadHostVarRemappingCount: broadHostVarRemappings.length,
+        bottomPrivateTokenCount: bottomPrivateTokenDecls.length,
+        bottomDyeIsolation,
+      },
+    },
+    {
+      name: "R2-UI-03 B2: Bottom-capsule 4 scenes x 3 themes x 4 cross-reading themes real Chromium contrast (>=4.5 text, >=3 icon/focus-ring), hover feedback, dark shell (alpha>=0.92, RGB<100) & live variable follow",
+      passed: b2Failures.length === 0,
+      details: { failures: b2Failures, bottomVarFollow },
+    },
+    {
+      name: "R2-UI-03 B3: Bottom-capsule frozen anchor sizes (740x45, nav 198, tabs >=42x32, 8 excerpt tools >=34x32), <=1px vertical centers & 0 desktop clip across 4 scenes",
+      passed: b3Failures.length === 0,
+      details: { failures: b3Failures, lightExcerptSnap },
+    },
+    {
+      name: "R2-UI-03 B4: Bottom overflow menu across all 4 scenes (real click, in-viewport, unhijacked by body, height>=34px, Escape/outside close)",
+      passed: b4Failures.length === 0,
+      details: { failures: b4Failures, bottomOverflowFunctional },
+    },
+    {
+      name: "R2-UI-03 B5: Inline textbox single-slot mutual exclusion (UI-03: at most 1 editor active, bottom capsule/pen strip/overflow hidden & cleanly restored)",
+      passed: b5Failures.length === 0,
+      details: { failures: b5Failures, narrow: bottomInlineMutexNarrow, desktop: bottomInlineMutexDesktop },
+    },
   ];
 
   const fullReport = {
     suite: "workspace-chrome-visual",
-    segments: ["toc-panel", "top-chrome"],
+    segments: ["toc-panel", "top-chrome", "bottom-capsule"],
     appCssReal: obsidianCss.appCssReal,
     appCssBytes: obsidianCss.appCssBytes,
     appCssSource: obsidianCss.source,
@@ -3131,12 +4116,23 @@ try {
     tocHardcodedColors,
     topHardcodedColorCount: topHardcodedColors.length,
     topHardcodedColors,
+    bottomHardcodedColorCount: bottomHardcodedColors.length,
+    bottomHardcodedColors,
     broadHostVarRemappings,
     topPrivateTokenDecls,
+    bottomPrivateTokenDecls,
     topModeInit,
+    bottomModeInit,
     topVarFollow,
+    bottomVarFollow,
     topDarkShellCheck,
     topDyeIsolation,
+    bottomDyeIsolation,
+    bottomMatrixResults,
+    bottomOverflowContrastResults,
+    bottomOverflowFunctional,
+    bottomInlineMutexNarrow,
+    bottomInlineMutexDesktop,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
@@ -3162,7 +4158,7 @@ try {
   }
 
   console.log(`Obsidian app.css: real=${obsidianCss.appCssReal} bytes=${obsidianCss.appCssBytes}`);
-  console.log(`TOC hardcoded colors: ${tocHardcodedColors.length} | Top-chrome hardcoded colors: ${topHardcodedColors.length}`);
+  console.log(`TOC hardcoded colors: ${tocHardcodedColors.length} | Top-chrome hardcoded colors: ${topHardcodedColors.length} | Bottom-capsule hardcoded colors: ${bottomHardcodedColors.length}`);
   for (const item of assertions) {
     console.log(`${item.passed ? "PASS" : "FAIL"} ${item.name}`);
     if (!item.passed) {
