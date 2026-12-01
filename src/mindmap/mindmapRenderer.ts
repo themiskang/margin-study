@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖脑图数据、卡片操作与删除确认、手写控制器和宿主界面。
- * [OUTPUT]: 提供脑图渲染器、节点菜单与键盘操作。
+ * [OUTPUT]: 提供脑图渲染器、选区操作、拖拽改挂与合并、节点新增入口。
  * [POS]: 协调脑图画布、节点选择、连线和工作区操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -49,6 +49,14 @@ const WHEEL_LINE_HEIGHT_CSS_PX = 16;
 const VIEW_OVERSCROLL_RATIO = 4;
 const MIN_VIEW_OVERSCROLL_CSS = 240;
 const VIEW_INITIAL_INSET_CSS = 52;
+const CHILD_HORIZONTAL_GAP = 60;
+const CHILD_VERTICAL_GAP = 24;
+type NodeBounds = { x: number; y: number; width: number; height: number };
+const NODE_DROP_LABEL = {
+  reparent: "设为子节点",
+  merge: "合并到此卡",
+  blocked: "不能拖到自己的子节点",
+};
 const BRANCH_APPEARANCE: Record<string, { color: string; width: number; dash?: string }> = {
   right: { color: "#4078bd", width: 2 },
   left: { color: "#c05a4a", width: 2, dash: "8 4" },
@@ -191,12 +199,22 @@ export class MindmapRenderer {
           event.stopPropagation();
           this.exitSelection();
         }
-        if (!isDeleteShortcut(event) || this.handwritingMode !== "off") return;
+        if (event.defaultPrevented || event.isComposing || this.handwritingMode !== "off") return;
         const target = event.target;
         if (!(target instanceof HTMLElement) || target.isContentEditable
           || target.closest("input,textarea,select,[role=textbox]")
           || !this.scrollEl?.contains(target)
           || target.ownerDocument.querySelector(".ms-modal-bg,.modal-container,[aria-modal=true]")) return;
+        if ((event.key === "Tab" || event.key === "Enter") && !this.connectMode && this.selectedIds.size === 1
+          && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !target.closest("button,a")) {
+          const node = this.selectedNodes()[0];
+          if (!node) return;
+          event.preventDefault(); event.stopPropagation();
+          const child = event.key === "Tab" || !node.parentId || node.id === this.options.subtreeRoot;
+          if (!event.repeat) this.addRelatedNode(node, child ? "child" : "sibling");
+          return;
+        }
+        if (!isDeleteShortcut(event)) return;
         const focusedNode = target.closest<HTMLElement>(".ms-node[data-id]")?.dataset.id;
         if (focusedNode && !this.selectedIds.has(focusedNode)) this.selectSingle(focusedNode);
         if (!this.selectedIds.size) return;
@@ -781,7 +799,7 @@ export class MindmapRenderer {
   }
 
   // ===== 节点浮动工具栏 =====
-  private buildNodeToolbar(toolbar: HTMLElement): void {
+  private buildNodeToolbar(toolbar: HTMLElement, multiple = false): void {
     clear(toolbar);
     const item = (action: string, label: string, icon: string, title: string, cb: (event: MouseEvent) => void, iconOnly = false) => {
       const b = el("button", { class: "ms-node-tb-item", title, "aria-label": label, "data-action": action, type: "button" });
@@ -796,7 +814,7 @@ export class MindmapRenderer {
       });
       return b;
     };
-    if (this.multiSelect) {
+    if (multiple) {
       toolbar.append(
         item("cut", "剪切", "scissors", "剪切选中卡片和子树", () => this.cutNodes(), true),
         item("copy", "复制", "copy", "复制选中卡片和子树", () => this.copyNodes(), true),
@@ -960,6 +978,7 @@ export class MindmapRenderer {
     const card = cardId ? this.plugin.store.getCard(cardId) : undefined;
     const item = (label: string, action: () => void, disabled = false) => menu.addItem(entry => entry.setTitle(label).setDisabled(disabled).onClick(action));
     const refresh = () => this.render();
+    if (nodes.length === 1) this.addNodeCreationItems(menu, nodes[0]);
     item("粘贴克隆", () => this.pasteNodes("clone"), !cardClipboard.fragment);
     item("粘贴引用", () => this.pasteNodes("reference"), !cardClipboard.fragment);
     item("复制卡片克隆", () => { if (!copyCardFragment(this.plugin, nodes[0].id, "clone")) new Notice("该节点没有可复制的卡片"); }, !cardId);
@@ -977,7 +996,7 @@ export class MindmapRenderer {
     item("解除合并", () => { if (card) { this.plugin.store.unmergeCard(card.id); refresh(); } }, nodes.length !== 1 || !card?.mergedCards?.length);
     item("概要", () => this.createSummary(), nodes.length < 2);
     item("重新分组", () => this.regroupNodes(), nodes.length < 2);
-    item("合并", () => this.mergeNodes(), nodes.length < 2 || !this.multiSelect);
+    item("合并", () => this.mergeNodes(), nodes.length < 2);
     item("颜色", () => cardId && openCardColorPicker(this.plugin, cardId, refresh), !cardId);
     item("标签", () => cardId && openCardTagsEditor(this.plugin, cardId, refresh), !cardId);
     item("编辑标题", () => cardId && openCardTitleEditor(this.plugin, cardId, refresh), !cardId);
@@ -1062,15 +1081,16 @@ export class MindmapRenderer {
 
   private updateNodeToolbar(): void {
     if (!this.nodeToolbarEl) return;
-    if (this.nodeToolbarEl.dataset.mode !== String(this.multiSelect)) {
-      this.nodeToolbarEl.dataset.mode = String(this.multiSelect);
-      this.buildNodeToolbar(this.nodeToolbarEl);
-    }
     const count = this.selectedIds.size;
-    this.nodeToolbarEl.style.display = this.selectionSource === "direct" && (this.multiSelect || count > 0) ? "flex" : "none";
+    const multiple = this.multiSelect || count >= 2;
+    if (this.nodeToolbarEl.dataset.mode !== String(multiple)) {
+      this.nodeToolbarEl.dataset.mode = String(multiple);
+      this.buildNodeToolbar(this.nodeToolbarEl, multiple);
+    }
+    this.nodeToolbarEl.style.display = this.selectionSource === "direct" && (multiple || count > 0) ? "flex" : "none";
     this.nodeToolbarEl.setAttribute("data-selection", String(count));
-    this.nodeToolbarEl.setAttribute("aria-label", `${this.multiSelect ? "多选" : "卡片"}操作，已选 ${count} 张卡片`);
-    this.root?.setAttribute("data-selection-mode", this.multiSelect ? "multiple" : "single");
+    this.nodeToolbarEl.setAttribute("aria-label", `${multiple ? "多选" : "卡片"}操作，已选 ${count} 张卡片`);
+    this.root?.setAttribute("data-selection-mode", multiple ? "multiple" : "single");
     this.root?.classList.toggle("is-multi-select", this.multiSelect);
     this.multiSelectBtn?.classList.toggle("is-active", this.multiSelect);
     this.multiSelectBtn?.setAttribute("aria-pressed", String(this.multiSelect));
@@ -1079,6 +1099,8 @@ export class MindmapRenderer {
         const cardId = this.selectedCardId();
         button.disabled = !cardId || !this.plugin.store.getCard(cardId);
         button.style.display = button.disabled ? "none" : "";
+      } else if (["summary", "regroup", "merge"].includes(button.dataset.action ?? "")) {
+        button.disabled = count < 2;
       } else button.disabled = button.dataset.action !== "close" && count === 0;
     }
     this.positionNodeToolbar();
@@ -1780,6 +1802,8 @@ export class MindmapRenderer {
     });
     div.addEventListener("keydown", (event) => {
       if (event.target !== div || (event.key !== " " && event.key !== "Enter")) return;
+      if (event.key === "Enter" && this.selectedIds.size === 1 && this.selectedIds.has(n.id)
+        && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return;
       event.preventDefault();
       if (this.multiSelect || event.ctrlKey || event.metaKey) this.toggleSelect(n.id);
       else {
@@ -1794,7 +1818,8 @@ export class MindmapRenderer {
     if (this.connectMode && e.pointerType === "pen" && e.button === 0 && !(e.target as HTMLElement).closest("button, a, input, textarea, [contenteditable=true]")) {
       this.startConnectDrag(e, n); return;
     }
-    if ((e.target as HTMLElement).closest("button, a, input, textarea, [contenteditable=true]") || this.multiSelect || this.connectMode || e.button !== 0 || this.finishNodeDrag) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, [contenteditable=true]") || this.multiSelect || this.connectMode
+      || this.handwritingMode !== "off" || e.button !== 0 || this.finishNodeDrag) return;
     e.preventDefault(); e.stopPropagation();
     this.dragged = false;
     const pointerId = e.pointerId, startX = e.clientX, startY = e.clientY;
@@ -1804,19 +1829,52 @@ export class MindmapRenderer {
       if (from !== n.id && to !== n.id) return [];
       const a = this.nodeEls.get(from), b = this.nodeEls.get(to);
       if (!a || !b) return [];
-      return [{ from, to, entry, sx: a.offsetLeft + a.offsetWidth, sy: a.offsetTop + a.offsetHeight / 2, tx: b.offsetLeft, ty: b.offsetTop + b.offsetHeight / 2 }];
+      return [{ from, to, entry, ...this.edgeAnchors(from, to, a, b) }];
     });
     let nextX = ox, nextY = oy;
-    let toolbarDisplay: string | null = null;
+    let branch: MindNode[] = [];
+    const branchIds = new Set<string>();
+    const badge = el("span", { class: "ms-node-drop-badge", role: "status" });
+    let highlighted: HTMLElement | undefined;
+    const dropAt = (event: PointerEvent) => {
+      const hit = div.ownerDocument.elementsFromPoint(event.clientX, event.clientY)
+        .map(element => element.closest<HTMLElement>(".ms-node[data-id]"))
+        .find(element => {
+          const id = element?.dataset.id;
+          return id && id !== n.id && this.nodeEls.get(id) === element;
+        });
+      const target = hit && this.plugin.store.getNode(hit.dataset.id!);
+      if (!hit || !target || target.canvasId !== n.canvasId) return;
+      const rect = hit.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      const center = x >= 0.22 && x <= 0.78 && y >= 0.25 && y <= 0.75;
+      const action = branchIds.has(target.id) ? "blocked" : center ? "merge" : "reparent";
+      return { hit, target, action } as const;
+    };
+    const clearDropHint = () => {
+      highlighted?.removeAttribute("data-drop-action");
+      highlighted = undefined;
+      badge.remove();
+    };
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
-      if (!this.dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) < (e.pointerType === "touch" ? 12 : 4)) return;
-      if (!this.dragged && this.nodeToolbarEl && this.nodeToolbarEl.style.display !== "none") {
-        toolbarDisplay = this.nodeToolbarEl.style.display;
-        this.nodeToolbarEl.style.display = "none";
+      if (!this.dragged) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < (e.pointerType === "touch" ? 12 : 4)) return;
+        branch = this.draggedBranch(n);
+        for (const node of branch) branchIds.add(node.id);
+        if (this.nodeToolbarEl) this.nodeToolbarEl.style.display = "none";
+        this.dragged = true;
+        div.classList.add("is-dragging");
       }
-      this.dragged = true;
-      div.classList.add("is-dragging");
+      const drop = dropAt(ev);
+      if (drop?.hit !== highlighted) clearDropHint();
+      if (drop && drop.hit.dataset.dropAction !== drop.action) {
+        highlighted = drop.hit;
+        highlighted.dataset.dropAction = drop.action;
+        badge.textContent = NODE_DROP_LABEL[drop.action];
+        highlighted.append(badge);
+      }
       nextX = ox + (ev.clientX - startX) / dragScale; nextY = oy + (ev.clientY - startY) / dragScale;
       div.style.transform = `translate(${nextX - ox}px, ${nextY - oy}px)`;
       this.handwriting?.moveTarget(n.id, n.cardId, nextX - ox, nextY - oy);
@@ -1826,32 +1884,101 @@ export class MindmapRenderer {
           const dx = nextX - ox, dy = nextY - oy;
           const sx = edge.sx + (edge.from === n.id ? dx : 0), sy = edge.sy + (edge.from === n.id ? dy : 0);
           const tx = edge.tx + (edge.to === n.id ? dx : 0), ty = edge.ty + (edge.to === n.id ? dy : 0);
-          const curve = Math.max(50, Math.abs(tx - sx) / 2);
+          const curve = edge.direction * Math.max(50, Math.abs(tx - sx) / 2);
           edge.entry.path.setAttribute("d", `M ${sx} ${sy} C ${sx + curve} ${sy}, ${tx - curve} ${ty}, ${tx} ${ty}`);
           if (edge.entry.label) { edge.entry.label.setAttribute("x", String((sx + tx) / 2)); edge.entry.label.setAttribute("y", String((sy + ty) / 2 - 4)); }
         }
       });
     };
-    const finish = (commit: boolean) => {
+    const finish = (release?: PointerEvent) => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel); window.removeEventListener("blur", blur);
       if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
       if (this.finishNodeDrag === abort) this.finishNodeDrag = null;
+      const drop = release && this.dragged ? dropAt(release) : undefined;
+      clearDropHint();
       div.classList.remove("is-dragging");
-      if (commit && this.dragged) { div.style.left = `${nextX}px`; div.style.top = `${nextY}px`; }
       div.style.transform = "";
-      if (commit && this.dragged) { this.plugin.store.moveNode(n.id, nextX, nextY); this.drawEdgesFor(n.id); }
-      else { div.style.left = `${ox}px`; div.style.top = `${oy}px`; this.drawEdgesFor(n.id); this.dragged = false; }
-      this.handwriting?.moveTarget(n.id, n.cardId, 0, 0); this.handwriting?.render();
-      if (toolbarDisplay !== null && this.nodeToolbarEl) { this.nodeToolbarEl.style.display = toolbarDisplay; this.positionNodeToolbar(); }
+      this.handwriting?.moveTarget(n.id, n.cardId, 0, 0);
+      if (this.dragged) {
+        if (release) {
+          window.setTimeout(() => { this.dragged = false; }, 0);
+          try {
+            if (drop?.action === "blocked") new Notice(NODE_DROP_LABEL.blocked);
+            else if (drop?.action === "merge") this.mergeNodes([drop.target, n]);
+            else if (drop?.action === "reparent") this.reparentDraggedBranch(branch, branchIds, drop.target);
+            else {
+              const x = ox + (release.clientX - startX) / dragScale;
+              const y = oy + (release.clientY - startY) / dragScale;
+              this.plugin.store.moveNode(n.id, x, y);
+              this.updateMovedNodes([n.id]);
+            }
+          } catch (error) { new Notice("无法移动节点：" + String(error)); }
+        } else this.dragged = false;
+        this.drawEdgesFor(n.id);
+        this.handwriting?.render();
+        this.updateNodeToolbar();
+      }
       if (this.renderAfterDrag) { this.renderAfterDrag = false; this.render(); }
     };
-    const up = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(true); };
-    const cancel = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(false); };
-    const abort = () => finish(false), blur = () => abort();
+    const up = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(ev); };
+    const cancel = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(); };
+    const abort = () => finish(), blur = () => abort();
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel); window.addEventListener("blur", blur);
     this.finishNodeDrag = abort;
+  }
+
+  private draggedBranch(root: MindNode): MindNode[] {
+    const children = new Map<string, MindNode[]>();
+    for (const node of this.scopedNodes()) {
+      if (!node.parentId) continue;
+      const siblings = children.get(node.parentId) ?? [];
+      siblings.push(node);
+      children.set(node.parentId, siblings);
+    }
+    const branch = [root];
+    for (const node of branch) branch.push(...children.get(node.id) ?? []);
+    return branch;
+  }
+
+  private nodeBounds(node: MindNode): NodeBounds {
+    const element = this.nodeEls.get(node.id);
+    return { x: node.x, y: node.y, width: element?.offsetWidth || this.currentCanvas()?.display?.cardWidth || 230,
+      height: element?.offsetHeight || 80 };
+  }
+
+  private childPosition(parent: NodeBounds, child: NodeBounds, occupied: NodeBounds[]): { x: number; y: number } {
+    return this.freeNodePosition(parent.x + parent.width + CHILD_HORIZONTAL_GAP, parent.y, child, occupied);
+  }
+
+  private freeNodePosition(x: number, y: number, child: NodeBounds, occupied: NodeBounds[]): { x: number; y: number } {
+    for (const box of [...occupied].sort((a, b) => a.y - b.y)) {
+      if (x >= box.x + box.width + CHILD_VERTICAL_GAP || x + child.width + CHILD_VERTICAL_GAP <= box.x) continue;
+      if (y >= box.y + box.height + CHILD_VERTICAL_GAP || y + child.height + CHILD_VERTICAL_GAP <= box.y) continue;
+      y = box.y + box.height + CHILD_VERTICAL_GAP;
+    }
+    return { x, y };
+  }
+
+  private reparentDraggedBranch(branch: MindNode[], branchIds: Set<string>, parent: MindNode): void {
+    const store = this.plugin.store;
+    const occupied = this.scopedNodes().filter(node => !branchIds.has(node.id) && !this.isGroupedMember(node))
+      .map(node => this.nodeBounds(node));
+    const placed = new Map([[parent.id, this.nodeBounds(parent)]]);
+    const patches = branch.map((node) => {
+      const bounds = this.nodeBounds(node);
+      const patch = this.childPosition(placed.get(node.parentId ?? "") ?? placed.get(parent.id)!, bounds, occupied);
+      const position = { ...bounds, ...patch };
+      placed.set(node.id, position);
+      occupied.push(position);
+      return { id: node.id, patch };
+    });
+    store.libraryTransaction("拖拽调整层级", () => {
+      store.reparentNode(branch[0].id, parent.id);
+      store.updateNodes(patches);
+      if (parent.collapsed) store.updateNode(parent.id, { collapsed: false });
+    });
   }
 
   private startConnectDrag(event: PointerEvent, source: MindNode, fromAnchor = false): void {
@@ -2152,11 +2279,12 @@ export class MindmapRenderer {
   }
 
   private makeEdgePath(e: Edge, a: HTMLElement, b: HTMLElement, movedId?: string, dxMove = 0, dyMove = 0): { path: SVGElement; label?: SVGElement } {
-    const sx = a.offsetLeft + a.offsetWidth + (e.from === movedId ? dxMove : 0);
-    const sy = a.offsetTop + a.offsetHeight / 2 + (e.from === movedId ? dyMove : 0);
-    const tx = b.offsetLeft + (e.to === movedId ? dxMove : 0);
-    const ty = b.offsetTop + b.offsetHeight / 2 + (e.to === movedId ? dyMove : 0);
-    const dx = Math.max(50, Math.abs(tx - sx) / 2);
+    const anchors = this.edgeAnchors(e.from, e.to, a, b);
+    const sx = anchors.sx + (e.from === movedId ? dxMove : 0);
+    const sy = anchors.sy + (e.from === movedId ? dyMove : 0);
+    const tx = anchors.tx + (e.to === movedId ? dxMove : 0);
+    const ty = anchors.ty + (e.to === movedId ? dyMove : 0);
+    const dx = anchors.direction * Math.max(50, Math.abs(tx - sx) / 2);
     // 连线颜色跟随子节点背景色；无色则用 divider
     const target = this.plugin.store.getNode(e.to), source = this.plugin.store.getNode(e.from);
     const structural = target?.parentId === e.from;
@@ -2184,6 +2312,18 @@ export class MindmapRenderer {
       label.textContent = e.label;
     }
     return { path, label };
+  }
+
+  private edgeAnchors(from: string, to: string, a: HTMLElement, b: HTMLElement) {
+    // 子节点指向父节点的已有关系沿结构线反向绘制，保留标签与原方向。
+    const reverse = this.plugin.store.getNode(from)?.parentId === to;
+    return {
+      sx: a.offsetLeft + (reverse ? 0 : a.offsetWidth),
+      sy: a.offsetTop + a.offsetHeight / 2,
+      tx: b.offsetLeft + (reverse ? b.offsetWidth : 0),
+      ty: b.offsetTop + b.offsetHeight / 2,
+      direction: reverse ? -1 : 1,
+    };
   }
 
   private drawEdges(nodes: MindNode[]): void {
@@ -2332,6 +2472,42 @@ export class MindmapRenderer {
         this.render();
       },
     });
+  }
+
+  private addRelatedNode(reference: MindNode, relation: "child" | "sibling"): void {
+    const store = this.plugin.store;
+    const anchor = store.getNode(reference.id);
+    if (!anchor || anchor.canvasId !== this.currentCanvasId()) return;
+    const parentId = relation === "child" ? anchor.id : anchor.parentId;
+    const parent = parentId ? store.getNode(parentId) : undefined;
+    const label = relation === "child" ? "新建子节点" : "新建同级节点";
+    const node: MindNode = {
+      id: uid("node"), parentId, canvasId: anchor.canvasId, docPath: anchor.docPath,
+      title: "新节点", color: anchor.color, x: 0, y: 0, collapsed: false,
+    };
+    const occupied = this.scopedNodes().filter(item => !this.isGroupedMember(item)).map(item => this.nodeBounds(item));
+    const size = this.nodeBounds(node);
+    Object.assign(node, parent
+      ? this.childPosition(this.nodeBounds(parent), size, occupied)
+      : this.freeNodePosition(anchor.x, anchor.y, size, occupied));
+    try {
+      store.libraryTransaction(label, () => {
+        store.addNode(node);
+        if (parent?.collapsed) store.updateNode(parent.id, { collapsed: false });
+      });
+    } catch (error) {
+      new Notice("无法新建节点：" + String(error));
+      return;
+    }
+    this.selectSingle(node.id);
+    this.render();
+    this.nodeEls.get(node.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    this.scrollEl?.focus({ preventScroll: true });
+  }
+
+  private addNodeCreationItems(menu: Menu, node: MindNode): void {
+    menu.addItem(item => item.setTitle("新建子节点").onClick(() => this.addRelatedNode(node, "child")));
+    menu.addItem(item => item.setTitle("新建同级节点").onClick(() => this.addRelatedNode(node, "sibling")));
   }
 
   /** 柔和分支色板（MarginNote 风格 pastel cards） */
@@ -2632,6 +2808,7 @@ export class MindmapRenderer {
       appearance.addItem(entry => entry.setTitle("标签").onClick(() => openCardTagsEditor(this.plugin, card.id, refresh)));
       appearance.showAtMouseEvent(event);
     }));
+    if (nodes.length === 1) this.addNodeCreationItems(menu, node);
     menu.addItem(item => item.setTitle("更多…").onClick(() => this.showSelectionMore(event)));
     menu.showAtMouseEvent(event);
   }
@@ -2809,10 +2986,9 @@ export class MindmapRenderer {
     });
   }
 
-  private mergeNodes(): void {
-    const nodes = this.selectedOrWarn();
-    if (!this.multiSelect || nodes.length < 2) {
-      new Notice("请进入多选模式并选中至少两张卡片");
+  private mergeNodes(nodes = this.selectedNodes()): void {
+    if (nodes.length < 2) {
+      new Notice("请选中至少两张卡片");
       return;
     }
     try {

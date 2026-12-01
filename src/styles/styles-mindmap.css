@@ -1,6 +1,6 @@
 /*
  * [INPUT]: MindmapRenderer 的画布、节点和控件类名，以及工作区的脑图选择器配色。
- * [OUTPUT]: 脑图布局、节点操作浮动栏与原生画布控件样式。
+ * [OUTPUT]: 脑图布局、节点操作浮动栏、拖拽落点提示与原生画布控件样式。
  * [POS]: 脑图视觉层；工作区样式按宿主和阅读纸覆盖选择器变量。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -85,6 +85,29 @@
 .ms-mindmap-root .ms-node:focus-visible {
   outline: 2px solid var(--ms-map-selection);
   outline-offset: 3px;
+}
+.ms-mindmap-root .ms-node.is-dragging { opacity: .55; }
+.ms-mindmap-root .ms-node[data-drop-action] {
+  outline: 2px solid var(--ms-map-drop-color);
+  outline-offset: 2px;
+  z-index: 4;
+}
+.ms-mindmap-root .ms-node[data-drop-action="reparent"] { --ms-map-drop-color: #1d5bb9; }
+.ms-mindmap-root .ms-node[data-drop-action="merge"] { --ms-map-drop-color: #6b35aa; }
+.ms-mindmap-root .ms-node[data-drop-action="blocked"] { --ms-map-drop-color: #a62531; }
+.ms-mindmap-root .ms-node-drop-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  pointer-events: none;
+  white-space: nowrap;
+  background: var(--ms-map-drop-color);
+  color: #fff;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-weight: 600;
 }
 .ms-mindmap-root.is-multi-select .ms-node { cursor: pointer; }
 .ms-mindmap-root .ms-node-header {
