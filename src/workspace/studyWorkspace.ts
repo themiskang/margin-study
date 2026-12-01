@@ -1414,9 +1414,17 @@ export class StudyWorkspaceView extends ItemView {
       for(const key of order){const item=items.find(candidate=>candidate.dataset.msTool===key);if(item&&item.parentElement===tools)tools.append(item);}
     }
     const continuous=this.reader instanceof ReaderView?this.reader.getContinuousExcerpt():null;
-    if(continuous?.active){const status=el("div",{role:"status",text:`连续摘录中 · ${continuous.count} 段`});const finish=el("button",{type:"button",text:"完成","aria-label":"完成连续摘录"});finish.addEventListener("click",()=>this.finishContinuousExcerpt());status.append(finish);primary.append(status);}
     primary.append(sceneNav,tools);
-    dock.replaceChildren(collapse,primary);
+    if(continuous?.active){
+      const status=el("div",{class:"ms-bottom-continuous-status",role:"status"});
+      status.append(el("span",{class:"ms-bottom-continuous-label",text:`连续摘录中 · ${continuous.count} 段`}));
+      const finish=el("button",{type:"button",class:"ms-bottom-continuous-finish clickable-icon",text:"完成","aria-label":"完成连续摘录"});
+      finish.addEventListener("click",()=>this.finishContinuousExcerpt());
+      status.append(finish);
+      dock.replaceChildren(status,collapse,primary);
+    }else{
+      dock.replaceChildren(collapse,primary);
+    }
   }
   private readElementBottomOffset(element: HTMLElement): number {
     const parsed = parseFloat(getComputedStyle(element).bottom);

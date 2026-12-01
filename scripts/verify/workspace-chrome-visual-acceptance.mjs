@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、styles-workspace.css、obsidian-app-css.mjs 与默认浏览器验收后端。
- * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段与 R2-UI-03 bottom-capsule 段），可选输出 JSON 报告与真实 Chromium 截图。
+ * [OUTPUT]: 执行 Batch 2 工作区铬层视觉质感常驻验收（覆盖 R2-UI-01 toc-panel 段、R2-UI-02 top-chrome 段、R2-BUG-04 脑图菜单稳态段、R2-UI-03 bottom-capsule 段与 R2-BUG-05 连续摘录状态胶囊段 B9），可选输出 JSON 报告与真实 Chromium 截图。
  * [POS]: 常驻公开验收套件 workspace-chrome-visual，防止真实 Obsidian app.css 下工作区按钮退化、硬编码色回流、对比度退化与对齐漂移。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -2488,8 +2488,20 @@ async function initWorkspace() {
       afterPressed === "true" ||
       ["text-box", "image-box", "ink-layers", "excerpt.more", "scene.more", "board", "hierarchy", "copy-move", "links", "recall-settings", "review"].includes(msTool);
 
-    // Cleanup any opened popover or nav panel
+    // Cleanup any opened popover, modal, continuous-excerpt state, or nav panel
     (view as any).dismissPopup?.();
+    if (msTool === "continuous-excerpt" && beforePressed === "false") {
+      (view.getReader() as any)?.setContinuousExcerpt?.(false);
+    }
+    if (msTool === "auto-review" && beforePressed !== null) {
+      activeCtx.plugin.store.settings.autoReview = beforePressed === "true";
+      (view as any).drawToolbar?.();
+    }
+    document.querySelectorAll(".ms-modal-bg").forEach((node) => {
+      const closeBtn = node.querySelector<HTMLButtonElement>('[aria-label="关闭"], .ms-modal-close');
+      if (closeBtn) closeBtn.click();
+      else node.remove();
+    });
     if (afterNav !== beforeNav) {
       (view as any).state.documentNavigation = beforeNav;
       (view as any).layoutChanged?.();
@@ -2710,6 +2722,346 @@ async function initWorkspace() {
       matchesActive: handle.matches(":active"),
       matchesFocusVisible: handle.matches(":focus-visible"),
       cleanView: root.classList.contains("is-clean-view"),
+    };
+  },
+
+  // ---- Segment 3B: R2-BUG-05 continuous excerpt status capsule (B9) helpers ----
+  setContinuousScenario: async (templateId: string, sceneId: string, active: boolean) => {
+    const { store, view, root, set, delta } = activeCtx;
+    document.querySelector("#test-menu")?.remove();
+    (view as any).dismissPopup?.();
+    const openMenu = root.querySelector<HTMLElement>(".ms-bottom-overflow-menu");
+    if (openMenu) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await frame();
+    }
+    root.style.removeProperty("width");
+    root.style.removeProperty("max-width");
+    root.dataset.statusBar = "full";
+    if ((view as any).isCleanView?.()) (view as any).setCleanView(false);
+    (view as any).state.bottomCollapsed = false;
+    (view as any).state.library = false;
+    (view as any).state.auxiliary = "none";
+    (view as any).state.documentNavigation = false;
+    (view as any).state.reader = true;
+    (view as any).state.mindmap = true;
+    store.setStudyInterface(set.id, "scenes");
+    store.selectStudyScene(set.id, templateId as any, sceneId as any);
+    (view as any).setRecallActive?.(false);
+    const reader = view.getReader() as ReaderView;
+    reader.setContinuousExcerptPen("text");
+    reader.setContinuousExcerpt(active);
+    (view as any).applyLayout();
+    (view as any).drawToolbar();
+    (view as any).syncBottomLayout?.();
+    root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    await frame();
+    await frame();
+    return {
+      templateId,
+      sceneId,
+      active: reader.getContinuousExcerpt().active,
+      count: reader.getContinuousExcerpt().count,
+      docPath: delta.path,
+    };
+  },
+
+  clickContinuousToggleButton: async () => {
+    const { view, root } = activeCtx;
+    const btn = root.querySelector<HTMLButtonElement>('[data-ms-tool="continuous-excerpt"]');
+    if (!btn) return { found: false };
+    btn.click();
+    await frame();
+    await frame();
+    const reader = view.getReader() as ReaderView;
+    return {
+      found: true,
+      pressed: root.querySelector<HTMLButtonElement>('[data-ms-tool="continuous-excerpt"]')?.getAttribute("aria-pressed"),
+      state: reader.getContinuousExcerpt(),
+    };
+  },
+
+  pushContinuousParagraph: async (index: number) => {
+    const { view, root, delta } = activeCtx;
+    const reader = view.getReader() as ReaderView;
+    const annController = (reader as any).annController;
+    const ann = {
+      id: "b9-cont-ann-" + index + "-" + Date.now(),
+      docPath: delta.path,
+      docKind: "pdf",
+      type: "highlight",
+      page: 1,
+      rects: [{ x: 40, y: 120 + index * 28, w: 140, h: 16 }],
+      text: "连续摘录第 " + index + " 段：罪刑法定原则明确要求法无明文规定不为罪。",
+      color: "yellow",
+      createdAt: "2026-12-01",
+    };
+    annController.pushAnnotation(ann);
+    root.querySelector(".ms-workspace-notice-layer")?.replaceChildren();
+    await frame();
+    await frame();
+    return {
+      state: reader.getContinuousExcerpt(),
+    };
+  },
+
+  inspectContinuousStatus: () => {
+    const { view, root } = activeCtx;
+    const shell = root.querySelector<HTMLElement>(".ms-bottom-capsule-shell");
+    const primary = root.querySelector<HTMLElement>(".ms-bottom-primary.ms-bottom-scenes");
+    const collapse = root.querySelector<HTMLElement>(".ms-bottom-collapse");
+    const readerHost = root.querySelector<HTMLElement>(".ms-workspace-reader-host");
+    const status =
+      shell?.querySelector<HTMLElement>('.ms-bottom-continuous-status[role="status"]') ??
+      shell?.querySelector<HTMLElement>('[role="status"]') ??
+      null;
+    const labelEl = status?.querySelector<HTMLElement>(".ms-bottom-continuous-label") ?? status;
+    const finishBtn = status?.querySelector<HTMLButtonElement>('button[aria-label="完成连续摘录"]') ?? null;
+    const contBtn = root.querySelector<HTMLButtonElement>('[data-ms-tool="continuous-excerpt"]');
+
+    const overlapArea = (a: DOMRect | null, b: DOMRect | null) => {
+      if (!a || !b || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return 0;
+      const dx = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const dy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return Number((dx * dy).toFixed(2));
+    };
+
+    const countTextLines = (container: HTMLElement | null) => {
+      if (!container) return 0;
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+      let firstTextNode: Node | null = null;
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        if ((node.textContent || "").trim().length > 0) {
+          if (node.parentElement?.closest("button")) continue;
+          firstTextNode = node;
+          break;
+        }
+      }
+      if (!firstTextNode) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(firstTextNode);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+      const lineTops: number[] = [];
+      for (const r of rects) {
+        if (!lineTops.some((t) => Math.abs(t - r.top) <= 2)) lineTops.push(r.top);
+      }
+      return lineTops.length;
+    };
+
+    const rootRect = root.getBoundingClientRect();
+    const shellRect = shell?.getBoundingClientRect() ?? null;
+    const primaryRect = primary?.getBoundingClientRect() ?? null;
+    const collapseRect = collapse?.getBoundingClientRect() ?? null;
+    const readerRect = readerHost?.getBoundingClientRect() ?? null;
+    const statusRect = status?.getBoundingClientRect() ?? null;
+    const finishRect = finishBtn?.getBoundingClientRect() ?? null;
+
+    const inShell = !!status && !!shell && shell.contains(status);
+    const inPrimary = !!status && !!primary && primary.contains(status);
+    const clipRect = inPrimary && primaryRect ? primaryRect : rootRect;
+
+    const calcClip = (r: DOMRect | null, bound: DOMRect) => {
+      if (!r) return { top: 999, bottom: 999, left: 999, right: 999 };
+      return {
+        top: Number(Math.max(0, bound.top - r.top, 0 - r.top).toFixed(2)),
+        bottom: Number(Math.max(0, r.bottom - bound.bottom, r.bottom - window.innerHeight).toFixed(2)),
+        left: Number(Math.max(0, bound.left - r.left, 0 - r.left).toFixed(2)),
+        right: Number(Math.max(0, r.right - bound.right, r.right - window.innerWidth).toFixed(2)),
+      };
+    };
+
+    const statusClip = calcClip(statusRect, clipRect);
+    const finishClipVsStatus = statusRect ? calcClip(finishRect, statusRect) : calcClip(finishRect, clipRect);
+    const finishClipVsContainer = calcClip(finishRect, clipRect);
+
+    let finishHitSelf = false;
+    let finishHitTag = "";
+    let finishCenter: { x: number; y: number } | null = null;
+    if (finishBtn && finishRect && finishRect.width > 0 && finishRect.height > 0) {
+      const cx = Math.round(finishRect.left + finishRect.width / 2);
+      const cy = Math.round(finishRect.top + finishRect.height / 2);
+      finishCenter = { x: cx, y: cy };
+      const hit = document.elementFromPoint(cx, cy);
+      finishHitSelf = !!hit && (hit === finishBtn || finishBtn.contains(hit));
+      finishHitTag = hit ? hit.tagName + (hit.className ? "." + String(hit.className).trim().split(/\\s+/).join(".") : "") : "null";
+    }
+
+    const statusCs = status ? getComputedStyle(status) : null;
+    const finishCs = finishBtn ? getComputedStyle(finishBtn) : null;
+    const statusBgParsed = statusCs ? parseColor(statusCs.backgroundColor) : null;
+    const statusVisible =
+      !!status &&
+      statusCs?.display !== "none" &&
+      statusCs?.visibility !== "hidden" &&
+      (typeof status.checkVisibility !== "function" || status.checkVisibility()) &&
+      (statusRect?.width ?? 0) > 0 &&
+      (statusRect?.height ?? 0) > 0;
+
+    const clearanceRaw = getComputedStyle(root).getPropertyValue("--ms-bottom-bar-clearance").trim();
+    const clearancePx = parseFloat(clearanceRaw) || 0;
+
+    const nav = primary?.querySelector<HTMLElement>(".ms-bottom-scene-nav") ?? null;
+    const toolKeys = [
+      "excerpt.hand",
+      "excerpt.text",
+      "excerpt.rectangle",
+      "excerpt.extend",
+      "lasso",
+      "continuous-excerpt",
+      "ink",
+      "undo",
+      "redo",
+      "title-links",
+      "block-selection",
+      "document-notebook",
+    ];
+    const toolBoxes: Record<string, any> = {};
+    for (const k of toolKeys) {
+      const btn = primary?.querySelector<HTMLElement>('[data-ms-tool="' + k + '"]:not(.is-bottom-overflowed)') ?? null;
+      if (btn && getComputedStyle(btn).display !== "none") {
+        const r = btn.getBoundingClientRect();
+        toolBoxes[k] = {
+          ...toBox(r),
+          clippedRight: primaryRect ? Number((r.right - primaryRect.right).toFixed(2)) : 0,
+        };
+      }
+    }
+
+    const reader = view.getReader() as ReaderView;
+    const labelText = labelEl ? (labelEl === status ? [...status.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent || "").join("").trim() : (labelEl.textContent || "").trim()) : "";
+
+    return {
+      readerContinuous: reader.getContinuousExcerpt(),
+      continuousBtnPressed: contBtn?.getAttribute("aria-pressed") ?? null,
+      statusPresent: !!status,
+      statusVisible,
+      hasStatusClass: !!status?.classList.contains("ms-bottom-continuous-status"),
+      hasLabelClass: !!status?.querySelector(".ms-bottom-continuous-label"),
+      inShell,
+      inPrimary,
+      labelText,
+      textLineCount: countTextLines(labelEl),
+      labelScrollOverflowX: labelEl ? labelEl.scrollWidth - labelEl.clientWidth : 0,
+      labelScrollOverflowY: labelEl ? labelEl.scrollHeight - labelEl.clientHeight : 0,
+      statusScrollOverflowX: status ? status.scrollWidth - status.clientWidth : 0,
+      statusScrollOverflowY: status ? status.scrollHeight - status.clientHeight : 0,
+      statusBox: statusRect ? toBox(statusRect) : null,
+      statusClip,
+      overlapWithCollapse: overlapArea(statusRect, collapseRect),
+      overlapWithPrimary: overlapArea(statusRect, primaryRect),
+      overlapShellWithReader: overlapArea(shellRect, readerRect),
+      clearancePx,
+      statusDarkShell: {
+        raw: statusCs?.backgroundColor || "",
+        alpha: statusBgParsed ? Number(statusBgParsed.a.toFixed(3)) : 0,
+        r: statusBgParsed ? Math.round(statusBgParsed.r) : 255,
+        g: statusBgParsed ? Math.round(statusBgParsed.g) : 255,
+        b: statusBgParsed ? Math.round(statusBgParsed.b) : 255,
+        isDark92: !!statusBgParsed && statusBgParsed.a >= 0.92 && statusBgParsed.r < 100 && statusBgParsed.g < 100 && statusBgParsed.b < 100,
+      },
+      finishBtn: finishBtn
+        ? {
+            hasFinishClass: finishBtn.classList.contains("ms-bottom-continuous-finish"),
+            hasClickableIcon: finishBtn.classList.contains("clickable-icon"),
+            box: finishRect ? toBox(finishRect) : null,
+            boxShadow: finishCs?.boxShadow || "",
+            clipVsStatus: finishClipVsStatus,
+            clipVsContainer: finishClipVsContainer,
+            hitSelf: finishHitSelf,
+            hitTag: finishHitTag,
+            center: finishCenter,
+          }
+        : null,
+      primaryBox: primaryRect ? toBox(primaryRect) : null,
+      navBox: nav ? toBox(nav.getBoundingClientRect()) : null,
+      toolBoxes,
+    };
+  },
+
+  testContinuousModeLinkage: async () => {
+    const { view, root } = activeCtx;
+    const isStatusVisible = () => {
+      const el =
+        root.querySelector<HTMLElement>('.ms-bottom-capsule-shell .ms-bottom-continuous-status[role="status"]') ??
+        root.querySelector<HTMLElement>('.ms-bottom-capsule-shell [role="status"]');
+      if (!el) return false;
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return (
+        cs.display !== "none" &&
+        cs.visibility !== "hidden" &&
+        (typeof el.checkVisibility !== "function" || el.checkVisibility()) &&
+        r.width > 0 &&
+        r.height > 0
+      );
+    };
+
+    // 1. data-collapsed="true"
+    (view as any).state.bottomCollapsed = true;
+    (view as any).drawToolbar();
+    await frame();
+    const collapsedHidden = !isStatusVisible();
+    (view as any).state.bottomCollapsed = false;
+    (view as any).drawToolbar();
+    await frame();
+    const afterCollapsedRestored = isStatusVisible();
+
+    // 2. is-clean-view
+    (view as any).setCleanView?.(true);
+    await frame();
+    const cleanViewHidden = !isStatusVisible();
+    (view as any).setCleanView?.(false);
+    await frame();
+    const afterCleanRestored = isStatusVisible();
+
+    // 3. data-status-bar="hidden"
+    root.dataset.statusBar = "hidden";
+    (view as any).syncBottomClearance?.();
+    await frame();
+    const statusBarHidden = !isStatusVisible();
+    root.dataset.statusBar = "full";
+    (view as any).syncBottomClearance?.();
+    await frame();
+    const afterStatusBarRestored = isStatusVisible();
+
+    // 4. data-inline-text-editing="true"
+    let inlineEditingHidden = false;
+    let afterInlineRestored = false;
+    const page = root.querySelector<HTMLElement>(".ms-page");
+    if (page) {
+      (view as any).readerAction("文字批注");
+      await frame();
+      const pr = page.getBoundingClientRect();
+      page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: pr.left + 90, clientY: pr.top + 90 }));
+      await frame();
+      await wait(30);
+      await frame();
+      inlineEditingHidden = root.dataset.inlineTextEditing === "true" && !isStatusVisible();
+      root.querySelector<HTMLButtonElement>(".ms-text-done")?.click();
+      await frame();
+      await frame();
+      afterInlineRestored = !("inlineTextEditing" in root.dataset) && isStatusVisible();
+    }
+
+    return {
+      collapsedHidden,
+      afterCollapsedRestored,
+      cleanViewHidden,
+      afterCleanRestored,
+      statusBarHidden,
+      afterStatusBarRestored,
+      inlineEditingHidden,
+      afterInlineRestored,
+      passed:
+        collapsedHidden &&
+        afterCollapsedRestored &&
+        cleanViewHidden &&
+        afterCleanRestored &&
+        statusBarHidden &&
+        afterStatusBarRestored &&
+        inlineEditingHidden &&
+        afterInlineRestored,
     };
   },
 };
@@ -3777,6 +4129,128 @@ try {
   await evalJson('window.__chromeApi.setTheme("light-normal")');
   await evalJson('window.__chromeApi.setReadingTheme("white")');
 
+  // ---- Permanent R2-BUG-05 Continuous Excerpt Status Capsule Guard (B9) ----
+  const b9Viewports = [
+    { key: "1512x851", w: 1512, h: 851 },
+    { key: "1280x800", w: 1280, h: 800 },
+    { key: "900x760", w: 900, h: 760 },
+    { key: "756x851", w: 756, h: 851 },
+    { key: "380x700", w: 380, h: 700 },
+  ];
+  const b9Scenarios = [
+    { key: "standard-excerpt", templateId: "standard", sceneId: "excerpt" },
+    { key: "rwr-writing", templateId: "read-write-recall", sceneId: "writing" },
+  ];
+
+  // B9-1: 5 viewports x 2 scenes single-line zero-clip & structure placement
+  const b9ViewportResults = {};
+  for (const vp of b9Viewports) {
+    await browser("set", "viewport", String(vp.w), String(vp.h));
+    b9ViewportResults[vp.key] = {};
+    for (const sc of b9Scenarios) {
+      await evalJson(`window.__chromeApi.setContinuousScenario(${JSON.stringify(sc.templateId)}, ${JSON.stringify(sc.sceneId)}, true)`);
+      const snap = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+      b9ViewportResults[vp.key][sc.key] = snap;
+      if (screenshotDir && ((vp.key === "1280x800" && sc.key === "rwr-writing") || (vp.key === "380x700" && sc.key === "standard-excerpt"))) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b9-${vp.key}-${sc.key}.png`));
+      }
+      await evalJson(`window.__chromeApi.setContinuousScenario(${JSON.stringify(sc.templateId)}, ${JSON.stringify(sc.sceneId)}, false)`);
+    }
+  }
+
+  // B9-3: Primary capsule zero right-shift across toggle (1512x851 & 1280x800, standard/excerpt)
+  const b9ShiftResults = {};
+  for (const vp of [
+    { key: "1512x851", w: 1512, h: 851 },
+    { key: "1280x800", w: 1280, h: 800 },
+  ]) {
+    await browser("set", "viewport", String(vp.w), String(vp.h));
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+    const before = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", true)');
+    const active = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+    await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+    const after = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+    b9ShiftResults[vp.key] = { before, active, after };
+  }
+
+  // B9-2 & B9-4: Real click start/finish, count 0 -> 1 -> 2, reader clearance & 4 mode linkages at 1280x800
+  await browser("set", "viewport", "1280", "800");
+  await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+  const b9ClearanceBefore = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+  const b9StartToggle = await evalJson("window.__chromeApi.clickContinuousToggleButton()");
+  const b9Count0 = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+  await evalJson("window.__chromeApi.pushContinuousParagraph(1)");
+  const b9Count1 = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+  await evalJson("window.__chromeApi.pushContinuousParagraph(2)");
+  const b9Count2 = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+  const b9ModeLinkage = await evalJson("window.__chromeApi.testContinuousModeLinkage()");
+
+  // Real Chromium mouse click on the "完成" button center
+  let b9RealClickFinish = { clicked: false, center: null, hitSelfBeforeClick: false, afterClick: null };
+  if (b9Count2?.finishBtn?.center) {
+    const c = b9Count2.finishBtn.center;
+    await browser("mouse", "move", String(c.x), String(c.y));
+    await browser("mouse", "down", "left");
+    await browser("mouse", "up", "left");
+    await browser("mouse", "move", "10", "10");
+    const afterClick = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+    b9RealClickFinish = {
+      clicked: true,
+      center: c,
+      hitSelfBeforeClick: Boolean(b9Count2.finishBtn.hitSelf),
+      afterClick,
+    };
+  }
+  const b9ClearanceAfter = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+
+  // B9-5: 3 host themes x 5 reading themes (15 combos) contrast, focus ring, real hover bg change & dark shell
+  await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", true)');
+  const b9ThemeMatrix = {};
+  for (const hostTheme of allHostThemes) {
+    for (const readingTheme of allReadingThemes) {
+      const key = `${hostTheme}/${readingTheme}`;
+      await evalJson(`window.__chromeApi.setTheme(${JSON.stringify(hostTheme)})`);
+      await evalJson(`window.__chromeApi.setReadingTheme(${JSON.stringify(readingTheme)})`);
+      await browser("mouse", "move", "10", "10");
+      await browser("eval", "document.activeElement?.blur?.()");
+      const snap = await evalJson("window.__chromeApi.inspectContinuousStatus()");
+      const labelSel = snap?.hasLabelClass ? ".ms-bottom-continuous-label" : '.ms-bottom-capsule-shell [role="status"]';
+      const finishSel = snap?.finishBtn?.hasFinishClass
+        ? ".ms-bottom-continuous-finish"
+        : '.ms-bottom-capsule-shell [role="status"] button[aria-label="完成连续摘录"]';
+      const labelContrast = await evalJson(`window.__chromeApi.measureTopSelector(${JSON.stringify(labelSel)}, 0)`);
+      const finishStates = await measureCleanPenTarget(finishSel, 0);
+      const expectDarkShell = hostTheme === "dark-low-contrast" || readingTheme === "gray" || readingTheme === "dark";
+      const darkShellOk = !expectDarkShell || Boolean(snap?.statusDarkShell?.isDark92);
+      const labelOk = Boolean(labelContrast && labelContrast.ratio >= 4.5);
+      const finishShadowOk =
+        Boolean(finishStates?.normal && finishStates.normal.boxShadow === "none") &&
+        Boolean(finishStates?.hover && finishStates.hover.boxShadow === "none") &&
+        Boolean(finishStates?.active && finishStates.active.boxShadow === "none");
+      if (
+        screenshotDir &&
+        ["light-normal/white", "dark-low-contrast/white", "high-contrast/white", "light-normal/gray", "dark-low-contrast/sepia"].includes(key)
+      ) {
+        await browser("screenshot", join(screenshotDir, `${screenshotPrefix}-b9-1280-${key.replace("/", "-")}.png`));
+      }
+      b9ThemeMatrix[key] = {
+        expectDarkShell,
+        darkShell: snap?.statusDarkShell ?? null,
+        darkShellOk,
+        labelContrast,
+        labelOk,
+        finishStates,
+        finishShadowOk,
+        passed: Boolean(snap?.hasStatusClass && darkShellOk && labelOk && finishStates?.passed && finishShadowOk),
+      };
+    }
+  }
+  await evalJson('window.__chromeApi.setContinuousScenario("standard", "excerpt", false)');
+  await evalJson('window.__chromeApi.setTheme("light-normal")');
+  await evalJson('window.__chromeApi.setReadingTheme("white")');
+  await browser("set", "viewport", "1440", "900");
+
   await evalJson("window.__chromeApi.cleanup()");
 
   // ---- Evaluate Binary Assertions (R2-UI-01) ----
@@ -4285,6 +4759,151 @@ try {
     }
   }
 
+  // ---- Evaluate Binary Assertions (R2-BUG-05: B9 continuous excerpt status capsule) ----
+  const b9Failures = [];
+  // B9-1: 5 viewports x 2 scenes single-line, zero clip, outside primary, zero overlap with collapse/primary
+  for (const vp of b9Viewports) {
+    for (const sc of b9Scenarios) {
+      const s = b9ViewportResults[vp.key]?.[sc.key];
+      const tag = `B9-1[${vp.key}/${sc.key}]`;
+      if (!s?.statusPresent || !s.statusVisible) {
+        b9Failures.push(`${tag}: continuous status missing or invisible`);
+        continue;
+      }
+      if (!s.hasStatusClass || !s.inShell || s.inPrimary) {
+        b9Failures.push(`${tag}: placement invalid (hasClass=${s.hasStatusClass}, inShell=${s.inShell}, inPrimary=${s.inPrimary})`);
+      }
+      if (s.textLineCount !== 1) {
+        b9Failures.push(`${tag}: textLineCount=${s.textLineCount} (expected 1)`);
+      }
+      if (s.labelScrollOverflowX > 1 || s.labelScrollOverflowY > 1 || s.statusScrollOverflowX > 1 || s.statusScrollOverflowY > 1) {
+        b9Failures.push(
+          `${tag}: scroll overflow label=(${s.labelScrollOverflowX},${s.labelScrollOverflowY}) status=(${s.statusScrollOverflowX},${s.statusScrollOverflowY})`,
+        );
+      }
+      if (s.statusClip.top > 0 || s.statusClip.bottom > 0 || s.statusClip.left > 0 || s.statusClip.right > 0) {
+        b9Failures.push(`${tag}: status clipped ${JSON.stringify(s.statusClip)}`);
+      }
+      if (s.overlapWithCollapse > 0 || s.overlapWithPrimary > 0) {
+        b9Failures.push(`${tag}: overlap collapse=${s.overlapWithCollapse} primary=${s.overlapWithPrimary}`);
+      }
+    }
+  }
+  // B9-2: Finish button geometry, hitSelf, real count 0->1->2 & real mouse click finish
+  for (const [stepName, snap, expectedCount] of [
+    ["count0", b9Count0, 0],
+    ["count1", b9Count1, 1],
+    ["count2", b9Count2, 2],
+  ]) {
+    const tag = `B9-2[${stepName}]`;
+    const expectedLabel = `连续摘录中 · ${expectedCount} 段`;
+    if (snap?.labelText !== expectedLabel) {
+      b9Failures.push(`${tag}: labelText="${snap?.labelText}" (expected "${expectedLabel}")`);
+    }
+    if (snap?.textLineCount !== 1) {
+      b9Failures.push(`${tag}: textLineCount=${snap?.textLineCount} (expected 1)`);
+    }
+    const fb = snap?.finishBtn;
+    if (!fb) {
+      b9Failures.push(`${tag}: missing finish button`);
+    } else {
+      if (!fb.hasFinishClass || !fb.hasClickableIcon) {
+        b9Failures.push(`${tag}: finish classes missing (finish=${fb.hasFinishClass}, clickable=${fb.hasClickableIcon})`);
+      }
+      if (!fb.box || fb.box.height < 28 || fb.box.width < 44) {
+        b9Failures.push(`${tag}: finish size=${fb.box?.width}x${fb.box?.height} (expected >=44x28)`);
+      }
+      if (fb.boxShadow !== "none") {
+        b9Failures.push(`${tag}: finish boxShadow="${fb.boxShadow}" (expected none)`);
+      }
+      if (
+        fb.clipVsStatus.top > 0 ||
+        fb.clipVsStatus.bottom > 0 ||
+        fb.clipVsStatus.left > 0 ||
+        fb.clipVsStatus.right > 0 ||
+        fb.clipVsContainer.top > 0 ||
+        fb.clipVsContainer.bottom > 0 ||
+        fb.clipVsContainer.left > 0 ||
+        fb.clipVsContainer.right > 0
+      ) {
+        b9Failures.push(`${tag}: finish clipped vsStatus=${JSON.stringify(fb.clipVsStatus)} vsContainer=${JSON.stringify(fb.clipVsContainer)}`);
+      }
+      if (!fb.hitSelf) {
+        b9Failures.push(`${tag}: finishBtn.hitSelf=false (hitTag=${fb.hitTag})`);
+      }
+    }
+  }
+  if (!b9StartToggle?.found || b9StartToggle.pressed !== "true") {
+    b9Failures.push(`B9-2[start]: toggle failed ${JSON.stringify(b9StartToggle)}`);
+  }
+  if (
+    !b9RealClickFinish.clicked ||
+    !b9RealClickFinish.hitSelfBeforeClick ||
+    b9RealClickFinish.afterClick?.readerContinuous?.active !== false ||
+    b9RealClickFinish.afterClick?.continuousBtnPressed !== "false" ||
+    b9RealClickFinish.afterClick?.statusPresent !== false
+  ) {
+    b9Failures.push(`B9-2[finish-click]: real click did not exit continuous excerpt (${JSON.stringify(b9RealClickFinish)})`);
+  }
+  // B9-3: Primary capsule zero right-shift (<= 0.5px) & document-notebook clippedRight <= 0
+  const maxBoxDiff = (a, b) => {
+    if (!a || !b) return 999;
+    return Number(
+      Math.max(
+        Math.abs(a.left - b.left),
+        Math.abs(a.top - b.top),
+        Math.abs(a.right - b.right),
+        Math.abs(a.bottom - b.bottom),
+        Math.abs(a.width - b.width),
+        Math.abs(a.height - b.height),
+      ).toFixed(2),
+    );
+  };
+  for (const [vpKey, pair] of Object.entries(b9ShiftResults)) {
+    const tag = `B9-3[${vpKey}]`;
+    const primaryShift = maxBoxDiff(pair.before?.primaryBox, pair.active?.primaryBox);
+    const navShift = maxBoxDiff(pair.before?.navBox, pair.active?.navBox);
+    const restoreShift = maxBoxDiff(pair.before?.primaryBox, pair.after?.primaryBox);
+    if (primaryShift > 0.5 || navShift > 0.5 || restoreShift > 0.5) {
+      b9Failures.push(`${tag}: primaryShift=${primaryShift} navShift=${navShift} restoreShift=${restoreShift} (max 0.5px)`);
+    }
+    for (const [toolKey, beforeBox] of Object.entries(pair.before?.toolBoxes ?? {})) {
+      const activeBox = pair.active?.toolBoxes?.[toolKey];
+      const delta = maxBoxDiff(beforeBox, activeBox);
+      if (delta > 0.5) {
+        b9Failures.push(`${tag}: tool ${toolKey} shifted by ${delta}px (>0.5px)`);
+      }
+    }
+    const docNb = pair.active?.toolBoxes?.["document-notebook"];
+    if (!docNb || docNb.clippedRight > 0) {
+      b9Failures.push(`${tag}: document-notebook clippedRight=${docNb?.clippedRight} (expected <=0)`);
+    }
+  }
+  // B9-4: Reader clearance auto-lift & 4 mode linkages
+  if (
+    !(b9Count0?.clearancePx > b9ClearanceBefore?.clearancePx) ||
+    b9Count0?.overlapShellWithReader !== 0 ||
+    b9ClearanceAfter?.clearancePx !== b9ClearanceBefore?.clearancePx
+  ) {
+    b9Failures.push(
+      `B9-4[clearance]: before=${b9ClearanceBefore?.clearancePx} active=${b9Count0?.clearancePx} after=${b9ClearanceAfter?.clearancePx} overlap=${b9Count0?.overlapShellWithReader}`,
+    );
+  }
+  if (!b9ModeLinkage?.passed) {
+    b9Failures.push(`B9-4[mode-linkage]: ${JSON.stringify(b9ModeLinkage)}`);
+  }
+  // B9-5: 15 host x reading themes contrast, focus ring, hover bg change & dark shell
+  if (!obsidianCss.appCssReal && process.platform === "darwin") {
+    b9Failures.push(`B9-5[app.css]: expected real Obsidian app.css`);
+  }
+  for (const [key, res] of Object.entries(b9ThemeMatrix)) {
+    if (!res?.passed) {
+      b9Failures.push(
+        `B9-5[${key}]: darkOk=${res?.darkShellOk}(${JSON.stringify(res?.darkShell)}) label=${res?.labelContrast?.ratio} finish(n=${res?.finishStates?.normal?.ratio},h=${res?.finishStates?.hover?.ratio},chg=${res?.finishStates?.hoverBgChanged},a=${res?.finishStates?.active?.ratio},f=${res?.finishStates?.focusVisible?.ratio},ring=${res?.finishStates?.focusVisible?.outlineRatio},fv=${res?.finishStates?.focusVisible?.matchesFocusVisible},sh=${res?.finishShadowOk})`,
+      );
+    }
+  }
+
   const assertions = [
     {
       name: "R2-UI-01 A1: TOC row buttons defeat host button:not(.clickable-icon) (transparent normal, no shadow, clickable-icon, hover feedback)",
@@ -4440,6 +5059,24 @@ try {
       passed: b8Failures.length === 0,
       details: { failures: b8Failures, bottomHighContrastGrayTabs },
     },
+    {
+      name: "R2-BUG-05 B9: Continuous excerpt status capsule (5 viewports x 2 scenes single-line 0-clip, clickable finish & count 0->1->2, 0 primary shift, clearance & 4 modes, 15-theme real app.css contrast)",
+      passed: b9Failures.length === 0,
+      details: {
+        failures: b9Failures,
+        b9ViewportResults,
+        b9ShiftResults,
+        b9StartToggle,
+        b9Count0,
+        b9Count1,
+        b9Count2,
+        b9RealClickFinish,
+        b9ClearanceBefore: b9ClearanceBefore?.clearancePx,
+        b9ClearanceActive: b9Count0?.clearancePx,
+        b9ClearanceAfter: b9ClearanceAfter?.clearancePx,
+        b9ModeLinkage,
+      },
+    },
   ];
 
   const fullReport = {
@@ -4473,6 +5110,17 @@ try {
     bottomCleanPenResults,
     bottomCleanHandleResults,
     bottomHighContrastGrayTabs,
+    b9ViewportResults,
+    b9ShiftResults,
+    b9StartToggle,
+    b9Count0,
+    b9Count1,
+    b9Count2,
+    b9RealClickFinish,
+    b9ClearanceBefore,
+    b9ClearanceAfter,
+    b9ModeLinkage,
+    b9ThemeMatrix,
     topZeroOcclusion,
     sceneDestNoHijack,
     sceneBodyInteraction,
