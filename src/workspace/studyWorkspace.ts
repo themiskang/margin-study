@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、本地文档选择器与浮动输入框守卫。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调工作区导航、菜单和辅助面板。专注时移动视图并提供退出按钮。底栏测量提供阅读区与分栏净空。
+ * [POS]: 协调工作区导航、菜单和辅助面板。先应用分栏再挂载阅读器，供 PDF 测量初次适配的宽度。专注时移动视图并提供退出按钮。底栏测量提供阅读区与分栏净空。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -497,11 +497,10 @@ export class StudyWorkspaceView extends ItemView {
       if (this.closed) throw new Error("学习工作区已关闭");
       let tab = this.state.tabs.find(tab => tab.path === file.path);
       if (!tab) { tab = { path: file.path }; this.state.tabs.push(tab); }
-      // Host layout snapshots can populate tab.state while the new reader loads.
-      // Only a state that existed before loading represents a saved user zoom.
       const restoredTabState = tab.state;
       tab.documentId ??= this.plugin.store.registerDocument(file.path)?.id;
       this.state.activePath = file.path; this.state.reader = true; this.linkedCard = null;
+      this.applyLayout();
       this.readerHost.replaceChildren(el("p", { class: "ms-workspace-loading", text: "正在打开 " + file.name + "…" }));
       const reader = ["pdf", "msref"].includes(file.extension.toLowerCase()) ? new ReaderView(this.leaf, this.plugin)
         : file.extension.toLowerCase() === "docx" ? new WordReaderView(this.leaf, this.plugin) : new DocumentReaderView(this.leaf, this.plugin);
@@ -521,8 +520,7 @@ export class StudyWorkspaceView extends ItemView {
         this.plugin.activeReader = reader; this.plugin.store.registerDocument(file.path);
         const canvas = this.plugin.store.canvases.find(canvas => canvas.id === this.plugin.store.activeCanvasId);
         if (canvas && canvas.lastDocumentPath !== file.path) { canvas.lastDocumentPath = file.path; this.plugin.store.save(); }
-        this.applyLayout(); this.drawTabs(); this.drawLibrary();
-        if (reader instanceof ReaderView && !restoredTabState) await reader.fitWidth();
+        this.drawTabs(); this.drawLibrary();
         reader.setRecallHintProvider?.(this.recallHintProvider);
         this.recallSettingsSetId = null;
         this.restoreRecallSettings();
@@ -742,14 +740,12 @@ export class StudyWorkspaceView extends ItemView {
   }
   private toggleDocumentNavigation(tab?: DocumentNavigationTab): void {
     if (!this.reader) { this.chooseDocument(); return; }
-    const fitted = this.reader instanceof ReaderView && this.reader.isFittedToWidth();
     this.dismissPopup();
     if (tab) {
       this.state.documentNavigationTab = tab;
       this.state.documentNavigation = true;
     } else this.state.documentNavigation = !this.state.documentNavigation;
     this.syncDocumentNavigation();
-    if (fitted && this.reader instanceof ReaderView) this.reader.fitWidth();
     this.drawToolbar(); this.saveLayout();
   }
   private scheduleRefresh(): void {

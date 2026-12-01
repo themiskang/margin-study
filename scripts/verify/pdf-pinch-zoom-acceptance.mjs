@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 ReaderView、StudyWorkspaceView、PenController、Store、样式表与 ego-harness 浏览器后端，零私有夹具依赖。
- * [OUTPUT]: 执行 PZ-01~PZ-07（含缩放无白闪 ~60Hz 采样）与原生 CDP 触控冒烟验收；若设置 MARGINSTUDY_EVIDENCE_DIR 则落盘带 head/generatedAt 的证据 JSON。
+ * [OUTPUT]: 执行 PZ-01~PZ-10、无白闪采样和原生 CDP 触控与失焦验收。可将证据写到 MARGINSTUDY_EVIDENCE_DIR。
  * [POS]: 公开浏览器验收套件 pdf-pinch-zoom，验证 PDF 双指缩放、两阶段提交、无白闪双缓冲、锚点保持、手写/套索零副作用、三指安全、旋转页/双页/简洁态与折叠页/批注保真。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -974,6 +974,11 @@ let q3bCtx: { view: ReaderView; store: Store; blurEvents: boolean[]; undoBefore:
     previewsAfterBlur: document.querySelectorAll(".ms-pen-preview").length,
     undoAfterBlur: (q3bCtx.view as any).annController.editUndo.length,
   };
+};
+(window as any).startQ3bBlurObservation = () => {
+  if (!q3bCtx) throw new Error("No q3bCtx");
+  q3bCtx.blurEvents.length = 0;
+  return document.querySelectorAll(".ms-pen-preview").length;
 };
 (window as any).finishQ3bTrustedBlur = async (afterBlur: any) => {
   if (!q3bCtx) throw new Error("No q3bCtx");
@@ -2285,16 +2290,23 @@ try {
         if (++openCount < 2) return;
         let createdTargetId = null;
         try {
+          await sendOn(browserWs, "Target.activateTarget", { targetId: target.id });
           await sendOn(ws, "Input.dispatchMouseEvent", { type: "mousePressed", x: q3bPos.x, y: q3bPos.y, button: "left", clickCount: 1, pointerType: "pen" });
           await sendOn(ws, "Input.dispatchMouseEvent", { type: "mouseMoved", x: q3bPos.x + 50, y: q3bPos.y + 30, button: "left", buttons: 1, pointerType: "pen" });
           await new Promise(r => setTimeout(r, 30));
+          const beforeBlur = await sendOn(ws, "Runtime.evaluate", { expression: "window.startQ3bBlurObservation()", returnByValue: true });
+          if (!(beforeBlur?.result?.value > 0)) throw new Error("Q3b pen stroke did not start before window blur");
           // Trigger genuine trusted window.blur by creating & activating another tab via browser CDP
           const created = await sendOn(browserWs, "Target.createTarget", { url: "about:blank" });
           createdTargetId = created.targetId;
           await sendOn(browserWs, "Target.activateTarget", { targetId: createdTargetId });
-          await new Promise(r => setTimeout(r, 60));
-          const evalRes = await sendOn(ws, "Runtime.evaluate", { expression: "window.checkQ3bAfterBlur()", returnByValue: true });
-          q3bAfterBlur = evalRes?.result?.value;
+          const blurDeadline = Date.now() + 1000;
+          do {
+            const observed = await sendOn(ws, "Runtime.evaluate", { expression: "window.checkQ3bAfterBlur()", returnByValue: true });
+            q3bAfterBlur = observed?.result?.value;
+            if (q3bAfterBlur?.blurEvents.includes(true)) break;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          } while (Date.now() < blurDeadline);
           // Close the extra tab, reactivate main page, then send trusted pointerup
           await sendOn(browserWs, "Target.closeTarget", { targetId: createdTargetId });
           createdTargetId = null;

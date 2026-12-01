@@ -2,7 +2,7 @@
 
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
-- `readerView.ts` 挂载 PDF 阅读器，协调文档显示偏好、页面和留白生命周期。
+- `readerView.ts` 挂载 PDF 阅读器。管理逐标签缩放，测量窗格宽度并协调页面和留白生命周期。
 - `pdfjs.ts` 按安装目录惰性读取 PDF Worker。诊断安装错误并允许重试。CSP 拦截原生 Worker 时隔离执行。
 - `cmaps.json` 为离线 PDF worker 提供 CMap 和字体。
 - `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到独立页面层。

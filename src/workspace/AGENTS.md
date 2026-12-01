@@ -2,7 +2,7 @@
 
 > L2 | Parent: ../../AGENTS.md
 
-- `studyWorkspace.ts` 组装学习集视图与菜单。维护专注态退出、顶栏滚动状态和分栏净空。
+- `studyWorkspace.ts` 组装学习集视图与菜单。应用分栏后挂载阅读器。维护专注态退出、顶栏滚动状态和分栏净空。
 - `bottomToolbarOverflow.ts` 测量底栏溢出与阅读区净空，并连接工具溢出菜单。
 - `documentNavigation.ts` 提供阅读器导航、原文定位和文档卡片菜单。卡片删除通过学习库历史撤销。
 - `hostSidebars.ts` 追踪活动学习集页签。激活时隐藏 Claudian 浮动输入框，侧栏开合由宿主保留。

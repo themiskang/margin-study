@@ -27,6 +27,7 @@ const automatedSuites=[
   ["ego-harness-parity","scripts/verify/ego-harness-parity-acceptance.mjs"],
   ["pdf-save","scripts/verify/pdf-save-acceptance.mjs"],
   ["pdf-pinch-zoom","scripts/verify/pdf-pinch-zoom-acceptance.mjs"],
+  ["pdf-wheel-zoom-and-initial-fit","scripts/verify/pdf-wheel-zoom-and-initial-fit-acceptance.mjs"],
   ["pdf-render-cache","scripts/verify/pdf-render-cache-acceptance.mjs"],
   ["pdf-hw-eraser","src/pdf/hw-eraser-acceptance.mjs"],
   ["word-hw-eraser","src/word/hw-eraser-acceptance.mjs"],
@@ -167,6 +168,7 @@ const STAGE1_SERIAL_SUITES=new Set([
 const BROWSER_SUITES=new Set([
   "ego-harness-parity",
   "pdf-pinch-zoom",
+  "pdf-wheel-zoom-and-initial-fit",
   "pdf-render-cache",
   "pdf-hw-eraser",
   "word-hw-eraser",

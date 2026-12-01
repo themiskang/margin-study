@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 阅读器合成宿主提供文档、插件与断言。
+ * [OUTPUT]: 验证阅读器交互、位置恢复与标签缩放。
+ * [POS]: 阅读器验收的交互场景组。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { ReaderView } from '__PROJECT__/src/pdf/readerView';
 
 export async function runReaderAcceptance({test,assert,wait,plugin,add,app}:any){
@@ -136,6 +142,6 @@ export async function runReaderAcceptance({test,assert,wait,plugin,add,app}:any)
    assert(reopenedA.getScale()===.65&&reopenedB.getScale()===2.2,'tab reopening used global last scale');assert(reopenedA.getPageRecord(1).canvas.width===390&&reopenedB.getPageRecord(1).canvas.width===1320,'restored scale not rendered');assert(p.store.settings.scale===3.4,'restoring a tab overwrote the default scale');
    await reopenedA.setState({...stateB,scale:1.1});assert(reopenedA.getFilePath()==='scale-b.pdf'&&reopenedA.getScale()===1.1,'loaded view did not apply state scale');for(const scale of [undefined,NaN,Infinity,.2,5,'2']){await reopenedA.setState({filePath:'scale-b.pdf',scale});assert(reopenedA.getScale()===1.1,'invalid or absent scale changed legacy behavior');}
   }finally{await reopenedA.onClose();await reopenedB.onClose();}
-  const legacy:any=new ReaderView({app} as any,p);await legacy.setState({filePath:'scale-a.pdf'});await legacy.onOpen();try{assert(legacy.getScale()===3.4,'old state stopped using existing default');}finally{await legacy.onClose();}
+  const legacy:any=new ReaderView({app} as any,p);await legacy.setState({filePath:'scale-a.pdf'});await legacy.onOpen();try{assert(legacy.getScale()<=1.5&&p.store.settings.scale===3.4,'old state without a scale did not fit independently of the default');}finally{await legacy.onClose();}
  });
 }

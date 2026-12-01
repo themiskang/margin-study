@@ -5,6 +5,7 @@
 - `fixtures.mjs` 解析公开夹具和私有证据路径。缺失私有夹具时返回跳过标记，严格模式下报错。
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
 - `card-delete-and-node-menu-acceptance.mjs` 运行 FB-04 合成宿主验收。核对列表与脑图删除、合并保护和单次撤销。
+- `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。
 - `browser-backend.mjs` 唯一浏览器后端与可执行文件解析单源（`resolveBrowserExecutable` / `resolveBrowserBackend` / `isEgoBrowserBackend` / `resolveBrowserBinaryName`）。公开门禁需要 `ego-browser` 或 `agent-browser`：默认优先使用 `ego-browser`，未安装时自动回退 `agent-browser` 并在 stderr 输出 WARN；显式 `MARGINSTUDY_BROWSER=ego` 缺失或两者均缺失时明确报错退出；CI（`.github/workflows/ci.yml`）显式设置 `MARGINSTUDY_BROWSER=agent-browser` 保证行为确定。
 - `ego-harness.mjs` 统一隔离浏览器会话与命令接口（默认 `ego-browser`，`MARGINSTUDY_BROWSER=agent-browser` 回退；含 `resolveBrowserExecutable`、会话级持久 `ego-browser nodejs` 单进程桥接、DPR=1/light/focus 仿真与全命令兼容层）。
@@ -28,12 +29,12 @@
 - `reference-opacity-guard.mjs` 基于 TypeScript AST 与 CSS 规则扫描，强制参考层 `0.35` 双轨校验（递归 `calc()` 规范化数值 + 精确形态白名单 + 生产者侧 token 常量引用），基线精确等于 `4`（1 TS 常量 + 2 CSS 回退 + 1 定义点），其余形态、不可判定 `calc()` 或基线计数偏离即 FAIL 并报 `文件:行号`。
 - `yan-r2-r10-surfaces-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10a / YAN-01），覆盖 R2–R10 九面三视口（R8 追加 380×700）基线几何、专属控件命中与零重叠、R4/R5 菜单契约、简洁态往返零残留与 R9/R10 防溢出。
 - `anchor-lifecycle-navigation-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-10b），在 1200×800 与真实 PDF.js Worker 下验证跨页折叠回跳、改名移目录多源/分块/非默认本回跳、工作区冷重开回跳与缺源离线保护及双路恢复重锚。
-- `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控冒烟。
+- `pdf-pinch-zoom-acceptance.mjs` 零私有夹具公开浏览器套件，验证 PDF 双指缩放两阶段提交、无白闪双缓冲（PZ-07）、4×2 内存硬预算矩阵（PZ-08）、逐像素对账与三种分配失败负向注入（PZ-09）、跨页驱逐先释放后销账/可读性下限/≤500ms 空闲自动升级（PZ-10）、锚点保持、手写/套索零副作用、三指安全与 CDP 触控和可信失焦。
 - `startup-behavior-acceptance.mjs` 提供公开启动行为套件（A1–A5）。验证冷启、恢复、主动入口、宿主栏与每日备份。
 - `startup-host-chrome.mjs` 驱动 A4 的浏览器点击、宿主栏与窗口控件命中检查。
 - `startup-host-chrome.txt` 提供 Windows 与 macOS 宿主壳，读取激活工作区、标题区与专注退出状态。
 - `startup-host-chrome.css` 模拟 macOS 原生交通灯。无本机 Obsidian 时补足宿主外壳几何。
-- `reader-goto-race-acceptance.mjs` 零私有夹具公开浏览器套件（GAP-READER-GOTO-01 瞬时定位版），验证连续模式跳页开目录防丢页码（B1）、瞬时定位下竖向/非竖向输入稳定落位与锚定保持（B2/B3）、跨页滚动 1 帧同步与键盘连击逐帧页码一致（B4）、10 轮 `releaseReader()` 与独立 `unload()` 监听器归零（B5）。
+- `reader-goto-race-acceptance.mjs` 验证连续模式跳页与分栏适配（B1）、滚动定位和非导航输入锚定（B2/B3，含输入框内 Ctrl+滚轮）、跨页滚动与键盘连击逐帧页码一致（B4）、卸载时监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 使用公开夹具验证学习集主页外观与交互（OPT-UI-HOME-01）。加载宿主样式验证窄窗导航首屏可见与点击（A4d），并输出三种桌面视口的计算几何供基线比对。
 - `html-highlight-contrast-acceptance.mjs` 加载宿主与阅读主题，对正文高亮采样截图像素。验证旧内联背景、自定义颜色、忆模式和参考笔记本覆盖层。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。
