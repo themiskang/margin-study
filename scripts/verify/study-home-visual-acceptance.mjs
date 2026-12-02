@@ -676,8 +676,11 @@ async function createHomeHarness() {
 (window as any).setupVisualScene = async (
   presetName: string,
   section: "学习集" | "卡组" | "资料库" = "学习集",
-  opts: { openSearch?: boolean; readingTheme?: string } = {},
+  opts: { openSearch?: boolean; readingTheme?: string; ribbonWidthPx?: number } = {},
 ) => {
+  const fixtures = document.getElementById("fixtures")!;
+  fixtures.style.marginLeft = opts.ribbonWidthPx ? opts.ribbonWidthPx + "px" : "";
+  fixtures.style.width = opts.ribbonWidthPx ? \`calc(100vw - \${opts.ribbonWidthPx}px)\` : "";
   const h = await createHomeHarness();
   applyObsidianTheme(presetName, h.plugin);
   if (opts.readingTheme) {
@@ -957,6 +960,8 @@ let trustedNavigationClick: string | undefined;
   const homeRect = home.getBoundingClientRect();
   const left = Math.max(0, homeRect.left + home.clientLeft, rect.left + nav.clientLeft);
   const right = Math.min(innerWidth, homeRect.left + home.clientLeft + home.clientWidth, rect.left + nav.clientLeft + nav.clientWidth);
+  const top = Math.max(0, homeRect.top, rect.top);
+  const bottom = Math.min(innerHeight, homeRect.bottom, rect.bottom);
   const buttons = [...nav.querySelectorAll("button")].filter((button) => button.getClientRects().length).map((button) => {
     const bounds = button.getBoundingClientRect();
     const range = document.createRange();
@@ -972,11 +977,26 @@ let trustedNavigationClick: string | undefined;
     return {
       section: button.dataset.homeSectionButton, label: button.getAttribute("aria-label"),
       bounds: bounds.toJSON(), leftClip, rightClip, textFits, hit: !!center && button.contains(center),
+      verticallyClipped: bounds.top < top || bounds.bottom > bottom,
       ...navigationButtonStyle(button),
     };
   });
+  const workspace = home.closest(".ms-study-workspace")!.getBoundingClientRect();
+  const rowCount = (items: typeof buttons) => new Set(items.map(({ bounds }) => Math.round(bounds.top))).size;
+  const sectionButtons = buttons.filter(({ section }) => section);
+  let maxButtonOverlap = 0;
+  for (const [index, { bounds: a }] of buttons.entries()) {
+    for (const { bounds: b } of buttons.slice(index + 1)) {
+      const width = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const height = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      maxButtonOverlap = Math.max(maxButtonOverlap, width * height);
+    }
+  }
   return {
     viewport: [innerWidth, innerHeight],
+    workspaceLeft: workspace.left, workspaceWidth: workspace.width,
+    rv08Rows: rowCount(buttons.filter(({ section, label }) => section || label === "消息" || label === "引导")),
+    sectionRowCount: rowCount(sectionButtons), maxButtonOverlap,
     hostCssEnabled: !(document.getElementById("obsidian-host-css") as HTMLLinkElement).disabled,
     hostVariableOverrides: [...document.body.style].filter((name) => name.startsWith("--")),
     navHeight: rect.height, navClientWidth: nav.clientWidth, navScrollWidth: nav.scrollWidth,
@@ -1502,11 +1522,11 @@ try {
     const navigationViewports = [];
     const navigationSections = ["学习集", "卡组", "资料库"];
     const maxNarrowHomeHeight = Math.round(700 * 1.2);
-    for (const [w, h] of [[380, 700], [320, 568]]) {
+    for (const [w, h, ribbonWidthPx = 0] of [[380, 700], [320, 568], [320, 640, 43]]) {
       await browser("set", "viewport", String(w), String(h), "1");
       await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features: [{ name: "prefers-reduced-motion", value: "reduce" }] }));
       for (const theme of ["light-normal", "dark-normal"]) {
-        await browser("eval", `window.setupVisualScene(${JSON.stringify(theme)})`);
+        await browser("eval", `window.setupVisualScene(${JSON.stringify(theme)}, "学习集", { ribbonWidthPx: ${ribbonWidthPx} })`);
         await browser("hover", ".ms-study-home-brand");
         const layout = JSON.parse((await browser("eval", "window.measureHomeNavigation()")).stdout);
         const sectionSelector = (section) => `[data-home-section-button="${section}"]`;
@@ -1548,14 +1568,19 @@ try {
           hoverChecks.length === 7 && hoverChecks.every((b) => b.hover && b.changed && b.contrast >= b.minContrast) &&
           active?.active && active.contrast >= active.minContrast && focus?.focusVisible && focus.focusContrast >= 3
         );
+        const ribbonLayoutPass = ribbonWidthPx === 0 || (
+          layout.workspaceLeft === ribbonWidthPx && layout.workspaceWidth === w - ribbonWidthPx &&
+          layout.rv08Rows === 2 && layout.sectionRowCount === 1 && layout.maxButtonOverlap === 0 &&
+          layout.buttons.every((b) => !b.verticallyClipped)
+        );
         const ok = layout.viewport[0] === w && layout.viewport[1] === h && layout.hostCssEnabled &&
           layout.hostVariableOverrides.length === 0 && layout.navHeight <= 80 &&
           layout.navScrollWidth === layout.navClientWidth &&
           layout.buttons.length === 8 && layout.buttons.every((b) => b.leftClip === 0 && b.rightClip === 0 && b.textFits && b.hit &&
-            b.contrast >= b.minContrast && b.transitionDisabled) && interactionStylesPass &&
+            b.contrast >= b.minContrast && b.transitionDisabled) && interactionStylesPass && ribbonLayoutPass &&
           sections.every((s) => s.trustedClick && s.sectionSelected && s.pageOverflowX === 0 &&
             s.stacked.length === 0 && s.scrollHeight <= maxNarrowHomeHeight);
-        navigationViewports.push({ theme, ...layout, sections, hoverChecks, active, focus, ok });
+        navigationViewports.push({ theme, ribbonWidthPx, ...layout, sections, hoverChecks, active, focus, ok });
       }
     }
     await browser("cdp", "Emulation.setEmulatedMedia", JSON.stringify({ features: [] }));
