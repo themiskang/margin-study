@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 真实 Store、MindmapRenderer 与合成 Obsidian 宿主。
- * [OUTPUT]: 从界面操作观察脑图结构、位置、提示与单步撤销。
+ * [OUTPUT]: 从界面操作验证脑图结构、自动落位、自由坐标持久化与撤销。
  * [POS]: FB-05 浏览器场景，使用公开内存数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -36,12 +36,21 @@ const menu = () => element("#test-menu");
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 async function fresh() {
-  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: { exists: async () => false } } };
-  const store = new Store({
+  const files = new Map<string, string>();
+  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: {
+    exists: async (path: string) => files.has(path),
+    mkdir: async (path: string) => { files.set(path, ""); },
+    read: async (path: string) => files.get(path),
+    write: async (path: string, data: string) => { files.set(path, data); },
+    remove: async (path: string) => { files.delete(path); },
+  } } };
+  let disk = {};
+  const adapter = {
     app,
-    loadData: async () => ({}),
-    saveData: async () => {},
-  } as any);
+    loadData: async () => structuredClone(disk),
+    saveData: async (data: unknown) => { disk = structuredClone(data as object); },
+  };
+  const store = new Store(adapter as any);
   await store.load();
   store.createStudySet("FB-05");
   const canvasId = store.activeCanvasId!;
@@ -65,7 +74,15 @@ async function fresh() {
     assert(store.undoLibraryChange(), "没有可撤销的操作");
     assert(snapshot() === before, "单次撤销未完整恢复库状态");
   }
-  return { store, map, undo, unchanged: () => snapshot() === before && store.getLibraryHistoryState().revision === revision };
+  return { store, map, undo, async reopen() {
+    await store.flush();
+    const reloaded = new Store(adapter as any);
+    await reloaded.load();
+    const renderer = new MindmapRenderer({ app, store: reloaded, refreshSidebar() {}, refreshMindmap() {} } as any);
+    renderer.mount(host);
+    await frame();
+    return { store: reloaded, map: renderer };
+  }, unchanged: () => snapshot() === before && store.getLibraryHistoryState().revision === revision };
 }
 
 function select(id: string, modifiers: MouseEventInit = {}) {
@@ -247,6 +264,60 @@ checks.push(["输入框、弹窗、反向 Tab 与多选保留原键盘行为", (
   select("b", { ctrlKey: true });
   assert(press(node("b"), "Tab"), "多选时快捷键被截获");
   assert(unchanged(), "受保护的快捷键修改了库");
+}]);
+
+checks.push(["连续新建两张手绘卡，保留既有位置且没有重叠", async ({ store, map }) => {
+  const old = store.nodes.map(item => ({ id: item.id, x: item.x, y: item.y }));
+  for (let index = 0; index < 2; index++) {
+    map.openCanvasMenu(new MouseEvent("click"));
+    button("管理脑图", menu()).click();
+    button("新建手绘卡片…", document).click();
+    const canvas = element('canvas[aria-label="在此绘制手绘卡片"]');
+    canvas.setPointerCapture = () => {};
+    const { left, top } = canvas.getBoundingClientRect();
+    const pointer = { bubbles: true, pointerId: 9, pointerType: "mouse", button: 0, clientX: left + 12, clientY: top + 12 };
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1 }));
+    canvas.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: left + 48 }));
+    button("添加到脑图", canvas.closest(".ms-modal")!).click();
+    await frame();
+  }
+  const added = store.nodes.filter(item => old.every(existing => existing.id !== item.id));
+  assert(added.length === 2, "未创建两张手绘卡");
+  await Promise.all(added.map(item => node(item.id).querySelector("img")!.decode()));
+  assert(!overlaps(added[0].id, added[1].id), "两张新手绘卡重叠");
+  for (const original of old) {
+    assert(added.every(item => !overlaps(item.id, original.id)), "手绘卡覆盖既有节点");
+    const current = store.getNode(original.id)!;
+    assert(current.x === original.x && current.y === original.y, "自动建卡移动了既有节点");
+  }
+}]);
+
+checks.push(["自由拖拽形成的重叠在重绘和重开后保留", async ({ store, map, reopen }) => {
+  const source = node("a"), from = source.getBoundingClientRect(), target = node("b").getBoundingClientRect();
+  const pointer = { pointerId: 1, pointerType: "mouse", button: 0, bubbles: true, cancelable: true };
+  const x = target.left - 40, y = target.top + 20;
+  source.dispatchEvent(new PointerEvent("pointerdown", {
+    ...pointer, buttons: 1, clientX: from.left + 12, clientY: from.top + 20,
+  }));
+  window.dispatchEvent(new PointerEvent("pointermove", { ...pointer, buttons: 1, clientX: x, clientY: y }));
+  window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: x, clientY: y }));
+  await frame();
+  const position = (library: Store) => {
+    const { x, y, parentId } = library.getNode("a")!;
+    return JSON.stringify({ x, y, parentId });
+  };
+  const placed = position(store);
+  assert(store.getNode("a")?.parentId === null && overlaps("a", "b"), "自由拖拽未保留重叠落点");
+  map.render();
+  await frame();
+  assert(position(store) === placed && overlaps("a", "b"), "重绘移动了自由落点");
+  map.destroy();
+  const reloaded = await reopen();
+  try {
+    assert(position(reloaded.store) === placed && overlaps("a", "b"), "重开移动了自由落点");
+  } finally {
+    reloaded.map.destroy();
+  }
 }]);
 
 for (const [name, check] of checks) {

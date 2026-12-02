@@ -1,7 +1,14 @@
+/**
+ * [INPUT]: 读取 AI 预览草稿和 Store。调用脑图落位计算。
+ * [OUTPUT]: 校验并保存卡片、目录和 Markdown 草稿。
+ * [POS]: 用户确认预览后，在单个事务内写入学习库。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { AiError } from "./contracts";
 import type { AiDraft, AiHost, ToolDefinition } from "./contracts";
 import type { MindNode } from "../types";
 import { uid } from "../utils/id";
+import { collectCanvasNodeBounds, nodePlacementWidth, NODE_HORIZONTAL_GAP, placeNodeBlock } from "../mindmap/nodePlacement";
 
 const textProperty = { type: "string" };
 const objectSchema = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
@@ -83,18 +90,20 @@ export function saveLibraryDraft(host: AiHost, proposal: AiDraft, docPath = ""):
       }
       return ids;
     }
-    const canvasId = host.store.activeCanvasId;
+    const store = host.store, canvasId = store.activeCanvasId;
+    const columnWidth = nodePlacementWidth(store, canvasId) + NODE_HORIZONTAL_GAP;
     const root: MindNode = { id: uid("node"), title: draft.title, parentId: null, canvasId, collapsed: false, x: 40, y: 40, docPath };
-    host.store.addNode(root); ids.push(root.id);
-    const parents = [root.id];
-    for (const [index, item] of draft.items.entries()) {
+    ids.push(root.id);
+    const parents = [root.id], nodes = [root];
+    for (const item of draft.items) {
       const id = uid("node"), cardId = uid("card"); ids.push(id);
-      host.store.addCard({ id: cardId, docPath, type: "comment", title: item.title, front: "", back: item.note,
+      store.addCard({ id: cardId, docPath, type: "comment", title: item.title, front: "", back: item.note,
         tags: [], links: [], createdAt: new Date().toISOString() });
-      host.store.addNode({ id, cardId, canvasId, parentId: parents[item.level - 1], title: item.title, collapsed: false,
-        x: 40 + item.level * 280, y: 40 + (index + 1) * 100, docPath });
+      nodes.push({ id, cardId, canvasId, parentId: parents[item.level - 1], title: item.title, collapsed: false,
+        x: 40 + item.level * columnWidth, y: 40, docPath });
       parents[item.level] = id; parents.length = item.level + 1;
     }
+    store.addNodes(placeNodeBlock(store, nodes, 40, collectCanvasNodeBounds(store, canvasId)));
     return ids;
   });
 }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
- * [OUTPUT]: 导出学习集工作区视图及其视图类型。
+ * [OUTPUT]: 导出学习集工作区视图、视图类型和脑图节点的实时尺寸。
  * [POS]: 协调导航、面板和专注态。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -32,6 +32,7 @@ import { DocumentReaderView } from "../documents/documentReader";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
 import { isStudyDocumentPath } from "../documents/formats";
 import { MindmapRenderer } from "../mindmap/mindmapRenderer";
+import type { NodeBounds } from "../mindmap/nodePlacement";
 import { jumpToCardSource, openDetail, renderCardList, startReview } from "../cards/cardView";
 import { openReviewDeckBrowser, openReviewDecks } from "../review/decks";
 import { imageUrl } from "../review/content";
@@ -1039,6 +1040,10 @@ export class StudyWorkspaceView extends ItemView {
     this.saveLayout();
     return revealed;
   }
+  public getMindmapNodeBounds(canvasId?: string): ReadonlyMap<string, NodeBounds> | undefined {
+    return this.renderer?.getNodeBounds(canvasId);
+  }
+
   public excerptPlacement(): { parentId?: string; x?: number; y?: number } {
     const node = this.renderer?.selectedViewNode();
     if (!node) return {};

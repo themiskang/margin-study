@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖脑图数据、卡片操作与删除确认、手写控制器和宿主界面。
- * [OUTPUT]: 提供脑图渲染器、选区操作、拖拽改挂与合并、节点新增入口。
+ * [INPUT]: 依赖脑图数据、卡片操作、手写控制器、宿主界面和落位计算。
+ * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增与实时尺寸读取。
  * [POS]: 独立订阅数据域版本，合并重绘与滚轮缩放。批量挂载和测量节点，保留拖拽、选区和连线操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -42,6 +42,7 @@ import { CARD_COLORS } from "../model/cardColors";
 import { handwritingSource } from "../documents/readingPosition";
 import { enrollCardsForReview } from "../review/decks";
 import { bindInlineCardLinks, cardUrl } from "../study/cardLink";
+import { findChildNodePosition, findFreeNodePosition, placeNode, type NodeBounds } from "./nodePlacement";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PINCH_WHEEL_EXPONENT = 0.01346909075675091;
@@ -49,9 +50,6 @@ const WHEEL_LINE_HEIGHT_CSS_PX = 16;
 const VIEW_OVERSCROLL_RATIO = 4;
 const MIN_VIEW_OVERSCROLL_CSS = 240;
 const VIEW_INITIAL_INSET_CSS = 52;
-const CHILD_HORIZONTAL_GAP = 60;
-const CHILD_VERTICAL_GAP = 24;
-type NodeBounds = { x: number; y: number; width: number; height: number };
 type PinchStep = { x: number; y: number; factor: number };
 const NODE_DROP_LABEL = {
   reparent: "设为子节点",
@@ -732,7 +730,7 @@ export class MindmapRenderer {
       this.plugin.store.libraryTransaction("添加手绘卡片", () => {
         const id = uid("card");
         this.plugin.store.addCard({ id, docPath: "", type: "comment", front: "", image: canvas.toDataURL("image/png"), tags: [], links: [], createdAt: new Date().toISOString() });
-        this.plugin.store.addNode({ id: uid("node"), cardId: id, title: "", canvasId: this.currentCanvasId(), parentId: null, x: 100, y: 100, collapsed: false });
+        this.addPlacedNode({ id: uid("node"), cardId: id, title: "", canvasId: this.currentCanvasId(), parentId: null, x: 100, y: 100, collapsed: false });
       });
       close(); this.render(); this.plugin.refreshSidebar();
     });
@@ -1085,12 +1083,15 @@ export class MindmapRenderer {
     item("折叠留白", () => toggleNotes(true), !card || !notesForCard().length);
     item("添加到脑图", () => {
       if (!card) return;
-      const existing = this.plugin.store.nodes.find(node => node.cardId === card.id && node.canvasId === this.plugin.store.activeCanvasId);
+      const store = this.plugin.store, canvasId = store.activeCanvasId;
+      const existing = store.nodes.find(node => node.cardId === card.id && node.canvasId === canvasId);
       if (existing) { if (existing.hidden) this.plugin.store.setNodeHidden(existing.id, false); refresh(); return; }
-      const canvasId = this.plugin.store.activeCanvasId;
-      const root = this.plugin.store.nodes.find(node => node.docPath === card.docPath && !node.parentId && node.canvasId === canvasId)
-        ?? (() => { const created = { id: uid("node"), parentId: null, title: card.docPath.split("/").pop() ?? "文档", docPath: card.docPath, canvasId, collapsed: false, x: 40, y: 40 }; this.plugin.store.addNode(created); return created; })();
-      this.plugin.store.addNode({ id: uid("node"), parentId: root.id, cardId: card.id, title: card.front.slice(0, 60) || "卡片", docPath: card.docPath, canvasId, collapsed: false, x: 320, y: 40 + this.plugin.store.nodes.filter(node => node.parentId === root.id && node.canvasId === canvasId).length * 150 });
+      const root = store.nodes.find(node => node.docPath === card.docPath && !node.parentId && node.canvasId === canvasId);
+      const parentId = root?.id ?? uid("node");
+      if (!root) this.addPlacedNode({ id: parentId, parentId: null, title: card.docPath.split("/").pop() ?? "文档",
+        docPath: card.docPath, canvasId, collapsed: false, x: 40, y: 40 });
+      this.addPlacedNode({ id: uid("node"), parentId, cardId: card.id, title: card.front.slice(0, 60) || "卡片",
+        docPath: card.docPath, canvasId, collapsed: false, x: 320, y: 40 });
       refresh();
     }, !card);
     const pickTarget = (label: string, run: (targetId: string) => void) => {
@@ -2050,17 +2051,21 @@ export class MindmapRenderer {
       height: element?.offsetHeight || 80 };
   }
 
-  private childPosition(parent: NodeBounds, child: NodeBounds, occupied: NodeBounds[]): { x: number; y: number } {
-    return this.freeNodePosition(parent.x + parent.width + CHILD_HORIZONTAL_GAP, parent.y, child, occupied);
+  getNodeBounds(canvasId = this.currentCanvasId()): ReadonlyMap<string, NodeBounds> {
+    const bounds = new Map<string, NodeBounds>();
+    if (canvasId !== this.renderedCanvasId || canvasId !== this.currentCanvasId()) return bounds;
+    for (const [id, element] of this.nodeEls) {
+      const node = this.plugin.store.getNode(id);
+      if (!node || !element.isConnected || [...element.querySelectorAll("img")].some(image => !image.complete)) continue;
+      const width = element.offsetWidth, height = element.offsetHeight;
+      if (width && height) bounds.set(id, { x: node.x, y: node.y, width, height });
+    }
+    return bounds;
   }
 
-  private freeNodePosition(x: number, y: number, child: NodeBounds, occupied: NodeBounds[]): { x: number; y: number } {
-    for (const box of [...occupied].sort((a, b) => a.y - b.y)) {
-      if (x >= box.x + box.width + CHILD_VERTICAL_GAP || x + child.width + CHILD_VERTICAL_GAP <= box.x) continue;
-      if (y >= box.y + box.height + CHILD_VERTICAL_GAP || y + child.height + CHILD_VERTICAL_GAP <= box.y) continue;
-      y = box.y + box.height + CHILD_VERTICAL_GAP;
-    }
-    return { x, y };
+  private addPlacedNode(node: MindNode): void {
+    const store = this.plugin.store;
+    store.addNode(placeNode(store, node, this.getNodeBounds(node.canvasId)));
   }
 
   private reparentDraggedBranch(branch: MindNode[], branchIds: Set<string>, parent: MindNode): void {
@@ -2070,7 +2075,7 @@ export class MindmapRenderer {
     const placed = new Map([[parent.id, this.nodeBounds(parent)]]);
     const patches = branch.map((node) => {
       const bounds = this.nodeBounds(node);
-      const patch = this.childPosition(placed.get(node.parentId ?? "") ?? placed.get(parent.id)!, bounds, occupied);
+      const patch = findChildNodePosition(placed.get(node.parentId ?? "") ?? placed.get(parent.id)!, bounds, occupied);
       const position = { ...bounds, ...patch };
       placed.set(node.id, position);
       occupied.push(position);
@@ -2540,7 +2545,7 @@ export class MindmapRenderer {
     const existing = this.scopedNodes().find((n) => n.docPath === ad && n.parentId === null && !n.cardId);
     if (existing) return existing.id;
     const id = uid("node");
-    this.plugin.store.addNode({
+    this.addPlacedNode({
       id,
       parentId: null,
       title: basename(ad),
@@ -2592,8 +2597,8 @@ export class MindmapRenderer {
     const occupied = this.scopedNodes().filter(item => !this.isGroupedMember(item)).map(item => this.nodeBounds(item));
     const size = this.nodeBounds(node);
     Object.assign(node, parent
-      ? this.childPosition(this.nodeBounds(parent), size, occupied)
-      : this.freeNodePosition(anchor.x, anchor.y, size, occupied));
+      ? findChildNodePosition(this.nodeBounds(parent), size, occupied)
+      : findFreeNodePosition(anchor.x, anchor.y, size, occupied));
     try {
       store.libraryTransaction(label, () => {
         store.addNode(node);

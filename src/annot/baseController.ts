@@ -1,10 +1,11 @@
 /**
- * [INPUT]: 依赖文档阅读器、标注模型和插件存储。
+ * [INPUT]: 依赖文档阅读器、标注模型、插件存储和脑图落位计算。
  * [OUTPUT]: 提供阅读器共用的标注控制器和文档批注编辑入口。
  * [POS]: 连接阅读器交互、标注操作和保存活动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
+import { placeNode } from "../mindmap/nodePlacement";
 import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
@@ -3330,21 +3331,19 @@ export abstract class BaseAnnotationController {
     const candidate = mode === "fixed" && destination?.nodeId && destination.canvasId === store.activeCanvasId ? store.getNode(destination.nodeId) : undefined;
     const pinned = candidate?.canvasId === store.activeCanvasId ? candidate : undefined;
     let parentId: string | null = pinned ? pinned.parentId : this.ensureRoot(docPath);
-    let anchorX = 320, anchorY: number | undefined;
+    let anchorX = 320, anchorY = 40;
     if (mode === "selection" && !pinned) {
       const placement = this.plugin.studyWorkspace?.excerptPlacement?.();
       if (placement?.parentId && store.getNode(placement.parentId)?.canvasId === store.activeCanvasId) {
-        parentId = placement.parentId; anchorX = placement.x ?? anchorX; anchorY = placement.y;
+        parentId = placement.parentId; anchorX = placement.x ?? anchorX; anchorY = placement.y ?? anchorY;
       }
     } else if (mode === "contents" && !pinned) {
-      parentId = this.ensureChapterNode(docPath, this.ensureRoot(docPath), card, destination?.canvasId);
+      parentId = this.ensureChapterNode(docPath, parentId!, card, destination?.canvasId);
     }
     const sibs = store.nodes.filter((n) => n.parentId === parentId && n.canvasId === store.activeCanvasId);
     const i = sibs.length;
     // 根节点在左侧，子节点单列排布到右侧；每个分支自动分配柔和底色
-    const x = pinned?.x ?? anchorX;
-    const y = pinned ? pinned.y + 150 : anchorY ?? 40 + i * 150;
-    const newNode: MindNode = {
+    const newNode = this.placeExcerptNode({
       id: uid("node"),
       parentId,
       title: card.front.slice(0, 60),
@@ -3353,10 +3352,10 @@ export abstract class BaseAnnotationController {
       docPath,
       image: card.image,
       collapsed: false,
-      x,
-      y,
+      x: pinned?.x ?? anchorX,
+      y: pinned ? pinned.y + 150 : anchorY,
       color: this.branchColor(i),
-    };
+    });
     if (pinned) {
       const siblings = sibs.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), position = siblings.findIndex(item => item.id === pinned.id);
       store.libraryTransaction("添加摘录到固定落点", () => { store.addNode(newNode); store.reparentNode(newNode.id, parentId!, position + 1); });
@@ -3376,7 +3375,8 @@ export abstract class BaseAnnotationController {
     const existing = store.nodes.find(node => node.canvasId === store.activeCanvasId && node.parentId === rootId && node.title === chapter!.title);
     if (existing) return existing.id;
     const id = uid("node");
-    store.addNode({ id, parentId: rootId, title: chapter.title, docPath, canvasId: store.activeCanvasId, collapsed: false, x: 200, y: 40 + store.nodes.filter(node => node.parentId === rootId && node.canvasId === store.activeCanvasId).length * 150, color: this.branchColor(1) });
+    store.addNode(this.placeExcerptNode({ id, parentId: rootId, title: chapter.title, docPath,
+      canvasId: store.activeCanvasId, collapsed: false, x: 200, y: 40, color: this.branchColor(1) }));
     return id;
   }
 
@@ -3417,7 +3417,7 @@ export abstract class BaseAnnotationController {
     if (existing) return existing.id;
     const id = uid("node");
     const basename = docPath.split("/").pop()?.replace(/\.(pdf|docx)$/i, "") ?? docPath;
-    this.plugin.store.addNode({
+    this.plugin.store.addNode(this.placeExcerptNode({
       id,
       parentId: null,
       title: basename,
@@ -3427,8 +3427,12 @@ export abstract class BaseAnnotationController {
       x: 40,
       y: 40,
       color: this.branchColor(0),
-    });
+    }));
     return id;
+  }
+
+  private placeExcerptNode(node: MindNode): MindNode {
+    return placeNode(this.plugin.store, node, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(node.canvasId));
   }
 
   protected persist(): void {

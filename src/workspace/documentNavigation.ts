@@ -1,12 +1,13 @@
 /**
- * [INPUT]: 阅读器、文档标注、卡片操作与笔迹默认颜色。
+ * [INPUT]: 阅读器、文档标注、卡片操作、笔迹颜色和脑图落位计算。
  * [OUTPUT]: 文档导航面板、原文定位与卡片操作入口。
  * [POS]: 工作区的目录、缩略图、标注和卡片导航入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { INK_DEFAULT_COLOR } from "../annot/pen";
 import type MarginStudyPlugin from "../main";
-import type { Annotation, Card, CardSource, ReaderLike, DocumentOutlineItem } from "../types";
+import type { Annotation, Card, CardSource, ReaderLike, DocumentOutlineItem, MindNode } from "../types";
+import { collectCanvasNodeBounds, nodePlacementWidth, NODE_HORIZONTAL_GAP, placeNodeBlock } from "../mindmap/nodePlacement";
 import { Component, MarkdownRenderer, Menu, Notice } from "obsidian";
 import { el } from "../utils/dom";
 import { setNativeIcon } from "./nativeIcons";
@@ -329,22 +330,35 @@ export class DocumentNavigation {
     this.signature = ""; await this.refresh();
   }
 
-  private async outlineToMindmap():Promise<void> {
-    const path=this.reader.getFilePath(),canvasId=this.plugin.store.activeCanvasId,items=structuredClone(this.outlineItems);
-    if(!path||!canvasId||!items.length)throw new Error("请先打开文档并选择脑图");
-    const annotations=await this.plugin.store.loadAnnotations(path);
-    if(this.disposed||this.reader.getFilePath()!==path||this.plugin.store.activeCanvasId!==canvasId)throw new Error("文档或脑图已切换");
-    const notebook=documentNotebookState(this.plugin.store.getDocMeta(path)).active,parents:string[]=[];
-    this.plugin.store.libraryTransaction("目录转脑图",()=>{
-      const next=[...annotations];
-      for(const [index,item] of items.entries()){
-        const cardId=uid("card"),nodeId=uid("node"),anchorAnnId=item.page>0&&item.rects?.length?uid("ann"):undefined;
-        if(anchorAnnId)next.push({id:anchorAnnId,docPath:path,docKind:"pdf",page:item.page,type:"highlight",rects:structuredClone(item.rects!),pdfCoordinateSpace:"pdf",pdfReferencePages:item.pageId?[{id:item.pageId,page:item.page}]:undefined,documentNotebookId:notebook,text:item.title,color:"#ffff00",cardId,createdAt:new Date().toISOString()});
-        this.plugin.store.addCard({id:cardId,docPath:path,documentNotebookId:notebook,page:item.page||undefined,anchorAnnId,type:"excerpt",front:"",title:item.title,tags:[],links:[],createdAt:new Date().toISOString()});
-        this.plugin.store.addNode({id:nodeId,cardId,canvasId,parentId:item.level?parents[item.level-1]??null:null,title:item.title,kind:"toc",collapsed:false,x:80+item.level*260,y:80+index*100});
-        parents.length=item.level;parents[item.level]=nodeId;
+  private async outlineToMindmap(): Promise<void> {
+    const store = this.plugin.store, path = this.reader.getFilePath(), canvasId = store.activeCanvasId;
+    const items = structuredClone(this.outlineItems);
+    if (!path || !canvasId || !items.length) throw new Error("请先打开文档并选择脑图");
+    const annotations = await store.loadAnnotations(path);
+    if (this.disposed || this.reader.getFilePath() !== path || store.activeCanvasId !== canvasId) throw new Error("文档或脑图已切换");
+    const notebook = documentNotebookState(store.getDocMeta(path)).active;
+    const baseLevel = items.reduce((level, item) => Math.min(level, item.level), items[0].level);
+    const columnWidth = nodePlacementWidth(store, canvasId) + NODE_HORIZONTAL_GAP;
+    const occupied = collectCanvasNodeBounds(store, canvasId, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(canvasId));
+    store.libraryTransaction("目录转脑图", () => {
+      const next = [...annotations], parents: string[] = [], nodes: MindNode[] = [];
+      for (const item of items) {
+        const cardId = uid("card"), nodeId = uid("node"), anchorAnnId = item.page > 0 && item.rects?.length ? uid("ann") : undefined;
+        if (anchorAnnId) next.push({
+          id: anchorAnnId, docPath: path, docKind: "pdf", page: item.page, type: "highlight",
+          rects: structuredClone(item.rects!), pdfCoordinateSpace: "pdf",
+          pdfReferencePages: item.pageId ? [{ id: item.pageId, page: item.page }] : undefined,
+          documentNotebookId: notebook, text: item.title, color: "#ffff00", cardId, createdAt: new Date().toISOString(),
+        });
+        store.addCard({ id: cardId, docPath: path, documentNotebookId: notebook, page: item.page || undefined,
+          anchorAnnId, type: "excerpt", front: "", title: item.title, tags: [], links: [], createdAt: new Date().toISOString() });
+        nodes.push({ id: nodeId, cardId, canvasId, parentId: parents[item.level - 1] ?? null,
+          title: item.title, kind: "toc", collapsed: false, x: 80 + (item.level - baseLevel) * columnWidth, y: 80 });
+        parents.length = item.level;
+        parents[item.level] = nodeId;
       }
-      if(next.length!==annotations.length)this.plugin.store.saveAnnotationsDebounced(path,next);
+      store.addNodes(placeNodeBlock(store, nodes, 80, occupied));
+      if (next.length !== annotations.length) store.saveAnnotationsDebounced(path, next);
     });
   }
   openAiOutline(): void { this.generateOutline(); }

@@ -1,6 +1,14 @@
+/**
+ * [INPUT]: 读取 AI 回答和 Store。调用脑图落位计算。
+ * [OUTPUT]: 将回答转为脑图分支，或将选段写入节点。
+ * [POS]: 在学习库事务内提交用户选定的回答内容。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { AiError } from "./contracts";
 import type { AiHost } from "./contracts";
+import type { MindNode } from "../types";
 import { uid } from "../utils/id";
+import { collectCanvasNodeBounds, nodePlacementWidth, NODE_HORIZONTAL_GAP, placeNodeBlock } from "../mindmap/nodePlacement";
 
 export function saveAnswerBranch(host: AiHost, reply: string, docPath = ""): string[] {
   const text = reply.trim();
@@ -21,18 +29,22 @@ export function saveAnswerBranch(host: AiHost, reply: string, docPath = ""): str
     }
   }
   if (!rows.length || rows.length > 200 || rows.some(row => row.title.length > 500 || row.note.length > 60000)) throw new AiError("draft", "回答无法转换，请手动重试。");
-  return host.store.libraryTransaction("回答转脑图分支", () => {
-    const ids: string[] = [], parents: string[] = [];
-    for (const [index, row] of rows.entries()) {
+  const store = host.store, canvasId = store.activeCanvasId;
+  const columnWidth = nodePlacementWidth(store, canvasId) + NODE_HORIZONTAL_GAP;
+  return store.libraryTransaction("回答转脑图分支", () => {
+    const nodes: MindNode[] = [], parents: string[] = [];
+    for (const row of rows) {
       const id = uid("node"), cardId = uid("card");
-      host.store.addCard({ id: cardId, docPath, type: "comment", title: row.title, front: "", back: row.note, tags: [], links: [], createdAt: new Date().toISOString() });
-      const card = host.store.getCard(cardId)!;
+      store.addCard({ id: cardId, docPath, type: "comment", title: row.title, front: "", back: row.note, tags: [], links: [], createdAt: new Date().toISOString() });
+      const card = store.getCard(cardId)!;
       if (card.color === undefined) delete card.color;
       if (card.colorIndex === undefined) delete card.colorIndex;
-      host.store.addNode({ id, cardId, docPath, canvasId: host.store.activeCanvasId, parentId: row.level ? parents[row.level - 1] : null, title: row.title, collapsed: false, x: 40 + row.level * 280, y: 40 + index * 100 });
-      ids.push(id); parents[row.level] = id; parents.length = row.level + 1;
+      nodes.push({ id, cardId, docPath, canvasId, parentId: row.level ? parents[row.level - 1] : null,
+        title: row.title, collapsed: false, x: 40 + row.level * columnWidth, y: 40 });
+      parents[row.level] = id; parents.length = row.level + 1;
     }
-    return ids;
+    store.addNodes(placeNodeBlock(store, nodes, 40, collectCanvasNodeBounds(store, canvasId)));
+    return nodes.map(node => node.id);
   });
 }
 

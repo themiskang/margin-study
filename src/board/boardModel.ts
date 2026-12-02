@@ -1,7 +1,14 @@
+/**
+ * [INPUT]: 读取 Store 中的卡片、节点和文档目录。调用脑图落位计算。
+ * [OUTPUT]: 提供看板筛选、分组、卡片复制和引用操作。
+ * [POS]: 将看板操作转换为 Store 事务。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type { Store } from "../model/store";
 import type { Card, MindNode } from "../types";
 import type { OutlineItem } from "../pdf/outline";
 import { uid } from "../utils/id";
+import { collectCanvasNodeBounds, placeNodeBlock } from "../mindmap/nodePlacement";
 
 export type BoardGrouping = "none" | "document" | "color" | "tag" | "created" | "modified" | "titlelink" | "directory" | "query" | "mapstate" | "blank";
 export type BoardSource = { kind: "all" } | { kind: "studyset" | "canvas" | "document"; id: string };
@@ -136,18 +143,19 @@ export function groupBoardCards(store: Store, cards: Card[], first: BoardGroupin
 /** Board drag and its explicit button both materialize independent card copies. */
 export function copyBoardCards(store: Store, cardIds: string[], options: { canvasId?: string; parentId?: string | null; x?: number; y?: number } = {}): string[] {
   return store.libraryTransaction("从看板复制卡片到脑图", () => {
-    const ids: string[] = [], canvasId = options.canvasId ?? store.activeCanvasId;
+    const nodes: MindNode[] = [], canvasId = options.canvasId ?? store.activeCanvasId;
     for (const cardId of [...new Set(cardIds)]) {
       const source = resolveBoardCard(store, cardId); if (!source || source.groupId || source.hidden) continue;
       let copy: Card | undefined;
       if (source.boardNodeId) { const { boardNodeId: _nodeId, ...content } = source; copy = { ...content, id: uid("card"), createdAt: new Date().toISOString() }; store.addCard(copy); }
       else copy = store.cloneCard(cardId);
       if (!copy) continue;
-      const node: MindNode = { id: uid("node"), cardId: copy.id, canvasId, parentId: options.parentId ?? null, title: copy.title || copy.front,
-        docPath: copy.docPath, collapsed: false, reference: false, x: options.x ?? 80, y: (options.y ?? 80) + ids.length * 170 };
-      store.addNode(node); ids.push(node.id);
+      nodes.push({ id: uid("node"), cardId: copy.id, canvasId, parentId: options.parentId ?? null, title: copy.title || copy.front,
+        docPath: copy.docPath, collapsed: false, reference: false, x: options.x ?? 80, y: options.y ?? 80 });
     }
-    return ids;
+    const occupied = options.x === undefined && options.y === undefined ? collectCanvasNodeBounds(store, canvasId) : [];
+    store.addNodes(placeNodeBlock(store, nodes, options.y ?? 80, occupied));
+    return nodes.map(node => node.id);
   });
 }
 

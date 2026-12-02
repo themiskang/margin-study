@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StudyWorkspaceView、Store、DocumentNavigation、MindmapRenderer、CardBoardRenderer 与默认浏览器验收后端，零私有夹具依赖。
- * [OUTPUT]: 执行 R2-BUG-01 断言 A–D（新建目录转脑图单行逐字相等、数量/唯一性/层级/锚点/单事务撤销、1.5.7 旧库双写兼容、非目录普通卡零回归），可选输出截图与 JSON 报告。
+ * [OUTPUT]: 验证目录卡内容、原文锚点、单次撤销与重复导入的卡片几何。可选输出截图与 JSON 报告。
  * [POS]: 常驻公开验收套件 toc-mindmap-dedup，防止目录转脑图与看板重复渲染标题回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -312,6 +312,61 @@ async function runSuite() {
     },
   };
 
+  // 历史目录从第 1 级起算，画布已经有一张带原文按钮的高卡。
+  store.addCard({ id: "existing-card", docPath: delta.path, type: "excerpt", title: "既有卡片",
+    front: "长摘录内容。".repeat(40), tags: [], links: [], createdAt: new Date().toISOString() });
+  store.addNode({ id: "existing-node", cardId: "existing-card", canvasId, parentId: null,
+    title: "既有卡片", collapsed: false, x: 340, y: 80 });
+  const legacyOutline = TOC_ITEMS.map(item => ({ ...item, level: item.level + 1 }));
+  store.updateDocMeta(delta.path, { documentOutline: legacyOutline });
+  button(root.querySelector('[aria-label="书页查找方式"]')!, "目录").click();
+  await frame();
+  const loadedOutline = await reader.getEditableOutline();
+  const selectNode = (id: string) => root.querySelector<HTMLElement>('.ms-node[data-id="' + id + '"]')!;
+  await until(() => selectNode("existing-node") && nav.querySelector('[aria-label="目录转脑图"]'), "Placement fixture did not render");
+  const beforeBatch = JSON.stringify(store.nodes);
+  const beforeCardIds = store.cards.map(card => card.id);
+  const beforeAnnotations = await store.loadAnnotations(delta.path);
+  const batches: typeof createdNodes[] = [];
+  for (let index = 0; index < 2; index++) {
+    const before = store.nodes.length;
+    button(nav, "目录转脑图").click();
+    await until(() => store.nodes.length === before + legacyOutline.length, "TOC batch did not create expected nodes");
+    batches.push(store.nodes.slice(before));
+    await until(() => batches[index].every(node => selectNode(node.id)?.querySelector(".ms-node-source")), "TOC source buttons did not render");
+  }
+  const placed = ["existing-node", ...batches.flat().map(node => node.id)].map(selectNode);
+  const sourcesPlaced = placed.map(node => node.querySelector<HTMLButtonElement>(".ms-node-source")!);
+  const overlaps = (elements: HTMLElement[]) => {
+    const boxes = elements.map(element => element.getBoundingClientRect());
+    return boxes.flatMap((a, i) => boxes.slice(i + 1).filter(b =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top));
+  };
+  const nodeOverlaps = overlaps(placed).length, sourceOverlaps = overlaps(sourcesPlaced).length;
+  // 逐张滚到可视区，再验证原文按钮中心的实际命中对象。
+  button(root, "文档目录与书签").click();
+  let hits = 0;
+  for (const source of sourcesPlaced) {
+    source.scrollIntoView({ block: "center", inline: "center" });
+    await frame();
+    const rect = source.getBoundingClientRect();
+    if (source.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) hits++;
+  }
+  const undoSecond = store.undoLibraryChange()
+    && batches[0].every(node => store.getNode(node.id))
+    && batches[1].every(node => !store.getNode(node.id) && !store.getCard(node.cardId!));
+  const undoFirst = store.undoLibraryChange()
+    && JSON.stringify(store.nodes) === beforeBatch
+    && JSON.stringify(store.cards.map(card => card.id)) === JSON.stringify(beforeCardIds)
+    && JSON.stringify(await store.loadAnnotations(delta.path)) === JSON.stringify(beforeAnnotations);
+  const oneBased = loadedOutline?.[0]?.level === 1;
+  const assertionE = {
+    name: "E: 非空画布连续导入两批 1-based 目录，卡片与原文按钮零重叠且逐批撤销",
+    passed: oneBased && nodeOverlaps === 0 && sourceOverlaps === 0 && hits === sourcesPlaced.length && undoSecond && undoFirst,
+    details: { oneBased, nodeOverlaps, sourceOverlaps, hits, buttons: sourcesPlaced.length, undoSecond, undoFirst },
+  };
+  store.removeNodes(["existing-node"]);
+
   // Assertion C: Legacy 1.5.7 dual-written TOC card (title === front === "旧库章节")
   store.addCard({
     id: "legacy-toc-card",
@@ -492,8 +547,8 @@ async function runSuite() {
   await store.flush();
 
   (window as any).__suiteReport = {
-    assertions: [assertionA, assertionB, assertionC, assertionD],
-    passed: [assertionA, assertionB, assertionC, assertionD].every((a) => a.passed),
+    assertions: [assertionA, assertionB, assertionC, assertionD, assertionE],
+    passed: [assertionA, assertionB, assertionC, assertionD, assertionE].every((a) => a.passed),
   };
   (window as any).__done = true;
 }

@@ -1,4 +1,9 @@
-// Run: node src/study/acceptance.mjs. Synthetic vault only; no user data is read.
+/**
+ * [INPUT]: Store、摘录控制器、看板和 AI 入图操作。使用合成学习库。
+ * [OUTPUT]: 验证学习集操作、撤销、数据持久化与自动建卡落位。
+ * [POS]: 由公开验收入口运行。无需宿主窗口或私有材料。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,7 +31,10 @@ const test = async (name, run) => {
 try {
   const result = await build({
     stdin: {
-      contents: 'export * from "./model/store.ts"; export * from "./study/nodeContent.ts"; export * from "./annot/baseController.ts"; export * from "./study/excerptNotice.ts";',
+      contents: [
+        "./model/store.ts", "./study/nodeContent.ts", "./annot/baseController.ts", "./study/excerptNotice.ts",
+        "./board/boardModel.ts", "./ai/drafts.ts", "./ai/a23.ts",
+      ].map(module => `export * from "${module}";`).join("\n"),
       resolveDir: root,
     },
     platform: "node", format: "cjs", bundle: true, write: false,
@@ -41,7 +49,7 @@ try {
   });
   const bundle = path.join(temporary, "study.cjs");
   await writeFile(bundle, result.outputFiles[0].contents);
-  const { Store, nodeContent, BaseAnnotationController, showExcerptNotice } = createRequire(import.meta.url)(bundle);
+  const { Store, nodeContent, BaseAnnotationController, showExcerptNotice, copyBoardCards, saveLibraryDraft, saveAnswerBranch } = createRequire(import.meta.url)(bundle);
   const fresh = async () => {
     let disk = { cards: [], nodes: [], edges: [], srs: {} };
     const files = new Map();
@@ -69,6 +77,92 @@ try {
   });
   const node = (id, parentId, cardId, order = 0) => ({
     id, parentId, cardId, order, title: `snapshot-${id}`, docPath: cardId === "b" ? "b.pdf" : "a.pdf", collapsed: false, x: 1, y: 2,
+  });
+
+  const tallExcerpt = Array(20).fill("高卡片正文").join("\n");
+  const occupiedBoxes = (store, width = 230) => store.getScopedNodes().map(item => {
+    const content = nodeContent(store, item);
+    const tall = content.excerpt === tallExcerpt || content.note === tallExcerpt;
+    return { ...item, width, height: tall ? 330 : 48 };
+  });
+  function assertDisjoint(boxes, existing = []) {
+    for (const [index, a] of boxes.entries()) {
+      for (const b of [...existing, ...boxes.slice(index + 1)]) {
+        assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,
+          `${a.title} (${a.x}, ${a.y}) overlaps ${b.title} (${b.x}, ${b.y})`);
+      }
+    }
+  }
+
+  await test("automatic excerpts avoid document roots and tall neighbors in every destination mode", async () => {
+    const { store } = await fresh();
+    const set = store.createStudySet("Placement", ["a.pdf", "b.pdf", "c.pdf"]);
+    const canvasId = store.activeCanvasId;
+    let selection = {};
+    const controller = Object.create(BaseAnnotationController.prototype);
+    controller.plugin = { store, refreshMindmap() {}, studyWorkspace: { excerptPlacement: () => selection } };
+    const add = (id, path) => {
+      const entry = { ...card(id, path, tallExcerpt), page: 1 };
+      store.addCard(entry);
+      controller.addCardToMindmap(entry);
+      return store.nodes.find(item => item.cardId === id);
+    };
+    const first = add("a-default", "a.pdf"), second = add("b-default", "b.pdf");
+    const roots = store.getScopedNodes().filter(item => item.parentId === null);
+    assert.equal(roots.length, 2);
+    assert.equal(store.getNode(first.parentId).docPath, "a.pdf");
+    assert.equal(store.getNode(second.parentId).docPath, "b.pdf");
+    const before = roots.map(({ id, x, y }) => ({ id, x, y }));
+
+    store.updateStudySet(set.id, { excerptDestination: { mode: "fixed", canvasId, nodeId: first.id } });
+    const fixed = [add("fixed-1", "a.pdf"), add("fixed-2", "a.pdf")];
+    assert.ok(fixed.every(item => item.parentId === first.parentId && item.x === first.x));
+    for (const item of fixed) assert.ok(item.order > store.getNode(first.id).order);
+    assert.equal(store.getNode(fixed[1].id).order, store.getNode(first.id).order + 1);
+
+    selection = { parentId: second.id, x: second.x, y: second.y + 150 };
+    store.updateStudySet(set.id, { excerptDestination: { mode: "selection", canvasId } });
+    const selected = [add("selection-1", "b.pdf"), add("selection-2", "b.pdf")];
+    assert.ok(selected.every(item => item.parentId === second.id && item.x === second.x));
+
+    store.updateDocMeta("c.pdf", { documentOutline: [{ id: "chapter", title: "所属章节", page: 1, level: 0 }] });
+    store.updateStudySet(set.id, { excerptDestination: { mode: "contents", canvasId } });
+    const chapterCards = [add("chapter-1", "c.pdf"), add("chapter-2", "c.pdf")];
+    assert.equal(chapterCards[0].parentId, chapterCards[1].parentId);
+    const chapter = store.getNode(chapterCards[0].parentId);
+    assert.equal(chapter.title, "所属章节");
+    assert.equal(store.getNode(chapter.parentId).docPath, "c.pdf");
+
+    store.updateStudySet(set.id, { excerptDestination: { mode: "document", canvasId } });
+    assert.equal(add("document-only", "a.pdf"), undefined);
+    assertDisjoint(occupiedBoxes(store));
+    assert.deepEqual(roots.map(({ id, x, y }) => ({ id, x, y })), before);
+  });
+
+  await test("board copies and AI branches avoid a nonempty wide canvas and preserve explicit drops", async () => {
+    const { store, host } = await fresh();
+    store.createStudySet("Batch placement");
+    const canvasId = store.activeCanvasId;
+    store.updateCanvas(canvasId, { display: { cardWidth: 480 } });
+    for (const id of ["obstacle", "source-a", "source-b"]) store.addCard(card(id, "a.pdf", tallExcerpt));
+    store.addNode({ ...node("obstacle", null, "obstacle"), canvasId, x: 40, y: 40 });
+    const copies = copyBoardCards(store, ["source-a", "source-b"], { canvasId });
+    const ai = { app: host.app, store };
+    const outline = saveLibraryDraft(ai, { kind: "outline", title: "目录", items: [
+      { title: "高章节", level: 1, note: tallExcerpt },
+      { title: "下一章", level: 1, note: "" },
+    ] });
+    const answer = saveAnswerBranch(ai, `# 回答\n## 长解释\n${tallExcerpt}\n## 下一节`);
+    assert.equal(copies.length, 2);
+    assert.equal(store.getNode(outline[1]).parentId, outline[0]);
+    assert.equal(store.getNode(answer[1]).parentId, answer[0]);
+    assertDisjoint(occupiedBoxes(store, 480));
+    assert.deepEqual([store.getNode("obstacle").x, store.getNode("obstacle").y], [40, 40]);
+
+    const dropped = copyBoardCards(store, ["source-a", "source-b"], { canvasId, x: 40, y: 40 });
+    const first = store.getNode(dropped[0]);
+    assert.deepEqual([first.x, first.y], [40, 40]);
+    assertDisjoint(occupiedBoxes(store, 480).filter(box => dropped.includes(box.id)));
   });
 
   await test("continuous PDF excerpts share one annotation and preserve page geometry", async () => {
