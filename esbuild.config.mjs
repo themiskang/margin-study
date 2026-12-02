@@ -19,9 +19,11 @@ const pkgDir = dirname(require.resolve("pdfjs-dist/package.json"));
 const styleSources = ["styles-base.css", "styles-reader.css", "styles-mindmap.css", "styles-review.css", "styles-import.css", "styles-organize.css", "styles-workspace.css", "styles-ai.css", "styles-research.css"];
 const styleDir = join(rootDir, "src", "styles");
 function emitStyles() {
-  const css = "/* Generated from the named style sources; edit styles-base.css or a feature stylesheet. */\n"
-    + styleSources.map(name => "/* Source: " + name + " */\n" + readFileSync(join(styleDir, name), "utf8")).join("\n\n") + "\n";
-  writeFileSync(join(rootDir, "styles.css"), css, "utf8");
+  const header = "/* Generated from the named style sources; edit styles-base.css or a feature stylesheet. */\n";
+  const css = styleSources.map(name => "/* Source: " + name + " */\n" + readFileSync(join(styleDir, name), "utf8")).join("\n\n") + "\n";
+  // 样式构建回调同步写入产物。
+  const output = prod ? esbuild.transformSync(css, { loader: "css", minify: true }).code : css;
+  writeFileSync(join(rootDir, "styles.css"), header + output, "utf8");
 }
 
 // ---- 物理 worker 文件（Obsidian/Electron 不允许 blob: Worker，必须用 file:// 物理文件）----

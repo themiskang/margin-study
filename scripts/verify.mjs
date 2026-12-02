@@ -159,6 +159,7 @@ const automatedSuites=[
   ["html-highlight-contrast","scripts/verify/html-highlight-contrast-acceptance.mjs"],
   ["docx-native-parser","scripts/verify/docx-native-parser-acceptance.mjs"],
   ["mobile-vertical-split","scripts/verify/mobile-vertical-split-acceptance.mjs"],
+  ["css-containment","scripts/verify/css-containment-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -229,6 +230,7 @@ const BROWSER_SUITES=new Set([
   "html-highlight-contrast",
   "docx-native-parser",
   "mobile-vertical-split",
+  "css-containment",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[
