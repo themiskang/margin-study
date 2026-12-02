@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReaderView、WordReaderView、DocumentReaderView、生产样式、PDF Worker 与公开浏览器夹具。
- * [OUTPUT]: 输出独立 PDF 批注、目录、工具栏几何与对比度断言，以及独立 Word 和文档阅读器的双主题几何与工作区隐藏断言。
+ * [OUTPUT]: 输出独立 PDF 批注、目录开关逐帧对比度与工具栏几何断言，以及独立 Word 和文档阅读器的双主题几何与工作区隐藏断言。
  * [POS]: 通过阅读器公开交互验证 FB-07 和 REL-FIX-07。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -220,6 +220,64 @@ function measureDocumentToolbar() {
   };
 }
 
+function captureTocContrast(selector) {
+  const button = document.querySelector(selector);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d", { colorSpace: "srgb", willReadFrequently: true });
+  const paint = color => {
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+  };
+  const luminance = () => {
+    const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
+      const channel = value / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const pixels = color => {
+    context.clearRect(0, 0, 1, 1);
+    paint(color);
+    return context.getImageData(0, 0, 1, 1).data.join(",");
+  };
+
+  window.tocContrast = null;
+  button.addEventListener("click", event => {
+    const start = performance.now();
+    const frames = [];
+    const sample = () => {
+      const elapsed = performance.now() - start;
+      const style = getComputedStyle(button);
+      const backgrounds = [];
+      for (let node = button; node; node = node.parentElement) {
+        backgrounds.unshift(getComputedStyle(node).backgroundColor);
+      }
+      paint(getComputedStyle(document.body).getPropertyValue("--background-primary").trim());
+      backgrounds.forEach(paint);
+      const background = luminance();
+      paint(style.color);
+      const foreground = luminance();
+      frames.push({
+        elapsed, expanded: button.getAttribute("aria-expanded") === "true", hovered: button.matches(":hover"),
+        ratio: (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05),
+      });
+      if (elapsed < 340) {
+        requestAnimationFrame(sample);
+      } else {
+        window.tocContrast = {
+          trusted: event.isTrusted,
+          transition: style.transitionProperty,
+          accentBorder: pixels(style.borderTopColor) === pixels(style.getPropertyValue("--ms-accent-ink").trim()),
+          frames,
+        };
+      }
+    };
+    sample();
+  }, { once: true });
+  return true;
+}
+
 try {
   await Promise.all([
     writeFile(join(temp, "chapters.pdf"), await createPdf(true)),
@@ -227,7 +285,14 @@ try {
     writeFile(join(temp, "obsidian.ts"), await readFile(join(project, "src/workspace/obsidian-fixture.txt"))),
     writeFile(join(temp, "fixture.ts"), source),
     writeFile(join(temp, "index.html"), `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/styles.css">
-      <style>body{margin:0}.test-item-view{height:100dvh;display:flex;flex-direction:column}.test-item-view > .view-content{flex:1;min-height:0}</style>
+      <style>
+        body{margin:0}
+        /* Obsidian 1.15.1 默认桌面主题 */
+        body.theme-light{--background-primary:#fff;--background-secondary:#f6f6f6;--background-modifier-hover:rgba(0,0,0,.067);--text-normal:#222}
+        body.theme-dark{--background-primary:#1c1c1c;--background-secondary:#282828;--background-modifier-hover:rgba(255,255,255,.067);--text-normal:#dadada}
+        .test-item-view{height:100dvh;display:flex;flex-direction:column}
+        .test-item-view > .view-content{flex:1;min-height:0}
+      </style>
       <body class="theme-light"><main id="fixtures"></main><script src="/fixture.js"></script>`),
   ]);
   await build({
@@ -468,6 +533,45 @@ try {
       await evaluate("document.body.className = 'theme-light'");
       if (await visible(primary)) await button("取消");
       await evaluate("fixture.close().then(() => true)");
+    }
+  });
+
+  await check("独立 PDF 目录按钮双主题全配色逐帧与持续悬停对比度", async () => {
+    const cases = [];
+    const capture = async () => {
+      await evaluate(`(${captureTocContrast})(${JSON.stringify(tocButton)})`);
+      await click(tocButton);
+      await waitFor("window.tocContrast !== null");
+      return evaluate("window.tocContrast");
+    };
+    try {
+      await browser("set", "viewport", "1440", "900");
+      for (const theme of ["light", "dark"]) {
+        await open();
+        for (const palette of ["root", "indigo", "blue", "green", "purple", "amber", "rose"]) {
+          const classes = `theme-${theme} ms-theme-${theme}` + (palette === "root" ? "" : " ms-accent-" + palette);
+          await evaluate(`document.body.className = ${JSON.stringify(classes)}`);
+          await browser("hover", tocButton);
+          const expanded = await capture();
+          const closed = await capture();
+          for (const [state, trace, steady] of [[true, expanded, 4.8], [false, closed, theme === "light" ? 12 : 4.5]]) {
+            const label = `${theme} ${palette} ${state ? "展开" : "关闭悬停"}`;
+            assert.equal(trace.trusted, true, label);
+            assert.ok(trace.frames.length > 2 && trace.frames[0].elapsed < 16 && trace.frames.at(-1).elapsed >= 340, `${label} 采样不足`);
+            for (const frame of trace.frames) {
+              assert.ok(frame.expanded === state && frame.hovered, `${label} 状态或悬停丢失：${JSON.stringify(frame)}`);
+              assert.ok(frame.ratio >= 4.5, `${label} 逐帧对比度不足：${JSON.stringify(frame)}`);
+            }
+            assert.ok(trace.frames.at(-1).ratio >= steady, `${label} 稳态对比度低于 ${steady}`);
+            assert.doesNotMatch(trace.transition, /(?:^|,\s*)(?:all|color|background|background-color)(?=,|$)/, label);
+          }
+          assert.equal(closed.accentBorder, true, `${theme} ${palette} 悬停描边色`);
+          cases.push({ theme, palette, expanded, closed });
+        }
+      }
+      return cases;
+    } finally {
+      await evaluate("document.body.className = 'theme-light'");
     }
   });
 

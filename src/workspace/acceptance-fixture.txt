@@ -3670,6 +3670,69 @@ try{
     assert(!tool('continuous-excerpt').disabled,'writing PDF entry unavailable');
     tool('excerpt.extend').click();await frame();assert(tool('continuous-excerpt').disabled,'extend tool must disable continuous excerpt');
   });
+  await test('Traditional PDF continuous excerpt stays reachable and can finish after switching toolbars',async()=>{
+    const p=await fresh();
+    p.store.setStudyInterface(p.set.id,'traditional');
+    await p.view.openFile(p.delta);
+    p.view.refresh(true);
+    await frame();
+    const reader=p.view.getReader() as ReaderView;
+    const traditional=()=>p.root.querySelector<HTMLElement>('.ms-bottom-capsule-shell[aria-label="MN4 阅读工具栏"]')!;
+    const overlap=(a:DOMRect,b:DOMRect)=>
+      Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
+    const checkStatus=(dock:HTMLElement,count:number)=>{
+      assert(reader.getContinuousExcerpt().active,'continuous excerpt session ended');
+      const status=dock?.querySelector<HTMLElement>(':scope > .ms-bottom-continuous-status[role="status"]');
+      assert(status?.checkVisibility()&&status.textContent?.includes(`连续摘录中 · ${count} 段`),'continuous excerpt status missing or incorrect');
+      const finish=status!.querySelector<HTMLButtonElement>('button.ms-bottom-continuous-finish[aria-label="完成连续摘录"]')!;
+      assert(finish?.checkVisibility()&&!finish.disabled&&finish.textContent==='完成','finish control unavailable');
+      const statusBox=status!.getBoundingClientRect(),finishBox=finish.getBoundingClientRect();
+      assert([statusBox,finishBox].every(box=>box.width>0&&box.height>0),'continuous excerpt controls have no area');
+      assert(document.elementFromPoint(finishBox.x+finishBox.width/2,finishBox.y+finishBox.height/2)===finish,'finish center is blocked');
+      for(const control of [dock.querySelector('.ms-bottom-primary'),p.root.querySelector('.ms-native-divider-link')]){
+        assert(control?.checkVisibility(),'neighboring control unavailable');
+        const box=control!.getBoundingClientRect();
+        assert(!overlap(statusBox,box)&&!overlap(finishBox,box),'continuous excerpt controls overlap '+control!.className);
+      }
+      return finish;
+    };
+    window.dispatchEvent(new KeyboardEvent('keydown',{key:'˚',code:'KeyK',metaKey:true,altKey:true,bubbles:true,cancelable:true}));
+    await frame();
+    assert(traditional().dataset.mode==='reading','expected reading toolbar');
+    checkStatus(traditional(),0);
+    button(traditional(),'书写').click();
+    await frame();
+    assert(traditional().dataset.mode==='writing','expected writing toolbar');
+    checkStatus(traditional(),0);
+    p.store.setStudyInterface(p.set.id,'scenes');
+    p.view.refresh(true);
+    await frame();
+    checkStatus(p.root.querySelector('.ms-bottom-capsule-shell[aria-label="学习场景工具栏"]')!,0);
+    p.store.setStudyInterface(p.set.id,'traditional');
+    p.view.refresh(true);
+    await frame();
+    checkStatus(traditional(),0);
+    button(traditional(),'阅读').click();
+    await frame();
+    await reader.renderPage(1);
+    const text=reader.getPageRecord(1)!.textLayer.querySelector('span')!.firstChild!;
+    const selection=window.getSelection()!;
+    for(const [start,end,count] of [[0,4,1],[5,9,2]]){
+      const range=document.createRange();
+      range.setStart(text,start);
+      range.setEnd(text,end);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      await until(()=>reader.getContinuousExcerpt().count===count,`PDF excerpt count did not reach ${count}`);
+      checkStatus(traditional(),count);
+    }
+    const noticeStart=notices.length;
+    checkStatus(traditional(),2).click();
+    await frame();
+    assert(!reader.getContinuousExcerpt().active&&!p.root.querySelector('.ms-bottom-continuous-status'),'finish did not close the session and remove the status');
+    assert(notices.slice(noticeStart).includes('已合并 2 段'),'finish did not report both merged excerpts');
+  });
   await test('R-C3 excerpt pens retain independent continuous state without business writes',async()=>{
     const p=await fresh();p.store.setStudyInterface(p.set.id,'scenes');await p.view.openFile(p.delta);p.view.refresh(true);await frame();
     const bar=()=>p.root.querySelector<HTMLElement>('[aria-label="学习场景工具栏"]')!;

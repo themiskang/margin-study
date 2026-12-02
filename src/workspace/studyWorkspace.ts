@@ -1388,7 +1388,8 @@ export class StudyWorkspaceView extends ItemView {
       action("bottom-writing","手写",()=>{this.setRecallActive(false);this.setReaderHandwritingMode("pen");},this.readerTool==="pen",!hasReader),
     );
     primary.append(reading,writing,recall);
-    dock.append(collapse,primary);
+    const status=this.createContinuousExcerptStatus();
+    dock.append(...(status?[status,collapse,primary]:[collapse,primary]));
     this.syncHistoryButtons();
     this.syncBottomLayout();
   }
@@ -1514,18 +1515,19 @@ export class StudyWorkspaceView extends ItemView {
       for(const item of items)if(!order.includes(item.dataset.msTool!))item.remove();
       for(const key of order){const item=items.find(candidate=>candidate.dataset.msTool===key);if(item&&item.parentElement===tools)tools.append(item);}
     }
-    const continuous=this.reader instanceof ReaderView?this.reader.getContinuousExcerpt():null;
     primary.append(sceneNav,navDivider,tools);
-    if(continuous?.active){
-      const status=el("div",{class:"ms-bottom-continuous-status",role:"status"});
-      status.append(el("span",{class:"ms-bottom-continuous-label",text:`连续摘录中 · ${continuous.count} 段`}));
-      const finish=el("button",{type:"button",class:"ms-bottom-continuous-finish clickable-icon",text:"完成","aria-label":"完成连续摘录"});
-      finish.addEventListener("click",()=>this.finishContinuousExcerpt());
-      status.append(finish);
-      dock.replaceChildren(status,collapse,primary);
-    }else{
-      dock.replaceChildren(collapse,primary);
-    }
+    const status=this.createContinuousExcerptStatus();
+    dock.replaceChildren(...(status?[status,collapse,primary]:[collapse,primary]));
+  }
+  private createContinuousExcerptStatus():HTMLElement|null {
+    const continuous=this.reader instanceof ReaderView?this.reader.getContinuousExcerpt():null;
+    if(!continuous?.active)return null;
+    const status=el("div",{class:"ms-bottom-continuous-status",role:"status"});
+    status.append(el("span",{class:"ms-bottom-continuous-label",text:`连续摘录中 · ${continuous.count} 段`}));
+    const finish=el("button",{type:"button",class:"ms-bottom-continuous-finish clickable-icon",text:"完成","aria-label":"完成连续摘录"});
+    finish.addEventListener("click",()=>this.finishContinuousExcerpt());
+    status.append(finish);
+    return status;
   }
   private readElementBottomOffset(element: HTMLElement): number {
     const parsed = parseFloat(getComputedStyle(element).bottom);

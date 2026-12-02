@@ -100,7 +100,7 @@
   background: transparent;
   color: var(--text-normal);
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease;
+  transition: transform 0.1s ease;
 }
 .ms-tb-btn:hover {
   background: var(--background-modifier-hover);
@@ -943,9 +943,9 @@ body.ms-theme-dark .ms-word-body {
 .ms-toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-bottom: 1px solid var(--ms-line); background: var(--background-secondary); align-items: center; }
 .ms-tb-btn {
   border: 1px solid var(--ms-line); background: var(--ms-card-bg); color: var(--text-normal);
-  border-radius: 999px; font-size: 12px; padding: 4px 10px; cursor: pointer; transition: all 0.15s ease;
+  border-radius: 999px; font-size: 12px; padding: 4px 10px; cursor: pointer; transition: border-color 0.15s ease, transform 0.1s ease;
 }
-.ms-tb-btn:hover { border-color: var(--ms-accent-ink); color: var(--ms-accent-ink); }
+.ms-tb-btn:hover { border-color: var(--ms-accent-ink); color: var(--text-normal); }
 .ms-tb-btn.is-active { background: var(--ms-accent); color: #fff; border-color: var(--ms-accent); }
 .ms-reader-root:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-btn { flex-shrink: 0; }
 .ms-reader-root:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-text-btn {
