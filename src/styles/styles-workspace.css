@@ -721,7 +721,7 @@ body.ms-study-host-space .claudian-container.claudian-zen {display:none!importan
 .ms-study-workspace[data-reading-theme=sepia] {--ms-reading-paper:#f5efdf;--ms-reading-canvas:#e8e2d2;--ms-reading-raised:#f1ebdb;--ms-reading-text:#211c14;--ms-native-ink:#978b79;--ms-workspace-border:#dcd6c6;--ms-reading-blend:multiply;}
 .ms-study-workspace[data-reading-theme=gray] {--ms-reading-paper:#414141;--ms-reading-canvas:#626262;--ms-reading-raised:#505050;--ms-reading-text:#f4f4f4;--ms-native-ink:#c4c4c4;--ms-workspace-border:#737373;--ms-reading-filter:invert(1) contrast(.6) brightness(1.275);}
 .ms-study-workspace[data-reading-theme=dark] {--ms-reading-paper:#000;--ms-reading-canvas:#212121;--ms-reading-raised:#111;--ms-reading-text:#b6b6b6;--ms-native-ink:#b6b6b6;--ms-workspace-border:#3c3c3c;--ms-reading-filter:invert(1) brightness(.714);}
-.ms-study-workspace:is([data-reading-theme=gray],[data-reading-theme=dark]) {--ms-reading-neutral-ink:var(--ms-reading-text);}
+.ms-study-workspace:is([data-reading-theme=gray],[data-reading-theme=dark]) {--ms-reading-neutral-ink:var(--ms-reading-text);--ms-ann-hl-alpha:20%;}
 .ms-study-workspace[data-reading-theme=green] {--ms-reading-paper:#edfacc;--ms-reading-canvas:#dfecc0;--ms-reading-raised:#e6f3c5;--ms-reading-text:#1b241a;--ms-native-ink:#69a67a;--ms-workspace-border:#cedeb3;--ms-reading-blend:multiply;}
 .ms-study-workspace[data-reading-theme=white] {background:var(--ms-reading-paper);color:var(--ms-reading-text);}
 .ms-study-workspace[data-reading-theme]:not([data-reading-theme=white]) {background:var(--ms-reading-paper);color:var(--ms-reading-text);}

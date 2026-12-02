@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立阅读器工具栏文字按钮自适应定宽并允许批注组折行，独立 PDF 目录和批注提示使用阅读器配色。
+ * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立阅读器工具栏文字按钮自适应定宽并允许批注组折行，独立 PDF 目录和批注提示使用阅读器配色。PDF 高亮按纸面浓度变量混色。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -222,8 +222,7 @@
   filter: brightness(0.92);
 }
 .ms-ann-highlight {
-  opacity: 0.38;
-  mix-blend-mode: multiply;
+  background: color-mix(in srgb, var(--ms-hl-color) var(--ms-ann-hl-alpha, 30%), transparent);
 }
 .ms-ann-underline {
   border-bottom: 2px solid;

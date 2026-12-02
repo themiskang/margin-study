@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器和存储。
- * [OUTPUT]: 提供 PDF 标注控制器与套索选区位置刷新。
+ * [OUTPUT]: 提供 PDF 标注控制器与套索选区位置刷新。以 `--ms-hl-color` 注入高亮色。
  * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -998,7 +998,7 @@ export class AnnotationController extends BaseAnnotationController {
       div.style.width = `${width}px`;
       div.style.height = `${height}px`;
       if (ann.type === "highlight") {
-        div.style.background = ann.color;
+        div.style.setProperty("--ms-hl-color", ann.color);
       } else if (ann.type === "underline") {
         div.style.borderBottomColor = ann.color;
       } else if (ann.type === "strike") {
