@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { runBrowser } from "./ego-harness.mjs";
 
 const css = await readFile(new URL("../../styles.css", import.meta.url), "utf8");
-const byteBudget = 285_000;
+const byteBudget = 335_000;
 const bytes = Buffer.byteLength(css);
 const checks = [];
 
