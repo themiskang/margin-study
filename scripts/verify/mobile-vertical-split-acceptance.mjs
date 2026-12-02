@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 复用工作区合成宿主、生产样式与浏览器输入通道。
- * [OUTPUT]: 核对触控拖动与写盘恢复、抽屉与底栏净空、平板与桌面冻结几何。
+ * [OUTPUT]: 核对首屏文档入口可读与菜单命中、触控拖动与写盘恢复、抽屉与底栏净空、冻结几何。
  * [POS]: 公开工作区布局验收入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -59,6 +59,12 @@ window.mobileSplit = {
     if (options.scenes) current.store.setStudyInterface(current.set.id, "scenes");
     current.store.settings.theme = options.dark ? "dark" : "light";
     applyTheme(current.plugin);
+    if (options.documentPath) {
+      const { content } = current.sources.get("Alpha.html")!;
+      const file = new TFile(options.documentPath, content.length);
+      current.sources.set(file.path, { file, content });
+      await current.view.openFile(file);
+    }
     current.view.refresh(true);
     await until(() => current.root.querySelector(".ms-document-body p"), "文档内容未打开");
     touchStarts = [];
@@ -73,6 +79,54 @@ window.mobileSplit = {
   },
   touchStarts() { return touchStarts; },
   hitClass({x, y}) { return document.elementFromPoint(x, y)?.className; },
+  setLeftRibbon(widthPx) {
+    target.style.boxSizing = widthPx ? "border-box" : "";
+    target.style.paddingLeft = widthPx ? widthPx + "px" : "";
+  },
+  topDocumentEntry() {
+    const context = current.root.querySelector(".ms-workspace-context");
+    const entries = [...context.querySelectorAll("button.ms-workspace-context-item")].slice(0, 3);
+    const documentButton = entries[2];
+    const follow = current.root.querySelector(".ms-workspace-follow-selection");
+    const box = node => node.getBoundingClientRect();
+    const clip = box(context), doc = box(documentButton), followRect = box(follow);
+    const tolerance = 0.5;
+    const overlap = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const inside = (rect, bounds) => rect.left >= bounds.left - tolerance && rect.right <= bounds.right + tolerance
+      && rect.top >= bounds.top - tolerance && rect.bottom <= bounds.bottom + tolerance;
+    const center = (node, rect) => {
+      const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      return { point: { x, y }, hit: node.contains(document.elementFromPoint(x, y)) };
+    };
+    const labels = entries.map(button => {
+      const label = button.querySelector(".ms-workspace-context-label");
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const rect = range.getBoundingClientRect();
+      const visibleWidth = overlap(rect, clip);
+      const chevron = box(button.querySelector(".ms-workspace-context-chevron"));
+      return {
+        text: label.textContent,
+        width: rect.width,
+        visibleWidth,
+        readable: rect.width > 0 && visibleWidth >= rect.width - tolerance && inside(rect, clip)
+          && label.scrollWidth <= label.clientWidth + tolerance
+          && rect.right <= chevron.left + tolerance,
+        clearFade: clip.right - 16 - rect.right,
+      };
+    });
+    return {
+      workspaceWidth: box(current.root).width,
+      scrollLeft: context.scrollLeft,
+      labels,
+      documentTitle: documentButton.title,
+      insideClip: inside(doc, clip),
+      documentCenter: center(documentButton, doc),
+      followCenter: center(follow, followRect),
+      contextFollowOverlap: overlap(clip, followRect),
+      documentFollowOverlap: overlap(doc, followRect),
+    };
+  },
   point(selector) {
     const node = current.root.querySelector(selector);
     if (!node?.checkVisibility()) return null;
@@ -205,6 +259,17 @@ async function tapPoint(point) {
   await touch("touchStart", point);
   await touch("touchEnd");
 }
+async function assertTopDocumentEntry(caption) {
+  const entry = await evaluate("mobileSplit.topDocumentEntry()");
+  assert.equal(entry.scrollLeft, 0, caption);
+  assert.deepEqual(entry.labels.map(label => label.text), ["学习集", "场景模板", "文档"], caption);
+  assert.ok(entry.labels.every(label => label.readable), `${caption} 标签被裁切或遮挡：${JSON.stringify(entry.labels)}`);
+  assert.ok(entry.labels[2].clearFade >= -0.5, caption);
+  assert.ok(entry.insideClip && entry.documentCenter.hit && entry.followCenter.hit, `${caption}：${JSON.stringify(entry)}`);
+  assert.equal(entry.contextFollowOverlap, 0, caption);
+  assert.equal(entry.documentFollowOverlap, 0, caption);
+  return entry;
+}
 function assertClearance({ boxes, clearance }) {
   assert.ok(boxes.capsule && clearance > 0);
   for (const name of ["reader", "map", "visibility", "link", "floating"]) {
@@ -276,6 +341,7 @@ try {
       const options = { scenes: true, dark };
       await open(options);
       const initial = await measure();
+      const entry = await assertTopDocumentEntry(`${width}×${height} dark=${dark}`);
       assert.deepEqual(initial.viewport, [width, height]);
       assert.ok(initial.isStackedVertically, "手机打开后未上下分屏");
       for (const pane of [initial.boxes.reader, initial.boxes.map]) {
@@ -335,10 +401,39 @@ try {
       assert.ok(reopened.isStackedVertically && bottom(reopened.boxes.map) <= reopened.boxes.reader[1]);
       assert.ok(Math.abs(ratio(reopened) - ratio(dragged)) < 0.005);
       assertClearance(reopened);
-      console.log(JSON.stringify({ case: "phone", dark, initial, starts, dragged, mapScroll, readerOnly, mapOnly, reversed, scroll, collapsed, reopened }));
+      console.log(JSON.stringify({ case: "phone", dark, initial, entry, starts, dragged, mapScroll, readerOnly, mapOnly, reversed, scroll, collapsed, reopened }));
     }
   }
   await viewport(390, 844);
+  const documentPath = "深度阅读与记忆巩固指南.html";
+  const setLeftRibbon = width => evaluate(`mobileSplit.setLeftRibbon(${width}); true`);
+  try {
+    await setLeftRibbon(43);
+    for (const dark of [false, true]) {
+      await open({ scenes: true, dark, documentPath });
+      const layout = await measure();
+      assert.deepEqual(layout.viewport, [390, 844]);
+      assert.deepEqual([layout.boxes.toolbar[0], layout.boxes.toolbar[2]], [43, 347]);
+      assert.ok(layout.isStackedVertically && bottom(layout.boxes.reader) <= layout.boxes.map[1]);
+      const entry = await assertTopDocumentEntry(`390×844 左功能区 43px dark=${dark}`);
+      assert.equal(entry.workspaceWidth, 347);
+      assert.equal(entry.documentTitle, documentPath);
+
+      await tapPoint(entry.documentCenter.point);
+      await browser("wait", "--fn", 'document.querySelector("#test-menu")?.textContent.includes("关闭文档视图")');
+      const documentMenu = await evaluate('document.querySelector("#test-menu").textContent');
+      // 合成宿主菜单由夹具关闭。
+      await evaluate('document.querySelector("#test-menu").remove(); true');
+      await tapPoint(entry.followCenter.point);
+      await browser("wait", "--fn", 'document.querySelector("#test-menu")?.textContent.includes("摘录去向")');
+      const followMenu = await evaluate('document.querySelector("#test-menu").textContent');
+      await evaluate('document.querySelector("#test-menu").remove(); true');
+      await measure();
+      console.log(JSON.stringify({ case: "phone-left-ribbon", dark, layout, entry, documentMenu, followMenu }));
+    }
+  } finally {
+    await setLeftRibbon(0);
+  }
   await open({ state: { library: true, auxiliary: "review", placement: "right", ratio: 0.7 } });
   const drawersClosed = await measure();
   assert.ok(drawersClosed.isStackedVertically && Math.abs(ratio(drawersClosed) - 0.5) < 0.01);
@@ -363,6 +458,7 @@ try {
   assert.ok(resized.boxes.reader[0] > resized.boxes.map[0]);
   console.log(JSON.stringify({ case: "drawers", drawersClosed, libraryOpen, auxiliaryOpen, resized }));
   console.log("PASS 6 组手机浅暗触控验收，6 组平板与桌面冻结几何，1 组传统界面抽屉和跨断点恢复。");
+  console.log("PASS 6 组全宽与 2 组左功能区首屏文档入口几何，左功能区浅暗双主题实际点击两个菜单。");
 } finally {
   touchSocket?.close();
   if (server.listening) {

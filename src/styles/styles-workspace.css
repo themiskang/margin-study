@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 工作区和主页类名、宿主栏设置与 Obsidian 窗口变量。
- * [OUTPUT]: 工作区和主页样式。手机竖屏排列上下分屏与抽屉。
+ * [OUTPUT]: 工作区和主页样式。手机竖屏排列上下分屏与抽屉，窄容器收敛场景顶栏上下文入口宽度。
  * [POS]: 隔离阅读窗格、脑图窗格与玻璃浮层。胶囊与溢出菜单共享底栏配色，宿主暗色变量从 body 继承。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1450,14 +1450,21 @@ body.theme-dark:not(.ms-theme-dark) .ms-study-workspace[data-reading-theme][data
   margin-bottom:var(--ms-bottom-bar-clearance,0px);
 }
 .ms-study-workspace[data-mobile-split] .ms-workspace-reader-host {margin-bottom:0;}
+@container (max-width:700px) {
+  .ms-workspace-toolbar.has-scene-header .ms-workspace-context .ms-workspace-context-icon {flex:0 0 32px;width:32px;padding:5px;}
+  .ms-study-workspace .ms-workspace-toolbar.has-scene-header .ms-workspace-context button.ms-workspace-context-item {margin-left:2px;padding-inline:5px;gap:2px;}
+  .ms-workspace-toolbar.has-scene-header .ms-workspace-context .ms-workspace-context-item:nth-of-type(2) {width:64px;}
+  .ms-workspace-toolbar.has-scene-header .ms-workspace-context .ms-workspace-context-item:nth-of-type(3) {width:66px;}
+  .ms-workspace-toolbar.has-scene-header .ms-workspace-context .ms-workspace-context-item:nth-of-type(4) {width:clamp(82px,calc(100% - 186px),148px);}
+  /* 窄屏胶囊使用整像素槽位，使滚动末端与可测滚动宽度一致。 */
+  .ms-workspace-toolbar.has-scene-header .ms-workspace-context .ms-workspace-context-item:nth-of-type(5) {width:84px;}
+}
 @media (min-height:600px) {
   .ms-study-workspace[data-mobile-split] .ms-workspace-toolbar.has-scene-header .ms-workspace-context {
     left:6px;
     width:calc(100% - 96px);
     transform:none;
   }
-  .ms-study-workspace[data-mobile-split].has-scene-header .ms-workspace-context button.ms-workspace-context-item {margin-inline-start:3px;}
-  .ms-study-workspace[data-mobile-split] .has-scene-header .ms-workspace-context button.ms-workspace-context-item:nth-of-type(2) {width:100px;}
   .ms-study-workspace[data-mobile-split] .ms-workspace-toolbar.has-scene-header button.ms-workspace-follow-selection {
     top:27px;
     right:6px;

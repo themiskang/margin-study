@@ -48,7 +48,7 @@
 - `docx-native-parser-acceptance.mjs` 用真实 OOXML ZIP 验证 Word 目录、结构、安全输出、批注重开与错误提示。
 - `docx-fixture.mjs` 将标题和段落夹具打包成 DOCX ZIP，供既有浏览器套件走真实转换路径。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。
-- `mobile-vertical-split-acceptance.mjs` 验证手机竖屏分屏、触控拖动持久化、抽屉与底栏净空。比对平板和桌面冻结几何。
+- `mobile-vertical-split-acceptance.mjs` 验证手机竖屏分屏、首屏顶栏文档入口可读与直击命中（含 43px 左侧功能区嵌入场景）、触控拖动持久化、抽屉与底栏净空。比对平板和桌面冻结几何。
 - `pad-toolbar-layout-acceptance.mjs` 验证工具栏、溢出菜单和底栏净空。手机竖屏校验分屏主体的净空，平板校验阅读区的净空。
 - `workspace-aux-cards.mjs` 为 C11 提供真实宿主下的配色、鼠标与键盘状态及染色隔离检查。
 - `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。
