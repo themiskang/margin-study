@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReaderView、生产样式和 PDF Worker、合成 PDF 与公开浏览器后端。
- * [OUTPUT]: 输出独立 PDF 批注、目录导航和工具栏几何断言。
+ * [OUTPUT]: 输出独立 PDF 批注、目录导航、工具栏几何与双主题对比度断言。
  * [POS]: 通过阅读器公开交互验证 FB-07。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -286,6 +286,117 @@ try {
       return { ...geometry, maxIntersection };
     });
   }
+
+  await check("独立 PDF 激活按钮与弹窗主按钮双主题全配色对比度", async () => {
+    const primary = ".ms-modal .ms-btn.primary";
+    const pen = ".ms-tb-pen";
+    const lasso = ".ms-tb-lasso";
+    const active = selector => selector + ".is-active";
+    const panels = ["#20232e", "#3f3f3f"];
+    const palettes = ["", "indigo", "blue", "green", "purple", "amber", "rose"];
+    const cases = [];
+    const measure = (theme, selector) => evaluate(`(async () => {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      if (!button?.checkVisibility()) throw new Error("对比度目标不可见");
+      const context = document.createElement("canvas").getContext("2d", { colorSpace: "srgb", willReadFrequently: true });
+      const srgb = () => [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      const paint = color => {
+        if (!CSS.supports("color", color)) throw new Error("无效颜色 " + color);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+      };
+      const luminance = rgb => rgb.map(value => value / 255)
+        .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+      const contrast = (first, second) => {
+        const a = luminance(first);
+        const b = luminance(second);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      };
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const dark = ${theme === "dark"};
+      const samples = [];
+      for (const palette of ${JSON.stringify(palettes)}) {
+        document.body.className = ${JSON.stringify(`theme-${theme} ms-theme-${theme}`)} +
+          (palette ? " ms-accent-" + palette : "");
+        await frame();
+        getComputedStyle(button).color;
+        await Promise.allSettled(button.getAnimations().filter(animation => animation.playState !== "finished").map(animation => animation.finished));
+        const layers = [];
+        for (let element = button; element; element = element.parentElement) {
+          layers.unshift(getComputedStyle(element).backgroundColor);
+        }
+        paint(dark ? "#1e1e1e" : "#fff");
+        layers.forEach(paint);
+        const background = srgb();
+        paint(getComputedStyle(button).color);
+        const foreground = srgb();
+        const ink = getComputedStyle(button).getPropertyValue("--ms-accent-ink").trim();
+        const inkRatios = dark ? ${JSON.stringify(panels)}.map(panel => {
+          paint(panel);
+          const surface = srgb();
+          paint(ink);
+          return contrast(srgb(), surface);
+        }) : [];
+        samples.push({ palette: palette || "root", foreground, background, ratio: contrast(foreground, background), inkRatios });
+      }
+      return samples;
+    })()`);
+
+    try {
+      for (const [width, height] of [[1440, 900], [1000, 760]]) {
+        await browser("set", "viewport", String(width), String(height));
+        for (const theme of ["light", "dark"]) {
+          await evaluate(`document.body.className = "theme-${theme} ms-theme-${theme}"`);
+          await open();
+          await button("目录");
+          await waitFor(`document.querySelector(${JSON.stringify(toc + " li li button")})?.checkVisibility()`);
+          const controls = { toc: await measure(theme, active(tocButton)) };
+
+          await click(pen);
+          controls.pen = await measure(theme, active(pen));
+          await click(pen);
+          await click(lasso);
+          controls.lasso = await measure(theme, active(lasso));
+          await click(lasso);
+
+          await waitFor('Boolean(document.querySelector(\'[data-page="1"] .ms-text-layer span\')?.textContent)');
+          if (!(await visible(highlight))) {
+            await evaluate(`(() => {
+              const range = document.createRange();
+              range.selectNodeContents(document.querySelector('[data-page="1"] .ms-text-layer span'));
+              window.getSelection().removeAllRanges();
+              window.getSelection().addRange(range);
+              return true;
+            })()`);
+            await waitFor('!!document.querySelector(\'[data-action-id="highlight"]\')');
+            await click('[data-action-id="highlight"]');
+          }
+          await click(highlight);
+          const hasNote = await visible(".ms-ann-note-indicator");
+          await button(hasNote ? "编辑批注" : "加批注");
+          controls.primary = await measure(theme, primary);
+          await button("取消");
+
+          for (const [control, samples] of Object.entries(controls)) {
+            for (const { palette, ratio, inkRatios } of samples) {
+              const label = `${width}×${height} ${theme} ${palette} ${control}`;
+              assert.ok(ratio >= 4.8, `${label}: ${ratio} < 4.8`);
+              for (const [index, value] of inkRatios.entries()) {
+                assert.ok(value >= 4.5, `${label} ${panels[index]}: ${value} < 4.5`);
+              }
+            }
+          }
+          cases.push({ width, height, theme, controls });
+        }
+      }
+      return cases;
+    } finally {
+      await evaluate("document.body.className = 'theme-light'");
+      if (await visible(primary)) await button("取消");
+      await evaluate("fixture.close().then(() => true)");
+    }
+  });
 
   console.log(JSON.stringify({ passed: results.filter(result => result.passed).length, total: results.length, results }, null, 2));
   if (results.some(result => !result.passed)) process.exitCode = 1;

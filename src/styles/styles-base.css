@@ -880,15 +880,22 @@ body.ms-theme-dark .ms-mindmap {
    暗色模式由 body.ms-theme-dark 控制插件面板配色
    ======================================================================= */
 :root {
-  --ms-accent: #5b6cff;
-  --ms-accent-soft: rgba(91, 108, 255, 0.12);
+  --ms-accent: #4254f5;
+  --ms-accent-soft: rgba(66, 84, 245, 0.12);
 }
-body.ms-accent-indigo { --ms-accent: #5b6cff; --ms-accent-soft: rgba(91, 108, 255, 0.12); }
-body.ms-accent-blue   { --ms-accent: #2f9bff; --ms-accent-soft: rgba(47, 155, 255, 0.12); }
-body.ms-accent-green  { --ms-accent: #1fb98c; --ms-accent-soft: rgba(31, 185, 140, 0.12); }
-body.ms-accent-purple { --ms-accent: #9b5bff; --ms-accent-soft: rgba(155, 91, 255, 0.12); }
-body.ms-accent-amber  { --ms-accent: #ff9f43; --ms-accent-soft: rgba(255, 159, 67, 0.12); }
-body.ms-accent-rose   { --ms-accent: #ff5b8a; --ms-accent-soft: rgba(255, 91, 138, 0.12); }
+body {
+  --ms-accent-soft: color-mix(in srgb, var(--ms-accent) 12%, transparent);
+  --ms-accent-ink: var(--ms-accent);
+}
+body.ms-accent-indigo { --ms-accent: #4254f5; }
+body.ms-accent-blue   { --ms-accent: #0067cc; }
+body.ms-accent-green  { --ms-accent: #0a7a56; }
+body.ms-accent-purple { --ms-accent: #7d3cf0; }
+body.ms-accent-amber  { --ms-accent: #a15500; }
+body.ms-accent-rose   { --ms-accent: #c82356; }
+:is(body.theme-dark, body.ms-theme-dark) {
+  --ms-accent-ink: color-mix(in srgb, var(--ms-accent) 42%, #fff);
+}
 
 body.ms-theme-dark .ms-sidebar,
 body.ms-theme-dark .ms-mindmap-root,
@@ -926,10 +933,10 @@ body.ms-theme-dark .ms-word-body {
   padding: 6px 12px; font-size: 13px; cursor: pointer; border-radius: 8px 8px 0 0; position: relative;
 }
 .ms-sidebar-tab:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
-.ms-sidebar-tab.is-active { color: var(--ms-accent); font-weight: 600; }
+.ms-sidebar-tab.is-active { color: var(--ms-accent-ink); font-weight: 600; }
 .ms-sidebar-tab.is-active::after {
   content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px;
-  background: var(--ms-accent); border-radius: 2px;
+  background: var(--ms-accent-ink); border-radius: 2px;
 }
 .ms-sidebar-body { padding: 8px; flex: 1; overflow: auto; }
 
@@ -939,7 +946,7 @@ body.ms-theme-dark .ms-word-body {
   border: 1px solid var(--ms-line); background: var(--ms-card-bg); color: var(--text-normal);
   border-radius: 999px; font-size: 12px; padding: 4px 10px; cursor: pointer; transition: all 0.15s ease;
 }
-.ms-tb-btn:hover { border-color: var(--ms-accent); color: var(--ms-accent); }
+.ms-tb-btn:hover { border-color: var(--ms-accent-ink); color: var(--ms-accent-ink); }
 .ms-tb-btn.is-active { background: var(--ms-accent); color: #fff; border-color: var(--ms-accent); }
 .ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-btn { flex-shrink: 0; }
 .ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-text-btn {
@@ -1050,7 +1057,7 @@ body.ms-theme-dark .ms-word-body {
 /* 节点浮动工具栏 */
 .ms-node-toolbar { background: var(--background-primary); border: 1px solid var(--ms-line); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.16); padding: 6px; gap: 4px; flex-wrap: wrap; }
 .ms-node-tb-item { border: 1px solid var(--ms-line); background: var(--ms-card-bg); color: var(--text-normal); border-radius: 8px; font-size: 12px; padding: 4px 8px; cursor: pointer; }
-.ms-node-tb-item:hover { border-color: var(--ms-accent); color: var(--ms-accent); }
+.ms-node-tb-item:hover { border-color: var(--ms-accent-ink); color: var(--ms-accent-ink); }
 
 /* 填空遮挡 */
 .ms-cloze { color: var(--ms-accent); font-weight: 600; cursor: pointer; background: var(--ms-accent-soft); border-radius: 4px; padding: 0 4px; }
@@ -1069,11 +1076,11 @@ body.ms-theme-dark .ms-word-body {
 .ms-modal { border-radius: 16px !important; padding: 16px !important; box-shadow: 0 12px 40px rgba(0,0,0,0.22) !important; }
 .ms-modal-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .ms-btn { border: 1px solid var(--ms-line); background: var(--ms-card-bg); color: var(--text-normal); border-radius: 10px; padding: 6px 14px; cursor: pointer; font-size: 13px; }
-.ms-btn:hover { border-color: var(--ms-accent); color: var(--ms-accent); }
+.ms-btn:hover { border-color: var(--ms-accent-ink); color: var(--ms-accent-ink); }
 .ms-btn.primary { background: var(--ms-accent); color: #fff; border-color: var(--ms-accent); }
 .ms-modal div:has(> .ms-btn[title^="将所选卡片加入学习集绑定的复习卡组"]) > .ms-btn:first-child {background:#1692fe;color:#fff;border-color:#1692fe;}
 .ms-modal div:has(> .ms-btn[title^="将所选卡片加入学习集绑定的复习卡组"]) > .ms-btn:first-child:hover {background:#0f86ec;color:#fff;border-color:#0f86ec;}
-.ms-btn.is-active { background: var(--ms-accent-soft); color: var(--ms-accent); }
+.ms-btn.is-active { background: var(--ms-accent-soft); color: var(--ms-accent-ink); }
 
 .ms-search { width: 100%; box-sizing: border-box; border: 1px solid var(--ms-line); border-radius: 10px; padding: 6px 10px; background: var(--ms-card-bg); color: var(--text-normal); font-size: 13px; margin-bottom: 6px; }
 
@@ -1126,8 +1133,8 @@ body.ms-theme-dark .ms-word-body {
   width: 22px; height: 22px; border: none; background: transparent;
   color: var(--text-muted); cursor: pointer; border-radius: 6px;
 }
-.ms-page-btn:hover { background: var(--ms-accent-soft); color: var(--ms-accent); }
-.ms-page-btn.is-on { color: var(--ms-accent); }
+.ms-page-btn:hover { background: var(--ms-accent-soft); color: var(--ms-accent-ink); }
+.ms-page-btn.is-on { color: var(--ms-accent-ink); }
 
 /* 书页折叠：仅保留页眉控制条 */
 .ms-page-folded { height: 34px !important; overflow: hidden; }
@@ -1150,7 +1157,7 @@ body.ms-theme-dark .ms-word-body {
 
 /* 文档内搜索 / 关键词链接：蓝色虚线下划（模拟 MN4 关键词链接） */
 .ms-search-hit {
-  background: var(--ms-accent-soft, rgba(91,108,255,.18));
+  background: var(--ms-accent-soft, rgba(66,84,245,.18));
   color: var(--ms-accent);
   border-radius: 3px;
   box-shadow: inset 0 -2px 0 var(--ms-accent);
@@ -1159,8 +1166,8 @@ body.ms-theme-dark .ms-word-body {
 /* 卡片关键词 chips（蓝虚线，可点击触发文档搜索） */
 .ms-kwchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .ms-kwchip {
-  font-size: 12px; color: var(--ms-accent); cursor: pointer;
-  border-bottom: 2px dashed var(--ms-accent); padding-bottom: 1px;
+  font-size: 12px; color: var(--ms-accent-ink); cursor: pointer;
+  border-bottom: 2px dashed var(--ms-accent-ink); padding-bottom: 1px;
 }
 .ms-kwchip:hover { background: var(--ms-accent-soft); }
 
