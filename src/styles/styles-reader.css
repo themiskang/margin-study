@@ -1,10 +1,11 @@
 /**
  * [INPUT]: 依赖阅读器生成的页面和控件类名。
  * [OUTPUT]: 提供阅读器页面、标注和控件样式。
- * [POS]: 定义 PDF 页面层叠与手写预览，保留留白层的交互优先级。
+ * [POS]: 隔离桌面 PDF 页面的布局与样式。页面边缘保留批注和留白层交互。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 /* Reader controls use the vault theme; page surfaces remain the document's own canvas. */
+.ms-page:not(.ms-mobile-page) { contain: layout style; }
 .ms-extend-placing .ms-page { cursor: crosshair; }
 .ms-extend-layer { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
 .ms-extend-surface { position: absolute; inset: 0; pointer-events: none; }
