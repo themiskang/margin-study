@@ -18,7 +18,7 @@
 .ms-review-tools { margin:16px 0; }
 .ms-review-btns { padding-top:14px; border-top:1px solid var(--background-modifier-border); }
 .ms-review-btns .ms-grade { flex:1; min-width:115px; padding:12px; }
-.ms-review-deck-badge { display:inline-flex; align-items:center; padding:2px 7px; border:1px solid color-mix(in srgb,var(--interactive-accent) 40%,transparent); border-radius:5px; font-size:11px; color:var(--interactive-accent); background:var(--background-secondary); }
+.ms-review-deck-badge { display:inline-flex; align-items:center; padding:2px 7px; border:1px solid color-mix(in srgb,var(--ms-accent-ink) 40%,transparent); border-radius:5px; font-size:11px; color:var(--ms-accent-ink); background:var(--background-secondary); }
 .ms-review-deck-badges { margin:5px 0; }
 .ms-deck-modal { width:min(720px,94vw); }
 .ms-review-field { display:flex; flex-direction:column; gap:8px; font-weight:500; }
@@ -57,7 +57,7 @@
 .ms-practice-response>button { justify-self:start; }
 .ms-practice-verdicts { display:flex; flex-wrap:wrap; gap:8px; }
 .ms-practice-reference { padding:12px; background:var(--background-secondary); border-left:3px solid var(--interactive-accent); }
-.ms-practice-correction { color:var(--text-accent); }
+.ms-practice-correction { color:var(--ms-accent-ink); }
 .ms-practice-history { margin:16px 0; }
 .ms-practice-history summary { cursor:pointer; font-weight:600; }
 .ms-practice-history-row { padding:12px 0; border-bottom:1px solid var(--background-modifier-border); overflow-wrap:anywhere; }
@@ -71,12 +71,11 @@
 .ms-review-context-actions { position:absolute; left:50%; bottom:10px; transform:translateX(-50%); z-index:1; display:flex; gap:8px; flex-wrap:wrap; justify-content:center; width:max-content; max-width:95%; }
 .ms-native-review-paper.has-review-context-actions .ms-native-review-content { bottom:55px; }
 .ms-review-context-return { position:fixed; z-index:1100; top:16px; right:16px; box-shadow:0 2px 12px #0004; }
-.ms-modal.ms-native-review { --review-edge:10.7vw; --review-gap:clamp(12px,1.32vw,20px); --review-toolbar:#747b85; position:relative; width:100vw!important; height:100vh!important; max-height:none!important; max-width:none!important; padding:0!important; margin:0!important; border:0!important; border-radius:0!important; background:transparent!important; box-shadow:none!important; overflow:hidden!important; color:#111; font:16px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; }
+.ms-modal.ms-native-review { --review-edge:10.7vw; --review-gap:clamp(12px,1.32vw,20px); --review-toolbar:#5e5f64; position:relative; width:100vw!important; height:100vh!important; max-height:none!important; max-width:none!important; padding:0!important; margin:0!important; border:0!important; border-radius:0!important; background:transparent!important; box-shadow:none!important; overflow:hidden!important; color:#111; font:16px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; }
 .ms-native-review-counter { position:absolute; top:3.2vh; left:0; width:100%; color:#fff; text-align:center; font-size:14px; line-height:22px; font-weight:500; }
 .ms-native-review-paper { position:absolute; left:var(--review-edge); right:var(--review-edge); top:8.45vh; bottom:10.5vh; margin:0; background:#fff; border-radius:8px; overflow:hidden; box-shadow:0 0 1px rgba(0,0,0,.15); }
 .ms-native-review-paper-tools { position:absolute; inset:12px 16px auto; height:28px; display:grid; grid-template-columns:1fr 1fr 1fr; align-items:center; z-index:1; }
 .ms-native-review .ms-native-review-edit,.ms-native-review .ms-native-review-icon { display:inline-flex; align-items:center; justify-content:center; min-height:0; height:30px; min-width:30px; padding:0; margin:0; border:0; border-radius:4px; background:transparent; color:var(--review-toolbar); box-shadow:none!important; font:inherit; cursor:pointer; }
-.theme-light .ms-native-review .ms-native-review-edit { color:#5e5f64; }
 .ms-native-review-edit { justify-self:start; font-size:15px; font-weight:400; }
 .ms-native-review-favorite { justify-self:center; }
 .ms-native-review-notes { justify-self:end; }
@@ -92,9 +91,8 @@
 .ms-native-review .ms-review-browser-card h2 { font-size:18px; margin:0 0 14px; }
 .ms-native-review .ms-review-browser-answer { margin:16px 0 0; padding:0; border:0; }
 .ms-native-review-footer { position:absolute; left:var(--review-edge); right:var(--review-edge); bottom:3.3vh; height:clamp(34px,4.65vh,44px); display:grid; grid-template-columns:30px repeat(4,minmax(0,1fr)) 30px; column-gap:var(--review-gap); align-items:stretch; }
-.ms-native-review-footer .ms-native-review-icon { height:100%; color:#dedfe1; }
+.ms-native-review-footer .ms-native-review-icon { height:100%; color:#fff; }
 .ms-native-review-mode { grid-column:1; grid-row:1; }
-.ms-native-review-mode.is-active { color:#fff; }
 .ms-native-review-close { grid-column:6; grid-row:1; }
 .ms-native-review-close svg { width:22px; height:22px; }
 .ms-native-review .ms-review-btns { grid-column:2/span 4; grid-row:1; padding:0; margin:0; border:0; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--review-gap); }
@@ -119,7 +117,7 @@
 .ms-native-review-browse .ms-native-review-previous { left:33.85%; }
 .ms-native-review-browse .ms-native-review-next { left:66.15%; }
 .ms-native-review-browse .ms-native-review-previous:disabled,.ms-native-review-browse .ms-native-review-next:disabled { opacity:.75; }
-.ms-native-review-inspector { position:absolute; top:52px; right:16px; width:min(360px,calc(100% - 32px)); max-height:calc(100% - 72px); overflow:auto; padding:14px; border:1px solid #d9dadd; border-radius:10px; background:#fff; color:#222; box-shadow:0 8px 32px rgba(0,0,0,.18); z-index:2; box-sizing:border-box; font-size:13px; }
+.ms-native-review-inspector { position:absolute; top:52px; right:16px; width:min(360px,calc(100% - 32px)); max-height:calc(100% - 72px); overflow:auto; padding:14px; border:1px solid var(--background-modifier-border,#d9dadd); border-radius:10px; background:var(--background-primary,#fff); color:var(--text-normal,#222); box-shadow:0 8px 32px rgba(0,0,0,.18); z-index:2; box-sizing:border-box; font-size:13px; }
 .ms-native-review-inspector[hidden] { display:none; }
 .ms-native-review-inspector .ms-review-response { border:0; padding:0; margin:12px 0; background:none; }
 .ms-native-review-inspector textarea { min-height:72px; width:100%; resize:vertical; }
@@ -130,7 +128,7 @@
 .ms-native-review-completion h3 { margin:0 16px 22px; font-size:14px; font-weight:600; }
 .ms-native-review-completion p { margin:0 16px 10px; }
 .ms-native-review-completion-actions { display:grid; grid-template-columns:1fr 1fr; border-top:1px solid #c8c8c8; }
-.ms-native-review-completion-actions button { height:42px; padding:0; border:0; border-radius:0; color:#007aff; background:transparent; box-shadow:none; font:14px -apple-system,BlinkMacSystemFont,sans-serif; }
+.ms-native-review-completion-actions button { height:42px; padding:0; border:0; border-radius:0; color:#0058c6; background:transparent; box-shadow:none; font:14px -apple-system,BlinkMacSystemFont,sans-serif; }
 .ms-native-review-completion-actions button+button { border-left:1px solid #c8c8c8; font-weight:600; }
 @media(max-width:760px) { .ms-modal.ms-native-review { --review-edge:4vw; --review-gap:10px; } .ms-native-review-content { inset:64px 24px 20px; } .ms-native-review .ms-review-btns .ms-grade { min-width:0; font-size:12px; } }
 
@@ -138,7 +136,7 @@
 .ms-native-card-editor-bg { background:transparent!important; }
 .ms-modal.ms-native-card-editor { position:absolute; left:clamp(16px,22.22vw,calc(100vw - 536px)); top:clamp(32px,18.97vh,calc(100vh - 616px)); width:520px!important; height:560px; min-width:360px; min-height:320px; max-width:calc(100vw - 32px); max-height:calc(100vh - 90px); margin:0!important; padding:0!important; border:0; border-radius:16px!important; overflow:visible; background:#fff!important; color:#111!important; box-shadow:0 1px 12px rgba(0,0,0,.18)!important; font:16px/1.25 Helvetica,-apple-system,sans-serif; }
 .ms-native-card-top { position:absolute; top:9px; left:20px; right:16px; height:26px; display:flex; align-items:center; justify-content:space-between; }
-.ms-native-card-type,.ms-native-card-icon,.ms-native-card-comment { margin:0; padding:0; height:28px; min-height:0; border:0; background:transparent; color:#717a85; border-radius:0; box-shadow:none!important; cursor:pointer; font:400 14px/1.2 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; }
+.ms-native-card-type,.ms-native-card-icon,.ms-native-card-comment { margin:0; padding:0; height:28px; min-height:0; border:0; background:transparent; color:#5e5f64; border-radius:0; box-shadow:none!important; cursor:pointer; font:400 14px/1.2 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; }
 .ms-native-card-type { padding:0; }
 .ms-native-card-handle { position:absolute; width:132px; height:4px; left:50%; top:4px; transform:translateX(-50%); border-radius:3px; background:#838383; cursor:move; }
 .ms-native-card-icon { display:inline-flex; align-items:center; justify-content:center; width:28px; }
@@ -149,19 +147,19 @@
 .ms-native-card-sheet[hidden],.ms-native-card-rich-preview[hidden],.ms-native-card-advanced[hidden],.ms-native-card-handwriting[hidden] { display:none; }
 .ms-native-card-editor input.ms-native-card-title,.ms-native-card-editor textarea.ms-native-card-excerpt,.ms-native-card-editor textarea.ms-native-card-note { display:block; margin:0; width:100%; padding:4px 0 8px; border:0; border-radius:0; color:#111; background:transparent; resize:none; font:inherit; line-height:1.22; box-shadow:none!important; outline:none; }
 .ms-native-card-editor input.ms-native-card-title { height:44px; padding-top:0; border-bottom:1px solid #c4c4c4; font-size:16px; }
-.ms-native-card-editor input.ms-native-card-title::placeholder { color:#aaa; opacity:1; }
+.ms-native-card-editor input.ms-native-card-title::placeholder { color:#666; opacity:1; }
 .ms-native-card-editor textarea.ms-native-card-excerpt { height:54px; border-bottom:1px solid #c4c4c4; padding-top:5px; }
 .ms-native-card-editor textarea.ms-native-card-note { height:calc(100% - 114px); min-height:180px; padding-top:8px; }
 /* The native empty comment label stays small even when card text uses a larger size. */
 .ms-native-card-editor textarea.ms-native-card-note:placeholder-shown { padding-top:10px; }
-.ms-native-card-editor textarea.ms-native-card-note::placeholder { color:#aaa; font-size:13px; line-height:1.22; }
+.ms-native-card-editor textarea.ms-native-card-note::placeholder { color:#666; font-size:13px; line-height:1.22; }
 .ms-native-card-sheet .ms-card-img { margin:8px 0; }
 .ms-card-extend-comment { border-top:1px solid #d0d0d0; margin-top:12px; padding-top:8px; }
 .ms-card-extend-comment .ms-modal-actions[hidden],.ms-card-extend-comment button[hidden] { display:none; }
 .ms-native-card-footer { position:absolute; bottom:6px; left:20px; right:20px; height:28px; display:grid; grid-template-columns:repeat(5,28px) minmax(0,1fr) 28px; gap:27px; align-items:center; }
-.ms-native-card-comment { min-width:0; font-size:11px; color:#888; white-space:nowrap; }
+.ms-native-card-comment { min-width:0; font-size:11px; white-space:nowrap; }
 .ms-native-card-comment:disabled { opacity:.40; cursor:default; }
-.ms-native-card-icon.is-recording { color:#ef5350; }
+.ms-native-card-icon.is-recording { color:#c83237!important; }
 .ms-native-card-resize { position:absolute; bottom:4px; right:4px; width:10px; height:10px; border:solid #8b8b8b; border-width:0 2px 2px 0; border-bottom-right-radius:10px; cursor:nwse-resize; }
 .ms-native-card-advanced,.ms-native-card-handwriting { position:absolute; right:12px; bottom:44px; width:400px; max-width:calc(100% - 24px); max-height:calc(100% - 80px); overflow:auto; padding:14px; border:1px solid #d8d8d8; border-radius:10px; box-sizing:border-box; color:var(--text-normal); background:var(--background-primary); box-shadow:0 6px 26px rgba(0,0,0,.18); z-index:4; font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif; }
 .ms-card-ink-editor { width:min(950px,95vw); max-height:92vh; display:flex; flex-direction:column; }
@@ -169,8 +167,9 @@
 .ms-card-ink-viewport { overflow:auto; min-height:180px; max-height:65vh; border:1px solid var(--background-modifier-border); background:#eee; }
 .ms-card-ink-paper { flex:none; }
 .ms-card-ink-comment summary { cursor:pointer; color:var(--text-muted); }
+:is(.ms-native-review-content,.ms-native-card-sheet) :is(.ms-muted,.ms-card-ink-comment summary) { color:#5e5f64; }
 .ms-card-ink-undo { position:fixed; right:16px; bottom:16px; z-index:10000; display:flex; gap:8px; align-items:center; padding:10px; border:1px solid var(--background-modifier-border); border-radius:8px; background:var(--background-primary); color:var(--text-normal); box-shadow:0 4px 18px #0003; }
-.ms-native-card-handwriting button[aria-label="整卡截图批注"],.ms-native-card-handwriting button[aria-label="空白手写"] { width:auto; font-size:12px; white-space:nowrap; }
+.ms-native-card-handwriting .ms-native-card-icon { width:auto; font-size:12px; white-space:nowrap; background:transparent; color:var(--text-normal,#222); }
 .ms-native-card-advanced { overscroll-behavior:contain; scroll-padding:14px; }
 .ms-native-card-advanced .ms-colorrow { gap:8px; }
 .ms-card-color-grid { display:grid; grid-template-columns:repeat(8,minmax(0,24px)); gap:6px; width:min(100%,234px); }
@@ -189,8 +188,8 @@
 .ms-card-attached-comments > .ms-card-extend-comment { position:relative; padding:8px 24px; min-height:48px; }
 .ms-card-attached-comments .ms-modal-actions { position:absolute; inset:8px 0; display:flex; align-items:center; justify-content:space-between; pointer-events:none; margin:0; }
 .ms-card-attached-comments .ms-modal-actions button { pointer-events:auto; }
-.ms-card-comment-remove,.ms-card-comment-move { padding:0!important; border:0!important; background:transparent!important; box-shadow:none!important; height:22px; min-width:22px; color:#aaa; }
-.ms-card-comment-remove { color:#ff3b30; font-size:20px; }
+.ms-card-comment-remove,.ms-card-comment-move { padding:0!important; border:0!important; background:transparent!important; box-shadow:none!important; height:22px; min-width:22px; color:#666!important; }
+.ms-card-comment-remove { color:#c83237!important; font-size:20px; }
 .ms-card-comment-order { margin-left:auto; display:flex; flex-direction:column; }
 .ms-card-comment-move { height:14px; font-size:15px; line-height:14px; }
 .ms-card-comment-move:disabled { opacity:.35; }
@@ -203,21 +202,19 @@
 
 .ms-native-card-editor.is-editing-comments input.ms-native-card-title:placeholder-shown,
 .ms-native-card-editor.is-editing-comments textarea.ms-native-card-excerpt:placeholder-shown { display:none; }
-.ms-card-attached-comments button.ms-card-comment-remove { color:#ff3b30!important; }
 .ms-card-text-comment { position:relative; }
 .ms-card-text-comment .ms-modal-actions[hidden],.ms-card-text-comment button[hidden] { display:none; }
 .ms-native-card-editor.is-editing-comments .ms-card-text-comment.has-text { border-top:1px solid #d0d0d0; padding:8px 24px; }
 .ms-card-text-comment .ms-modal-actions { position:absolute; left:0; top:12px; margin:0; }
-.ms-card-text-comment .ms-card-comment-remove { color:#ff3b30!important; }
 .ms-card-text-comment.is-confirming .ms-modal-actions { position:static; }
-.ms-card-comment-drag { padding:0!important; width:24px; height:24px; min-height:0; border:0!important; background:transparent!important; box-shadow:none!important; color:#999; font-size:22px; line-height:1; cursor:grab; touch-action:none; }
+.ms-card-comment-drag { padding:0!important; width:24px; height:24px; min-height:0; border:0!important; background:transparent!important; box-shadow:none!important; color:#666!important; font-size:22px; line-height:1; cursor:grab; touch-action:none; }
 .ms-card-comment-drag:active { cursor:grabbing; }
 .ms-card-extend-comment.is-dragging-comment { opacity:.5; }
 .ms-card-extend-comment.is-drop-before { box-shadow:inset 0 2px #007aff; }
 .ms-card-extend-comment.is-drop-after { box-shadow:inset 0 -2px #007aff; }
 
 /* Native card tools must keep their unfilled grey appearance under host themes. */
-.ms-modal.ms-native-card-editor :is(.ms-native-card-type,.ms-native-card-icon,.ms-native-card-comment) { background:transparent!important; color:#717a85!important; border:0!important; }
+:is(.ms-native-card-top,.ms-native-card-footer) button { background:transparent!important; color:#5e5f64!important; border:0!important; }
 
 .ms-card-attached-comments > [data-comment-key] { position:relative; padding:8px 24px; min-height:48px; }
 .ms-card-attached-comments > [data-comment-key].is-confirming .ms-modal-actions { position:static; margin-top:8px; pointer-events:auto; }

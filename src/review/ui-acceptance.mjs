@@ -329,17 +329,76 @@ try {
     assert.ok(Math.abs(browseLayout.content.x-200)<2); assert.equal(browseLayout.font,"20px"); assert.equal(browseLayout.previous,"上一张"); assert.equal(browseLayout.next,"下一张"); assert.equal(browseLayout.previousDisabled,true); assert.equal(browseLayout.nextDisabled,true); assert.equal(browseLayout.grades,0);
     assert.ok(Math.abs(browseLayout.previousRect.x+browseLayout.previousRect.width/2-564)<3); assert.ok(Math.abs(browseLayout.nextRect.x+browseLayout.nextRect.width/2-948)<3);
   });
-  const browseButtons = await evaluate("[...document.querySelectorAll('.ms-native-review-footer button,.ms-native-review-paper-tools button')].map(button=>{const css=getComputedStyle(button);return{label:button.getAttribute('aria-label'),background:css.backgroundColor,color:css.color,shadow:css.boxShadow}})");
-  check("Obsidian host button styles leave browse navigation and icons transparent with readable labels",()=>{
-    assert.equal(browseButtons.length,7);
-    for(const button of browseButtons){assert.equal(button.background,"rgba(0, 0, 0, 0)",button.label);assert.equal(button.shadow,"none",button.label);}
-    assert.deepEqual(browseButtons.filter(button=>["上一张","下一张","关闭浏览"].includes(button.label)).map(button=>button.color),Array(3).fill("rgb(222, 223, 225)"));
-    assert.equal(browseButtons.find(button=>button.label==="编辑卡片").color,"rgb(116, 123, 133)");
-  });
+  const channels = color => color.match(/[\d.]+/g).map(Number);
+  const luminance = ([r, g, b]) => {
+    const linear = value => {
+      const channel = value / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  };
+  const contrast = (fg, bg) => {
+    const foreground = luminance(fg), background = luminance(bg);
+    return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+  };
+  const themedButtons = groups => evaluate(`(() => {
+    const originalClassName = document.body.className;
+    try {
+      return ["theme-light", "theme-dark"].map(theme => {
+        document.body.classList.remove("theme-light", "theme-dark");
+        document.body.classList.add(theme);
+        const groups = ${JSON.stringify(groups)}.map(({ buttons, surface }) => ({
+          surfaceColor: getComputedStyle(document.querySelector(surface)).backgroundColor,
+          controls: [...document.querySelectorAll(buttons)].map(button => {
+            const style = getComputedStyle(button);
+            return {
+              label: button.getAttribute("aria-label") || button.textContent,
+              fg: style.color, bg: style.backgroundColor, shadow: style.boxShadow
+            };
+          })
+        }));
+        return { theme, groups };
+      });
+    } finally {
+      document.body.className = originalClassName;
+    }
+  })()`);
+  const paperToolbar = { buttons: ".ms-native-review-paper-tools button", surface: ".ms-native-review-paper" };
+  const reviewFooter = { buttons: ".ms-native-review-footer > button.ms-native-review-icon", surface: ".ms-native-review-bg" };
+  const assertToolbar = ({ surfaceColor, controls }, theme, labels, expectedFg, overlay = false) => {
+    const actualLabels = controls.map(({ label }) => label.replace(/^进入问答评分 · \d+ 题$/, "进入问答评分").replace(/^★ 已收藏$/, "☆ 收藏"));
+    assert.deepEqual(actualLabels.slice().sort(), labels.slice().sort(), theme);
+    const [r, g, b, alpha = 1] = channels(surfaceColor);
+    // 合成夹具使用 Obsidian 的两种底色测量遮罩合成后的底栏对比度。
+    const canvas = theme === "theme-light" ? 255 : 28;
+    const background = [r, g, b].map(value => Math.round(value * alpha + canvas * (1 - alpha)));
+    if (!overlay) assert.deepEqual(background, [255, 255, 255], theme);
+    for (const { label, fg, bg, shadow } of controls) {
+      const context = `${theme} ${label}`;
+      assert.equal(fg, expectedFg, context);
+      assert.equal(bg, "rgba(0, 0, 0, 0)", context);
+      assert.equal(shadow, "none", context);
+      const ratio = contrast(channels(fg), background);
+      assert.ok(ratio >= 4.8, `${context} has ${ratio.toFixed(3)}:1 contrast`);
+    }
+  };
+  const checkReviewToolbars = async (state, footerLabels) => {
+    const observations = await themedButtons([paperToolbar, reviewFooter]);
+    check(`native ${state} toolbars use transparent buttons with at least 4.8:1 contrast in both themes`, () => {
+      for (const { theme, groups: [paper, footer] } of observations) {
+        assertToolbar(paper, theme, ["编辑卡片", "☆ 收藏", "批注与工具"], "rgb(94, 95, 100)");
+        assertToolbar(footer, theme, footerLabels, "rgb(255, 255, 255)", true);
+      }
+    });
+  };
+  await checkReviewToolbars("browse", ["上一张", "下一张", "关闭浏览", "进入问答评分"]);
   await browser("screenshot",join(evidence,"browse-native-reference.png")); await clickButton("关闭浏览"); await browser("set","viewport","1512","949");
   await clickSelector("#native-visual-score");
-  await browser("wait", "--fn", "document.querySelector('.ms-native-review-paper')!==null"); await clickButton("显示答案");
+  await browser("wait", "--fn", "document.querySelector('.ms-native-review-paper')!==null");
+  await checkReviewToolbars("question", ["浏览卡组", "结束复习"]);
+  await clickButton("显示答案");
   await browser("wait", "--fn", "document.querySelector('.ms-grade.easy')?.offsetParent!==null");
+  await checkReviewToolbars("answer", ["浏览卡组", "结束复习"]);
   const stageLayout = await evaluate("(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};return {paper:rect('.ms-native-review-paper'),title:document.querySelector('.ms-review-card-title')?.textContent,titleRect:rect('.ms-review-card-title'),grades:[...document.querySelectorAll('.ms-grade')].map(b=>({label:b.textContent,...rect('.ms-grade.'+[...b.classList].find(c=>c!=='ms-grade'))})),text:document.querySelector('.ms-native-review-content').textContent,labels:document.querySelectorAll('.ms-native-review-content .ms-review-section-label').length}})()");
   const gradeThemes = await evaluate(`(() => {
     const originalClassName = document.body.className;
@@ -367,19 +426,11 @@ try {
   });
   check("native scoring uses the expected colors and at least 4.5:1 text contrast in both themes", () => {
     const expectedColors = ["rgb(11, 104, 204)", "rgb(200, 50, 55)", "rgb(27, 124, 73)", "rgb(84, 91, 102)"];
-    const luminance = color => {
-      const [r, g, b] = color.match(/\d+/g).map(value => {
-        const channel = Number(value) / 255;
-        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
     for (const { theme, grades } of gradeThemes) {
       assert.deepEqual(grades.map(grade => grade.color), expectedColors, theme);
       for (const { fg, color } of grades) {
         assert.equal(fg, "rgb(255, 255, 255)", theme);
-        const foreground = luminance(fg), background = luminance(color);
-        const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        const ratio = contrast(channels(fg), channels(color));
         assert.ok(ratio >= 4.5, `${theme}: ${fg} on ${color} has ${ratio.toFixed(3)}:1 contrast`);
       }
     }
@@ -390,6 +441,15 @@ try {
   const editorLayout = await evaluate("(()=>{const r=document.querySelector('.ms-native-card-editor').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,advancedHidden:document.querySelector('.ms-native-card-advanced').hidden,formatBottom:document.querySelector('.ms-native-card-formatbar').getBoundingClientRect().bottom}})()");
   check("native Note Card editor retains the 520 by 560 floating template and full-width bottom format bar",()=>{
     assert.ok(Math.abs(editorLayout.x-336)<2); assert.ok(Math.abs(editorLayout.y-180)<2); assert.equal(editorLayout.width,520); assert.equal(editorLayout.height,560); assert.equal(editorLayout.advancedHidden,true); assert.equal(editorLayout.formatBottom,949);
+  });
+  const editorThemes = await themedButtons([{
+    buttons: ".ms-native-card-top :is(.ms-native-card-type,.ms-native-card-icon),.ms-native-card-footer :is(.ms-native-card-comment,.ms-native-card-icon)",
+    surface: ".ms-modal.ms-native-card-editor"
+  }]);
+  check("native card editor toolbars use transparent buttons with at least 4.8:1 contrast in both themes", () => {
+    for (const { theme, groups: [toolbar] } of editorThemes) {
+      assertToolbar(toolbar, theme, ["卡片模板与类型", "保存", "手写批注", "插入图片", "录制语音批注", "编辑标签", "切换 Markdown / 预览", "编辑评论", "更多卡片操作"], "rgb(94, 95, 100)");
+    }
   });
   await browser("screenshot",join(evidence,"card-editor-native-reference.png"));
   await evaluate("(()=>{const input=document.querySelector('[data-card-part=excerpt]');input.focus();input.setSelectionRange(0,6);return true})()");
