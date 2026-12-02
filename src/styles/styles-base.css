@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立 PDF 目录和批注提示使用阅读器配色。
+ * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立阅读器工具栏文字按钮自适应定宽并允许批注组折行，独立 PDF 目录和批注提示使用阅读器配色。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -948,15 +948,15 @@ body.ms-theme-dark .ms-word-body {
 }
 .ms-tb-btn:hover { border-color: var(--ms-accent-ink); color: var(--ms-accent-ink); }
 .ms-tb-btn.is-active { background: var(--ms-accent); color: #fff; border-color: var(--ms-accent); }
-.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-btn { flex-shrink: 0; }
-.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-text-btn {
+.ms-reader-root:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-btn { flex-shrink: 0; }
+.ms-reader-root:not(.ms-reader-native-chrome) > .ms-toolbar .ms-tb-text-btn {
   width: auto;
   white-space: nowrap;
   gap: 4px;
 }
 .ms-reader-pdf > .ms-toolbar .ms-pdf-toc-toggle[hidden] { display: none; }
 .ms-pdf-toc-toggle svg { width: 14px; height: 14px; flex: none; }
-.ms-reader-pdf:not(.ms-reader-native-chrome) > .ms-toolbar > .ms-tb-ann {
+.ms-reader-root:not(.ms-reader-native-chrome) > .ms-toolbar > .ms-tb-ann {
   min-width: 0;
   flex-wrap: wrap;
 }

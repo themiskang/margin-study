@@ -12,7 +12,7 @@
 - `pdf-zoom-scroll-perf-acceptance.mjs` 在 DPR=2 下测密集文本列、滚轮预览和 50 页滚动。读取帧时、写入计数和 Chromium 样式重算时长。
 - `mindmap-edit-interaction-acceptance.mjs` 运行 FB-05 脑图编辑验收。
 - `mindmap-edit-interaction-fixture.txt` 以合成宿主检验多选合并、拖拽落点、直达新增与单次撤销。
-- `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。
+- `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。验证独立 Word 与文档阅读器（HTML/EPUB/MD）的双主题工具栏几何和工作区工具栏隐藏。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。
 - `browser-backend.mjs` 唯一浏览器后端与可执行文件解析单源（`resolveBrowserExecutable` / `resolveBrowserBackend` / `isEgoBrowserBackend` / `resolveBrowserBinaryName`）。公开门禁需要 `ego-browser` 或 `agent-browser`：默认优先使用 `ego-browser`，未安装时自动回退 `agent-browser` 并在 stderr 输出 WARN；显式 `MARGINSTUDY_BROWSER=ego` 缺失或两者均缺失时明确报错退出；CI（`.github/workflows/ci.yml`）显式设置 `MARGINSTUDY_BROWSER=agent-browser` 保证行为确定。
 - `ego-harness.mjs` 统一隔离浏览器会话与命令接口（默认 `ego-browser`，`MARGINSTUDY_BROWSER=agent-browser` 回退；含 `resolveBrowserExecutable`、会话级持久 `ego-browser nodejs` 单进程桥接、DPR=1/light/focus 仿真与全命令兼容层）。

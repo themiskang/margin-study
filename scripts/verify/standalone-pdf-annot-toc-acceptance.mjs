@@ -1,7 +1,7 @@
 /**
- * [INPUT]: ReaderView、生产样式和 PDF Worker、合成 PDF 与公开浏览器后端。
- * [OUTPUT]: 输出独立 PDF 批注、目录导航、工具栏几何与双主题对比度断言。
- * [POS]: 通过阅读器公开交互验证 FB-07。
+ * [INPUT]: ReaderView、WordReaderView、DocumentReaderView、生产样式、PDF Worker 与公开浏览器夹具。
+ * [OUTPUT]: 输出独立 PDF 批注、目录、工具栏几何与对比度断言，以及独立 Word 和文档阅读器的双主题几何与工作区隐藏断言。
+ * [POS]: 通过阅读器公开交互验证 FB-07 和 REL-FIX-07。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from "node:assert/strict";
@@ -27,21 +27,31 @@ const button = (name) => browser("find", "role", "button", "click", "--name", na
 const source = `
 import { TFile } from "obsidian";
 import { ReaderView } from "../../src/pdf/readerView";
+import { WordReaderView } from "../../src/word/wordReader";
+import { DocumentReaderView } from "../../src/documents/documentReader";
 import { registerPdfWorkerApp } from "../../src/pdf/pdfjs";
 import { Store } from "../../src/model/store";
+import { fixtureDocx } from "../../scripts/verify/docx-fixture.mjs";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
-const files = new Map(["chapters.pdf", "plain.pdf"].map(path => [path, new TFile(path)]));
+const html = "<h1>标题</h1><p>正文示例</p>";
+const docxPath = "学案.docx";
+const htmlPath = "示例.html";
+const files = new Map(["chapters.pdf", "plain.pdf", docxPath, htmlPath].map(path => [path, new TFile(path)]));
 const sidecars = new Map<string, string>();
 let disk = {};
 let reader: ReaderView | undefined;
+let documentReader: WordReaderView | DocumentReaderView | undefined;
 let store: Store;
 const app: any = {
   vault: {
     configDir: ".obsidian",
     getFiles: () => [...files.values()],
     getAbstractFileByPath: (path: string) => files.get(path) ?? null,
-    readBinary: async (file: TFile) => (await fetch("/" + file.path)).arrayBuffer(),
+    read: async () => html,
+    readBinary: async (file: TFile) => file.path === docxPath
+      ? fixtureDocx(html).buffer
+      : (await fetch("/" + file.path)).arrayBuffer(),
     on: () => ({ off() {} }),
     adapter: {
       exists: async (path: string) => sidecars.has(path),
@@ -57,20 +67,26 @@ const app: any = {
 registerPdfWorkerApp(app);
 
 async function close() {
-  if (!reader) return;
-  await reader.onClose();
-  reader.unload();
-  reader.containerEl.remove();
+  const current = reader ?? documentReader;
+  if (!current) return;
+  await current.onClose();
+  current.unload();
+  current.containerEl.remove();
   await store.flush();
   reader = undefined;
+  documentReader = undefined;
 }
-async function open(path: string, workspaceChrome = false) {
+async function readerContext() {
   await close();
   store = new Store({ app, loadData: async () => structuredClone(disk), saveData: async (value: object) => { disk = structuredClone(value); } } as any);
   await store.load();
   store.setEffectiveSceneSettings({ excerptPopup: false, autoCardOnHighlight: false });
   const plugin: any = { app, store, manifest: { id: "margin-study" }, viewEvents: {}, refreshSidebar() {}, refreshMindmap() {}, ensureSplitLayout: async () => {} };
-  reader = new ReaderView({ app, updateHeader() {} } as any, plugin);
+  return { leaf: { app, updateHeader() {} } as any, plugin };
+}
+async function open(path: string, workspaceChrome = false) {
+  const { leaf, plugin } = await readerContext();
+  reader = new ReaderView(leaf, plugin);
   reader.setWorkspaceChrome(workspaceChrome);
   reader.load();
   await reader.onOpen();
@@ -78,8 +94,21 @@ async function open(path: string, workspaceChrome = false) {
   if (!reader.getDoc()) throw new Error("Fixture PDF did not load");
   return true;
 }
+async function openReader(kind: "word" | "html", workspaceChrome = false) {
+  const { leaf, plugin } = await readerContext();
+  documentReader = kind === "word" ? new WordReaderView(leaf, plugin) : new DocumentReaderView(leaf, plugin);
+  documentReader.setWorkspaceChrome(workspaceChrome);
+  documentReader.load();
+  await documentReader.onOpen();
+  await documentReader.onLoadFile(files.get(kind === "word" ? docxPath : htmlPath)!);
+  if (documentReader.getBodyEl().querySelector("h1")?.textContent !== "标题") {
+    throw new Error("Fixture document did not load: " + kind);
+  }
+  return true;
+}
 Object.assign(window, { fixture: {
   open,
+  openReader,
   switchFile: async (path: string) => { await reader!.onLoadFile(files.get(path)!); return true; },
   workspace: (value: boolean) => reader!.setWorkspaceChrome(value),
   close,
@@ -146,6 +175,50 @@ const toc = 'nav[aria-label="文档目录"]';
 const tocButton = 'button[aria-label="目录"]';
 const open = (path = "chapters.pdf", workspaceChrome = false) => evaluate(`fixture.open(${JSON.stringify(path)}, ${workspaceChrome})`);
 const visible = (selector) => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.checkVisibility())`);
+
+function measureDocumentToolbar() {
+  const toolbar = document.querySelector(".ms-reader-root > .ms-toolbar");
+  const nodes = [...toolbar.querySelectorAll("button, input, select, .ms-tb-hint")]
+    .filter(node => node.checkVisibility());
+  const control = node => {
+    const box = node.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return {
+      label: node.getAttribute("aria-label") || node.title || node.textContent.trim(),
+      box: box.toJSON(),
+      caption: node.textContent.trim() ? range.getBoundingClientRect().toJSON() : null,
+      scrollWidth: node.scrollWidth, clientWidth: node.clientWidth,
+      scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+      hit: node.contains(hit),
+    };
+  };
+  const controls = nodes.map(control);
+  const intersection = (a, b) => a && b
+    ? Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+      Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+    : 0;
+  const select = selector => controls[nodes.indexOf(toolbar.querySelector(selector))];
+  const assistive = select('button[aria-label="辅助识别摘录"]');
+  const hint = select(".ms-tb-hint");
+  const lasso = select(".ms-tb-lasso");
+  const overlaps = [];
+  for (const [index, first] of controls.entries()) {
+    for (const second of controls.slice(index + 1)) {
+      const box = intersection(first.box, second.box);
+      const text = intersection(first.caption, second.caption);
+      if (box || text) overlaps.push({ first: first.label, second: second.label, box, text });
+    }
+  }
+  return {
+    width: innerWidth, height: innerHeight, toolbar: toolbar.getBoundingClientRect().toJSON(),
+    scrollWidth: toolbar.scrollWidth, clientWidth: toolbar.clientWidth,
+    assistive, hint, lasso, controls, overlaps,
+    hintOverlap: intersection(assistive?.box, hint?.caption),
+    lassoOverlap: intersection(assistive?.caption, lasso?.box),
+  };
+}
 
 try {
   await Promise.all([
@@ -395,6 +468,47 @@ try {
       await evaluate("document.body.className = 'theme-light'");
       if (await visible(primary)) await button("取消");
       await evaluate("fixture.close().then(() => true)");
+    }
+  });
+
+  await check("独立 Word 与文档阅读器（HTML/EPUB/MD）双主题工具栏按钮与提示零重叠", async () => {
+    const cases = [];
+    const openReader = (kind, workspaceChrome = false) => evaluate(`fixture.openReader("${kind}", ${workspaceChrome})`);
+    try {
+      for (const width of [1280, 800]) {
+        await browser("set", "viewport", String(width), "800");
+        for (const theme of ["theme-light", "theme-dark ms-theme-dark"]) {
+          await evaluate(`document.body.className = "${theme}"`);
+          for (const kind of ["word", "html"]) {
+            await openReader(kind);
+            const geometry = await evaluate(`(${measureDocumentToolbar})()`);
+            const { assistive, hint, lasso, overlaps, hintOverlap, lassoOverlap } = geometry;
+            const label = `${kind} ${theme} ${width}×800`;
+            assert.deepEqual([geometry.width, geometry.height], [width, 800], label);
+            assert.ok(assistive?.caption && hint?.caption && lasso, `${label} 测量控件缺失`);
+            const { box, caption, scrollWidth, clientWidth, scrollHeight, clientHeight } = assistive;
+            assert.ok(box.width > 30 && scrollWidth <= clientWidth + 1 && scrollHeight <= clientHeight + 1,
+              `${label} 辅助识别摘录未按内容定宽：${JSON.stringify(assistive)}`);
+            assert.ok(caption.width > 0 && caption.height > 0 &&
+              caption.left >= box.left - 0.5 && caption.right <= box.right + 0.5 &&
+              caption.top >= box.top - 0.5 && caption.bottom <= box.bottom + 0.5, `${label} 文案越界`);
+            assert.ok(assistive.hit && hint.hit && lasso.hit, `${label} 控件中心未命中`);
+            assert.equal(hintOverlap, 0, `${label} 提示侵入按钮`);
+            assert.equal(lassoOverlap, 0, `${label} 文案侵入套索按钮`);
+            assert.deepEqual(overlaps, [], `${label} 工具栏控件重叠`);
+            assert.ok(geometry.scrollWidth <= geometry.clientWidth + 1, `${label} 工具栏水平溢出`);
+            cases.push({ kind, theme, ...geometry });
+          }
+        }
+      }
+      for (const kind of ["word", "html"]) {
+        await openReader(kind, true);
+        assert.equal(await evaluate(`document.querySelector(".ms-reader-root.ms-reader-native-chrome > .ms-toolbar").checkVisibility()`),
+          false, `${kind} 工作区内的独立工具栏仍可见`);
+      }
+      return { cases, workspaceToolbarHidden: ["word", "html"] };
+    } finally {
+      await evaluate("document.body.className = 'theme-light'");
     }
   });
 
