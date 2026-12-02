@@ -5,7 +5,7 @@ MarginStudy 是面向 Obsidian 的 MarginNote 5 风格学习插件。源码使�
 - `src/` 提供插件源码、合成验收夹具和 `src/styles/` 样式源。`src/pdf/cmaps.json` 是离线 PDF worker 的 CMap 与字体数据源。
 - [`src/workspace/`](src/workspace/AGENTS.md) 组装学习集工作区、阅读导航和场景工具。
 - [`src/mindmap/`](src/mindmap/AGENTS.md) 提供脑图画布、节点操作和手写控制。
-- [`src/word/`](src/word/AGENTS.md) 挂载 Word 阅读器并提供 HTML 批注控制器。
+- [`src/word/`](src/word/AGENTS.md) 挂载 Word 阅读器，离线转换 DOCX，并提供 HTML 批注控制器。
 - `native/src/` 保存 Swift 桥接源码。`native/` 下的其他目录由构建或本机配置生成。
 - `scripts/build/` 保存构建与打包脚本。[`scripts/verify/`](scripts/verify/AGENTS.md) 保存验收支持脚本。`scripts/tools/` 保存辅助采集工具。自动化验收、历史回放与几何验收分别使用 `scripts/verify.mjs` 的运行模式和 `scripts/px-gap.mjs`。
 - `tests/baseline/` 保存冻结回归基线和旧安装版指纹。`assets/licenses/` 保存第三方许可。

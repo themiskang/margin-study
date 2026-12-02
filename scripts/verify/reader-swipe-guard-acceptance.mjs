@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 ReaderView、WordReaderView、DocumentReaderView、StudyWorkspaceView、MarginStudySettingTab、Store 与默认 agent-browser CDP 后端。
+ * [INPUT]: 依赖 ReaderView、WordReaderView、DocumentReaderView、StudyWorkspaceView、MarginStudySettingTab、Store 与默认 agent-browser CDP 后端。Word 使用合成 DOCX ZIP。
  * [OUTPUT]: 执行官方 data-ignore-swipe 属性方案的 A–E（含 E2 页内控件可用性）+ 设置 UI + F 双真机视口（1131×800@DPR3、1510×962@DPR2）全量验收。
  * [POS]: 公开浏览器验收套件 reader-swipe-guard，注册于 scripts/verify.mjs。
  * [SPEC-CORRECTION]:
@@ -27,6 +27,7 @@ import { TFile, Platform } from "obsidian";
 import { Store } from "${project}/src/model/store";
 import { DEFAULT_SETTINGS } from "${project}/src/types";
 import { ReaderView } from "${project}/src/pdf/readerView";
+import { fixtureDocx } from "${project}/scripts/verify/docx-fixture.mjs";
 import { WordReaderView } from "${project}/src/word/wordReader";
 import { DocumentReaderView } from "${project}/src/documents/documentReader";
 import { StudyWorkspaceView } from "${project}/src/workspace/studyWorkspace";
@@ -301,7 +302,7 @@ function inspectNode(node: Element | null) {
   {
     await cleanupActive();
     const html = "<h1>Word Title</h1>" + Array.from({ length: 12 }, (_, i) => "<p>Word paragraph " + (i + 1) + "</p>").join("");
-    const { app, host } = makeEnv({ "a.docx": html });
+    const { app, host } = makeEnv({ "a.docx": fixtureDocx(html) });
     const store = new Store(host);
     await store.load();
     const plugin = makePlugin(app, store);
@@ -699,7 +700,7 @@ function inspectNode(node: Element | null) {
 `;
 
 try {
-  for (const name of ["obsidian", "fakeMammoth", "fakePdf"]) {
+  for (const name of ["obsidian", "fakePdf"]) {
     let src = await readFile(join(docFixtures, name + ".txt"), "utf8");
     if (name === "obsidian") {
       src = src.replace("register() {}", "register() {} registerEvent(_ref?: any) {}");
@@ -781,7 +782,6 @@ export class Setting {
         builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: join(temporary, "obsidian.ts") }));
         builder.onResolve({ filter: /^crypto$/ }, () => ({ path: join(temporary, "crypto.ts") }));
         builder.onResolve({ filter: /^(?:http|https)$/ }, () => ({ path: join(temporary, "unused-network.ts") }));
-        builder.onResolve({ filter: /^mammoth$/ }, () => ({ path: join(temporary, "fakeMammoth.ts") }));
         builder.onResolve({ filter: /\/pdfjs$/ }, () => ({ path: join(temporary, "fakePdf.ts") }));
       },
     }],

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 合成阅读器夹具、可选 PDF 橡皮擦夹具和隔离浏览器。
+ * [INPUT]: 合成阅读器夹具、真实 DOCX ZIP、可选 PDF 橡皮擦夹具和隔离浏览器。
  * [OUTPUT]: 运行阅读器分组并写入结果。
  * [POS]: 组装和验证合成阅读器套件，独立于 Obsidian 与用户库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -33,7 +33,7 @@ const READY_TIMEOUT_MS = isEgoBackend ? 300_000 : 120_000;
 const EGO_WARN_THRESHOLD_MS = Math.max(1, Number(process.env.MARGINSTUDY_EGO_READER_WARN_MS || 240_000) || 240_000);
 const POLL_INTERVAL_MS = 250;
 const runStartedAt = Date.now();
-for (const name of ["harness", "obsidian", "fakePdf", "fakeMammoth", "anchorCases", "recallCases", "readerCases", "speechCases", "penCases", "notebookCases", "layerCases", "documentNotebookCases", "pageCollectionCases", "overlayCases", "cropCases", "pageEditCases", "pdfExportCases", "extendCases"]) {
+for (const name of ["harness", "obsidian", "fakePdf", "anchorCases", "recallCases", "readerCases", "speechCases", "penCases", "notebookCases", "layerCases", "documentNotebookCases", "pageCollectionCases", "overlayCases", "cropCases", "pageEditCases", "pdfExportCases", "extendCases"]) {
   let source = (await readFile(join(fixtureRoot, name + ".txt"), "utf8")).replaceAll("__PROJECT__", () => project);
   if (name === "penCases" && (pdfEraser || wordEraser)) {
     if (pdfEraser) {
@@ -76,7 +76,6 @@ await build({ entryPoints: [join(temporary, "harness.ts")], bundle: true, platfo
     }));
     builder.onResolve({filter:/^(http|https)$/},()=>({path:join(temporary,"unused-network.ts")}));
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: join(temporary, "obsidian.ts") }));
-    builder.onResolve({ filter: /^mammoth$/ }, () => ({ path: join(temporary, "fakeMammoth.ts") }));
     builder.onResolve({ filter: /^\.\/pdfjs$/ }, (args) => args.importer.endsWith("/readerView.ts") ? { path: join(temporary, "fakePdf.ts") } : null);
   } }] });
 
@@ -184,7 +183,7 @@ try {
     await failResultStructure(problems, result);
   } else {
     result.unexpectedAutomaticResources = requests.filter((path) => path.includes("must-not-load"));
-    result.environment = "isolated Chromium; synthetic files; Obsidian/Mammoth adapters mocked; real bundled PDF.js Worker";
+    result.environment = "isolated Chromium; synthetic files; Obsidian adapter mocked; real DOCX parser and bundled PDF.js Worker";
     const reportTempPath = reportPath + ".tmp";
     await writeFile(reportTempPath, JSON.stringify(result, null, 2) + "\n");
     await rename(reportTempPath, reportPath);

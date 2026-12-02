@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 合成 Obsidian 宿主、工作区视图及阅读器。
+ * [INPUT]: 合成 Obsidian 宿主、工作区视图、阅读器和真实 DOCX ZIP 夹具。
  * [OUTPUT]: 工作区交互与数据完整性的验收结果。
  * [POS]: 通过工作区入口核对留白数据与异步卡片预览。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -13,6 +13,7 @@ import { showExcerptNotice } from '__PROJECT__/src/study/excerptNotice';
 import { DocumentReaderView } from '__PROJECT__/src/documents/documentReader';
 import { ReaderView } from '__PROJECT__/src/pdf/readerView';
 import { WordReaderView } from '__PROJECT__/src/word/wordReader';
+import { fixtureDocx } from '__PROJECT__/scripts/verify/docx-fixture.mjs';
 import { SourceRecoveryPrompts } from '__PROJECT__/src/documents/recoveryPrompts';
 import { cardUrl, openCardLink } from '__PROJECT__/src/study/cardLink';
 import { aiServiceFor } from '__PROJECT__/src/ai/panel';
@@ -56,10 +57,15 @@ async function test(name:string,action:()=>any){try{await closeAll();await actio
 
 async function fresh(saved?:any,hostOptions:{leftCollapsed?:boolean;rightCollapsed?:boolean;background?:boolean}={}){
   let disk:any={};const sources=new Map<string,{file:TFile;content:string;binary?:ArrayBuffer;delay?:number}>(),writes=new Map<string,string>(),folders=new Set<string>();
-  const add=(path:string,content:string,binary?:any,delay=0)=>{const file=new TFile(path,content.length);sources.set(path,{file,content,binary:binary?new TextEncoder().encode(JSON.stringify(binary)).buffer:undefined,delay});return file;};
+  const add=(path:string,content:string,binary?:any,delay=0)=>{
+    const file=new TFile(path,content.length);
+    const bytes=binary instanceof Uint8Array?binary.slice():binary?new TextEncoder().encode(JSON.stringify(binary)):undefined;
+    sources.set(path,{file,content,binary:bytes?.buffer,delay});
+    return file;
+  };
   const filler=Array.from({length:65},(_,index)=>`<p>Paragraph ${index}: source context supports reading-position restoration.</p>`).join('');
   const alpha=add('Alpha.html','<p>Alpha anchor target.</p>'+filler),beta=add('Beta.md','# Beta document\n'+Array.from({length:50},(_,i)=>`Beta paragraph ${i}.`).join('\n'));
-  const gamma=add('Gamma.docx','',{content:'<p>Gamma converted document.</p>'+filler}),delta=add('Delta.pdf','',{name:'Delta',pages:3}),slow=add('Slow.html','<p>Delayed source.</p>',null,60);
+  const gamma=add('Gamma.docx','',fixtureDocx('<p>Gamma converted document.</p>'+filler)),delta=add('Delta.pdf','',{name:'Delta',pages:3}),slow=add('Slow.html','<p>Delayed source.</p>',null,60);
   const metrics={reads:new Map<string,number>(),opens:[] as string[],layoutSaves:0,subscriptions:0,annSubscriptions:0,headerTitle:''};
   const events=new Map<string,Set<(...args:any[])=>void>>();
   const workspaceEvents=new Map<string,Set<(...args:any[])=>void>>();
@@ -2374,7 +2380,7 @@ try{
     await p.view.openFile(p.beta);button(p.root,'文档目录与书签').click();let nav=p.root.querySelector<HTMLElement>('[aria-label="书页查找"]')!;
     await until(()=>nav.querySelector('[aria-label="Later section"]'),'Markdown heading is not in contents');button(nav,'Later section').click();
     const reader=p.view.getReader() as DocumentReaderView;await until(()=>reader.getScrollContainer().scrollTop>100,'Markdown heading did not scroll the source');
-    p.sources.get(p.gamma.path)!.binary=new TextEncoder().encode(JSON.stringify({content:'<h1>Word start</h1>'+Array.from({length:40},()=>'<p>Word paragraph</p>').join('')+'<h2>Word later</h2>'+Array.from({length:35},()=>'<p>Trailing Word paragraph</p>').join('')})).buffer;
+    p.sources.get(p.gamma.path)!.binary=fixtureDocx('<h1>Word start</h1>'+Array.from({length:40},()=>'<p>Word paragraph</p>').join('')+'<h2>Word later</h2>'+Array.from({length:35},()=>'<p>Trailing Word paragraph</p>').join('')).buffer;
     await p.view.openFile(p.gamma);nav=p.root.querySelector<HTMLElement>('[aria-label="书页查找"]')!;await until(()=>nav.querySelector('[aria-label="Word later"]'),'Word heading is not in contents');
     assert(!nav.textContent?.includes('Later section'),'navigation kept the previous document contents');button(nav,'Word later').click();
     await until(()=>(p.view.getReader() as WordReaderView).getScrollContainer().scrollTop>100,'Word heading did not scroll the source');
