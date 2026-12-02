@@ -118,6 +118,7 @@
   padding: 0 3px 0 7px;
   border-radius: 7px 7px 0 0;
   background: var(--ms-node-color, #f5f5f5);
+  color: #50503d;
 }
 .ms-mindmap-root .ms-node-header button {
   appearance: none;
@@ -129,13 +130,13 @@
   border-radius: 3px;
   background: transparent;
   box-shadow: none;
-  color: #50503d;
+  color: inherit;
   cursor: pointer;
 }
-.ms-mindmap-root .ms-node-menu { font-size: 11px; letter-spacing: 1px; opacity: .55; }
+.ms-mindmap-root .ms-node-menu { font-size: 11px; letter-spacing: 1px; }
 .ms-mindmap-root .ms-node-header .ms-node-source { margin-left: auto; font-size: 24px; line-height: 16px; }
-.ms-mindmap-root .ms-node-header button:hover { background: #0000000d; }
-.ms-mindmap-root .ms-node-reference { margin: 0 0 0 5px; font-size: 10px; color: #666; }
+.ms-mindmap-root :is(.ms-node-header button, .ms-node-actions .ms-node-del):hover { background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; }
+.ms-mindmap-root .ms-node-reference { margin: 0 0 0 5px; font-size: 10px; color: inherit; }
 .ms-mindmap-root .ms-node-title,
 .ms-mindmap-root .ms-node-excerpt,
 .ms-mindmap-root .ms-node-body {
@@ -155,8 +156,7 @@
 .ms-study-workspace.ms-recall-title-only .ms-workspace-map .ms-node:not(.is-root) .ms-node-tags,
 .ms-study-workspace.ms-recall-title-only .ms-workspace-map .ms-node:not(.is-root) .ms-node-sources {visibility:hidden;pointer-events:none;user-select:none;}
 .ms-mindmap-root .ms-node-heading { background: var(--ms-node-color, #f5f5f5); }
-.ms-mindmap-root .ms-node.has-color .ms-node-heading { color: var(--ms-node-heading-text, #252525); }
-.ms-mindmap-root .ms-node.has-color .ms-node-header .ms-node-menu { color: var(--ms-node-heading-text, #252525); opacity: 1; }
+.ms-mindmap-root .ms-node.has-color :is(.ms-node-header, .ms-node-heading) { color: var(--ms-node-heading-text, #252525); }
 .ms-mindmap-root .ms-node [data-field] p { margin: 0; }
 .ms-mindmap-root .ms-node-note,
 .ms-mindmap-root .ms-node-comment { border-top: 1px solid #0000000d; }
@@ -193,6 +193,8 @@
   border: 0;
   background: transparent;
   box-shadow: none;
+  color: inherit;
+  opacity: 1;
   font-size: 12px;
 }
 .ms-mindmap-root .ms-node-merged { color: #8e8e8e; letter-spacing: 1px; margin-right: auto; }
