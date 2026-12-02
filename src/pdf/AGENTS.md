@@ -4,7 +4,7 @@
 
 - `readerView.ts` 挂载 PDF 阅读器和独立目录。滚轮先预览再提交双缓冲。按页缓存文本列顺序。每帧合并滚动定位。
 - `pdfjs.ts` 按安装目录惰性读取 PDF Worker。诊断安装错误并允许重试。CSP 拦截原生 Worker 时隔离执行。
-- `cmaps.json` 为离线 PDF worker 提供 CMap 和字体。
+- `cmaps.json` 提供中文 CMap、其余 CMap 和标准字体三个 gzip 载荷。构建将载荷内联。Worker 收到对应请求时解压并缓存。
 - `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。为带批注文字的标注绘制提示。
 - `cropEditor.ts` 提供页面裁剪交互。
 - `pageCrop.ts` 转换裁剪前后的页面坐标。

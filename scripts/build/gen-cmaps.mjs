@@ -1,29 +1,50 @@
-// 将 pdfjs-dist 的 CMap 和标准字体转为 Base64。
-// 构建脚本将 cmaps.json 注入 PDF worker，供离线渲染读取。
-import { readdirSync, readFileSync, writeFileSync } from "fs";
-import { createRequire } from "module";
-import { dirname, join } from "path";
+/**
+ * [INPUT]: 固定版本 pdfjs-dist 的 CMap 与标准字体文件。
+ * [OUTPUT]: 生成 src/pdf/cmaps.json，含路由规则与三个 gzip 载荷。
+ * [POS]: 定义离线 PDF Worker 的资源索引格式。构建入口内联载荷，Worker 按槽读取索引。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 const require = createRequire(import.meta.url);
 const pkgDir = dirname(require.resolve("pdfjs-dist/package.json"));
+const cmapZhPattern = /^(?:Adobe-(?:GB1|CNS1)|(?:Uni)?(?:GB|CNS)|B5|ETen|ETHK|HK|Identity)/;
+const cmapsDir = join(pkgDir, "cmaps");
+const fontsDir = join(pkgDir, "standard_fonts");
+const cmaps = assetNames(cmapsDir, /\.bcmap$/);
+const fonts = assetNames(fontsDir, /\.(?:ttf|otf|pfb|woff2?)$/);
+const cmapZh = cmaps.filter(name => cmapZhPattern.test(name));
+const cmapOther = cmaps.filter(name => !cmapZhPattern.test(name));
 
-function mapDir(dir) {
-  const out = {};
-  let total = 0;
-  for (const f of readdirSync(dir)) {
-    const buf = readFileSync(join(dir, f));
-    total += buf.length;
-    out[f] = buf.toString("base64");
-  }
-  return { out, total };
+function assetNames(dir, extension) {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && extension.test(entry.name))
+    .map(entry => entry.name)
+    .sort();
 }
 
-const cmaps = mapDir(join(pkgDir, "cmaps"));
-const fonts = mapDir(join(pkgDir, "standard_fonts"));
+function pack(dir, names) {
+  const records = [];
+  for (const name of names) {
+    const filename = Buffer.from(name, "utf8");
+    const data = readFileSync(join(dir, name));
+    // 每条记录依次存放文件名字节数、文件字节数（小端）、文件名和文件内容。
+    const lengths = Buffer.alloc(5);
+    lengths.writeUInt8(filename.length, 0);
+    lengths.writeUInt32LE(data.length, 1);
+    records.push(lengths, filename, data);
+  }
+  return gzipSync(Buffer.concat(records), { level: 9 }).toString("base64");
+}
 
-const jsonPath = join(process.cwd(), "src", "pdf", "cmaps.json");
-writeFileSync(jsonPath, JSON.stringify({ cmap: cmaps.out, font: fonts.out }), "utf8");
-
-console.log(
-  `Generated ${jsonPath}: cmaps ${Object.keys(cmaps.out).length} (${(cmaps.total / 1024).toFixed(1)} KB), fonts ${Object.keys(fonts.out).length} (${(fonts.total / 1024).toFixed(1)} KB).`
-);
+const output = new URL("../../src/pdf/cmaps.json", import.meta.url);
+writeFileSync(output, JSON.stringify({
+  cmapZhPattern: cmapZhPattern.source,
+  cmapZh: pack(cmapsDir, cmapZh),
+  cmapOther: pack(cmapsDir, cmapOther),
+  fonts: pack(fontsDir, fonts),
+}));
+console.log(`Generated cmaps.json: ${cmapZh.length} Chinese CMaps, ${cmapOther.length} other CMaps, ${fonts.length} standard fonts.`);

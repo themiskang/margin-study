@@ -26,37 +26,71 @@ function emitStyles() {
   writeFileSync(join(rootDir, "styles.css"), header + output, "utf8");
 }
 
-// ---- 物理 worker 文件（Obsidian/Electron 不允许 blob: Worker，必须用 file:// 物理文件）----
-// cMap/字体数据注入 worker 顶部，离线渲染中文 CID 字体。
-const cmapJson = JSON.parse(
-  readFileSync(join(rootDir, "src", "pdf", "cmaps.json"), "utf8")
-);
-const CMAP_DATA = cmapJson.cmap;
-const FONT_DATA = cmapJson.font;
+// 内联三个 gzip 载荷，供原生 Worker 和隔离执行共用。
+const WORKER_INJECT = ({ cmapZhPattern, cmapZh, cmapOther, fonts }, gzipFallback) => `
+(function () {
+  const chineseCMap = new RegExp(${JSON.stringify(cmapZhPattern)});
+  const chineseSlot = { base64: ${JSON.stringify(cmapZh)}, promise: null };
+  const otherSlot = { base64: ${JSON.stringify(cmapOther)}, promise: null };
+  const fontSlot = { base64: ${JSON.stringify(fonts)}, promise: null };
 
-const WORKER_INJECT = `
-const __CMAPS__ = ${JSON.stringify(CMAP_DATA)};
-const __FONTS__ = ${JSON.stringify(FONT_DATA)};
-(function(){
-  function b64ToBytes(b64){ const bin = atob(b64); const len = bin.length; const arr = new Uint8Array(len); for (let i=0;i<len;i++) arr[i]=bin.charCodeAt(i); return arr; }
-  const orig = (typeof self !== 'undefined' && self.fetch) ? self.fetch.bind(self) : null;
-  const hook = function(input, init){
-    const url = (typeof input === 'string') ? input : (input && input.url) || '';
-    const lower = String(url).toLowerCase();
-    if (lower.indexOf('.bcmap') >= 0) {
-      const name = url.substring(url.lastIndexOf('/') + 1);
-      const b64 = __CMAPS__[name];
-      if (b64) return Promise.resolve(new Response(b64ToBytes(b64)));
+  function gunzipFallback(bytes) {
+    ${gzipFallback}
+    return gzip.gunzipSync(bytes);
+  }
+
+  async function unpack(base64) {
+    const binary = atob(base64);
+    const compressed = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) compressed[i] = binary.charCodeAt(i);
+    let bytes;
+    if (typeof DecompressionStream === "function") {
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else {
+      bytes = gunzipFallback(compressed);
     }
-    if (lower.endsWith('.pfb') || lower.endsWith('.ttf') || lower.endsWith('.otf') || lower.endsWith('.woff') || lower.endsWith('.woff2')) {
-      const name = url.substring(url.lastIndexOf('/') + 1);
-      const b64 = __FONTS__[name];
-      if (b64) return Promise.resolve(new Response(b64ToBytes(b64)));
+
+    const index = new Map();
+    const lengths = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const decoder = new TextDecoder();
+    for (let offset = 0; offset < bytes.length;) {
+      const nameLength = lengths.getUint8(offset);
+      const dataLength = lengths.getUint32(offset + 1, true);
+      const nameStart = offset + 5;
+      const dataStart = nameStart + nameLength;
+      offset = dataStart + dataLength;
+      const name = decoder.decode(bytes.subarray(nameStart, dataStart));
+      index.set(name, bytes.subarray(dataStart, offset));
     }
-    return orig ? orig(input, init) : Promise.reject(new Error('fetch unavailable'));
+    return index;
+  }
+
+  function loadSlot(slot) {
+    if (!slot.promise) {
+      slot.promise = unpack(slot.base64).then(index => {
+        slot.base64 = null;
+        return index;
+      }).catch(error => {
+        slot.promise = null;
+        throw error;
+      });
+    }
+    return slot.promise;
+  }
+
+  const originalFetch = self.fetch.bind(self);
+  self.fetch = async function (input, init) {
+    const url = typeof input === "string" ? input : input?.url ?? input?.href ?? "";
+    const name = url.slice(url.lastIndexOf("/") + 1);
+    const slot = /\\.bcmap$/i.test(name) ? (chineseCMap.test(name) ? chineseSlot : otherSlot)
+      : /\\.(?:ttf|otf|pfb|woff2?)$/i.test(name) ? fontSlot : null;
+    if (slot) {
+      const bytes = (await loadSlot(slot)).get(name);
+      if (bytes) return new Response(bytes);
+    }
+    return originalFetch(input, init);
   };
-  if (typeof self !== 'undefined') self.fetch = hook;
-  if (typeof globalThis !== 'undefined') globalThis.fetch = hook;
 })();
 `;
 
@@ -67,13 +101,23 @@ if you want to view the source, please visit the github repository of this plugi
 `;
 
 function emitWorkerFile() {
+  const slots = JSON.parse(readFileSync(join(rootDir, "src", "pdf", "cmaps.json"), "utf8"));
+  // 旧宿主缺少 DecompressionStream 时，首次读槽才初始化 fflate。
+  const { outputFiles: [fallback] } = esbuild.buildSync({
+    stdin: { contents: 'export { gunzipSync } from "fflate";', resolveDir: rootDir },
+    bundle: true,
+    format: "iife",
+    globalName: "gzip",
+    minify: true,
+    write: false,
+  });
   const workerContents = readFileSync(
     join(pkgDir, "build", "pdf.worker.min.js"),
     "utf8"
   );
-  const out = WORKER_INJECT + "\n" + workerContents;
+  const out = WORKER_INJECT(slots, fallback.text) + "\n" + workerContents;
   writeFileSync(join(rootDir, "pdf.worker.js"), out, "utf8");
-  console.log(`Emitted pdf.worker.js (${(out.length / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`Emitted pdf.worker.js (${Buffer.byteLength(out)} B)`);
 }
 
 function copyOcrScript() {

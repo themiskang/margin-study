@@ -20,6 +20,7 @@
 - `ego-harness-parity-acceptance.mjs` 零私有夹具公开契约套件（GAP-EGO-01a），在默认 `ego-browser` 与回退 `MARGINSTUDY_BROWSER=agent-browser` 双后端校验仿真初始化、非严格选择器、`find role/label`、`check/uncheck`、`console/errors`、`snapshot -i`、跨调用鼠标拖拽、单进程复用与 `runBrowserSync` 零泄漏。
 - `regress.mjs` 运行验收并比对断言数和构建指纹。
 - `pdf-save-acceptance.mjs` 验证 PDF 保存行为。
+- `pdf-worker-lazy-assets-acceptance.mjs` 核对离线资产完整性。用内嵌字体 PDF 和定向请求验证原生 Worker、CSP 隔离和 gzip 回退。
 - `apkg-verify.py` 独立检查 APKG 文件与 SQLite 内容。
 - `tab-width-guard.mjs` 检查文档标签宽度。
 - `compare-document-more-evidence.py` 复核文档菜单实机证据。
