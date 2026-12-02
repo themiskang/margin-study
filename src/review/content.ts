@@ -1,3 +1,10 @@
+/**
+ * [INPUT]: 通过 Obsidian 和 Markdown 渲染复习卡片。从 cards/cardImages 读取展示图。
+ * [OUTPUT]: 提供题面渲染、原文跳转和朗读。兼容导出 cardImages 和 commentImage。
+ * [POS]: 连接复习数据与宿主界面。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { cardImages, commentImage } from "../cards/cardImages";
 import { applyCardTypography } from "../cards/typography";
 import { Notice, TFile } from "obsidian";
 import type MarginStudyPlugin from "../main";
@@ -11,18 +18,7 @@ import { createSpeechSession, speechTextFromMarkdown } from "../audio/speech";
 import { reviewMaterial } from "./presentation";
 import { cardCommentImage } from "../cards/inkComment";
 
-export function commentImage(item: NonNullable<Card["commentMedia"]>[number]): string | undefined {
-  return item.image || (item.parts?.length ? item.parts.reduce((first, part) => part.y < first.y ? part : first).image : undefined);
-}
-
-export function cardImages(card: Card): string[] {
-  const composed=card.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed);
-  const images = !composed ? card.images ?? [] : [];
-  const sourceImages = [card.image, ...images].filter((image): image is string => !!image);
-  const primary = card.excerptBlocks?.length ? sourceImages : [...new Set(sourceImages)];
-  const extra = [...new Set([...(card.sources ?? []).map((source) => source.image), ...(card.extendMedia ?? []).map(item => item.image), ...(card.commentMedia ?? []).map(commentImage)].filter((image): image is string => !!image))].filter(image => !primary.includes(image));
-  return [...primary, ...extra];
-}
+export { cardImages, commentImage };
 
 export function collapsibleCardComment(card: Card, image: string): NonNullable<Card["commentMedia"]>[number] | undefined {
   const source = [card.image, ...(card.images ?? []), ...(card.sources ?? []).map(value => value.image), ...(card.extendMedia ?? []).map(value => value.image)].includes(image);
