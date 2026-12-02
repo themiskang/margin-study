@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
  * [OUTPUT]: 导出学习集工作区视图及其视图类型。
- * [POS]: 协调导航、面板和专注态。先应用分栏再挂载阅读器，供 PDF 测量初次适配的宽度。手机竖屏单独保存比例与顺序，并按需打开抽屉。
+ * [POS]: 协调导航、面板和专注态。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -166,6 +166,9 @@ export class StudyWorkspaceView extends ItemView {
   private pending = new Map<string, Promise<ReaderLike>>();
   private closed = true;
   private renderTimer: number | null = null;
+  private readingLayoutTimer: number | null = null;
+  private pendingRefreshAfterEdit = false;
+  private renderedScope: string | undefined;
   private linkedCard: string | null = null;
   private librarySignature = "";
   private toolbarSignature = "";
@@ -434,7 +437,7 @@ export class StudyWorkspaceView extends ItemView {
       if(signature!==this.libraryHistorySignature){this.libraryHistorySignature=signature;this.historyScope="library";}
       this.syncHistoryButtons();
       if (!change) this.syncAutomaticTextExcerpt();
-      if (change) this.renderer?.updateMovedNodes(change.movedNodeIds); else this.scheduleRefresh();
+      if (!change) this.scheduleRefresh();
     }));
     this.registerEvent(this.app.vault.on("create", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
     this.registerEvent(this.app.vault.on("delete", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
@@ -445,7 +448,11 @@ export class StudyWorkspaceView extends ItemView {
         event.preventDefault(); event.stopPropagation(); void this.closeTab(this.state.activePath);
       }
     });
-    this.registerDomEvent(this.root, "focusout", () => this.scheduleRefresh());
+    this.registerDomEvent(this.root, "focusout", event => {
+      if (!this.pendingRefreshAfterEdit) return;
+      const next = event.relatedTarget;
+      if (!(next instanceof Node && this.root.contains(next) && isEditableKeyTarget(next))) this.scheduleRefresh();
+    });
     this.readerHost.addEventListener("dragover", event => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); });
     this.readerHost.addEventListener("drop", event => {
       if (!event.dataTransfer?.files.length) return;
@@ -464,6 +471,10 @@ export class StudyWorkspaceView extends ItemView {
     this.bottomLayoutResize?.disconnect(); this.bottomLayoutResize = null;
     if (this.bottomLayoutRaf !== null) { window.cancelAnimationFrame(this.bottomLayoutRaf); this.bottomLayoutRaf = null; }
     this.closePageDialog?.();
+    if (this.readingLayoutTimer !== null) {
+      window.clearTimeout(this.readingLayoutTimer);
+      this.readingLayoutTimer = null;
+    }
     this.captureReader(); this.closed = true;
     this.releaseFloatingClaudianGuard?.(); this.releaseFloatingClaudianGuard = null;
     this.tabResize?.disconnect(); this.tabResize = null;
@@ -544,7 +555,7 @@ export class StudyWorkspaceView extends ItemView {
         if (reader.getFilePath() !== file.path) throw new Error("文档未完成加载");
         this.plugin.activeReader = reader; this.plugin.store.registerDocument(file.path);
         const canvas = this.plugin.store.canvases.find(canvas => canvas.id === this.plugin.store.activeCanvasId);
-        if (canvas && canvas.lastDocumentPath !== file.path) { canvas.lastDocumentPath = file.path; this.plugin.store.save(); }
+        if (canvas && canvas.lastDocumentPath !== file.path) { canvas.lastDocumentPath = file.path; this.plugin.store.save("workspaceMeta"); }
         this.drawTabs(); this.drawLibrary();
         reader.setRecallHintProvider?.(this.recallHintProvider);
         this.recallSettingsSetId = null;
@@ -684,9 +695,19 @@ export class StudyWorkspaceView extends ItemView {
     if (scene?.interfaceMode === "scenes") reader.setRecallMode(scene.sceneId === "recall");
     this.readerHandwritingDisposers.splice(0).forEach(dispose=>dispose());
     if(reader instanceof ReaderView){reader.setContinuousExcerptListener(()=>{if(!this.closed&&this.reader===reader){this.syncAutomaticTextExcerpt(reader);this.drawToolbar();}});this.readerHandwritingDisposers.push(()=>reader.setContinuousExcerptListener(null));}
-    if (reader instanceof ReaderView) this.readerHandwritingDisposers.push(reader.subscribeReadingStateChange(() => {
-      if (!this.closed && this.reader === reader) this.saveLayout();
-    }));
+    if (reader instanceof ReaderView) {
+      const saveReadingLayout = () => {
+        this.readingLayoutTimer = null;
+        if (this.closed || this.reader !== reader) return;
+        if (reader.isPinching()) this.readingLayoutTimer = window.setTimeout(saveReadingLayout, 250);
+        else this.saveLayout();
+      };
+      this.readerHandwritingDisposers.push(reader.subscribeReadingStateChange(() => {
+        if (this.closed || this.reader !== reader) return;
+        if (this.readingLayoutTimer !== null) window.clearTimeout(this.readingLayoutTimer);
+        this.readingLayoutTimer = window.setTimeout(saveReadingLayout, 250);
+      }));
+    }
     this.readerHandwritingDisposers.push(reader.subscribeHandwritingModeChange(mode=>{
       this.readerTool=mode==="off"?"text":mode;
       if(!this.syncingHandwriting&&reader.getHandwritingSyncPreference()&&this.renderer){this.syncingHandwriting=true;try{this.renderer.setHandwritingMode(mode);}finally{this.syncingHandwriting=false;}}
@@ -725,6 +746,10 @@ export class StudyWorkspaceView extends ItemView {
   }
   refresh(force = false): void {
     if (this.closed) return;
+    const focused = this.root.ownerDocument.activeElement;
+    const editing = this.isEditing();
+    if (!force && editing) { this.pendingRefreshAfterEdit = true; return; }
+    this.pendingRefreshAfterEdit = false;
     const title=this.getDisplayText();
     if(title!==this.headerTitle){
       const previous=this.headerTitle,owner=this.containerEl.ownerDocument;
@@ -737,21 +762,32 @@ export class StudyWorkspaceView extends ItemView {
       if(previous&&this.app.workspace.activeLeaf===this.leaf&&owner.title.startsWith(previous+" - "))owner.title=title+owner.title.slice(previous.length);
     }
     this.applyReadingTheme();
-    const focused = document.activeElement;
-    const editing = focused instanceof HTMLElement && !!focused.closest("input,textarea,[contenteditable=true]");
     const store = this.plugin.store;
     this.restoreRecallSettings();
     this.syncAutomaticTextExcerpt();
-    const fixedKey=JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.find(set=>set.id===store.activeStudySetId)?.fixedViews,store.canvases.map(canvas=>[canvas.id,canvas.studySetId]),store.nodes.map(node=>[node.id,node.canvasId])]);
+    const scope = JSON.stringify([store.activeStudySetId, store.activeCanvasId]);
+    const fixedKey=JSON.stringify([scope,store.workspaceMetaRevision,store.nodesRevision]);
     if(fixedKey!==this.fixedViewsSignature){this.fixedViewsSignature=fixedKey;this.drawFixedViews();}
     const toolbarKey = this.currentToolbarSignature();
-    if ((force || toolbarKey !== this.toolbarSignature) && (!editing || !this.toolbar.contains(focused))) { this.drawToolbar(); this.toolbarSignature = toolbarKey; }
+    if (force || toolbarKey !== this.toolbarSignature) {
+      if (editing && this.toolbar.contains(focused)) this.pendingRefreshAfterEdit = true;
+      else { this.drawToolbar(); this.toolbarSignature = toolbarKey; }
+    }
     const libraryKey = JSON.stringify([store.activeStudySetId, store.activeCanvasId, store.studySets.find(set => set.id === store.activeStudySetId), store.canvases, store.documents, this.state.activePath]);
     if (force || libraryKey !== this.librarySignature) { this.drawLibrary(); this.librarySignature = libraryKey; }
-    if (!editing || force) this.renderer?.requestRender();
+    if (force || this.renderedScope !== scope) {
+      this.renderer?.requestRender(force);
+      this.renderedScope = scope;
+    }
     const auxiliary = this.activeAuxiliary;
-    const auxiliaryKey = JSON.stringify([auxiliary,store.activeStudySetId,store.activeReviewDeckId,store.reviewDecks,store.cards,store.srs]);
-    if ((force || auxiliaryKey !== this.auxiliarySignature) && (this.auxiliaryKind !== auxiliary || !this.auxiliary.contains(focused))) { this.drawAuxiliary(); this.auxiliarySignature = auxiliaryKey; }
+    if (auxiliary !== "none" || this.auxiliaryKind !== "none") {
+      const auxiliaryKey = JSON.stringify([auxiliary, scope, store.activeReviewDeckId, store.cardsRevision,
+        store.reviewRevision, store.workspaceMetaRevision, store.cards.length, store.reviewDecks.length]);
+      if (force || this.auxiliaryKind !== auxiliary || auxiliaryKey !== this.auxiliarySignature) {
+        if (this.auxiliaryKind === auxiliary && editing && this.auxiliary.contains(focused)) this.pendingRefreshAfterEdit = true;
+        else { this.drawAuxiliary(); this.auxiliarySignature = auxiliaryKey; }
+      }
+    }
     this.drawTabs(); this.syncDocumentNavigation();
   }
   private syncDocumentNavigation(): void {
@@ -776,7 +812,16 @@ export class StudyWorkspaceView extends ItemView {
   }
   private scheduleRefresh(): void {
     if (this.closed || this.renderTimer !== null) return;
-    this.renderTimer = window.setTimeout(() => { this.renderTimer = null; this.refresh(); }, 60);
+    this.renderTimer = window.setTimeout(() => {
+      this.renderTimer = null;
+      if (this.isEditing()) { this.pendingRefreshAfterEdit = true; return; }
+      this.refresh();
+    }, 60);
+  }
+  private isEditing(): boolean {
+    const focused = this.root.ownerDocument.activeElement;
+    return focused instanceof HTMLElement && this.root.contains(focused)
+      && !!focused.closest("input,textarea,[contenteditable=true]");
   }
   private toolbarButton(icon: string, label: string, callback: () => void, active?: boolean): HTMLButtonElement {
     const button = el("button", { type: "button", class: "ms-tb-btn" + (active ? " is-active" : ""), title: label, "aria-label": label });
@@ -3322,6 +3367,10 @@ export class StudyWorkspaceView extends ItemView {
     }); return node;
   }
   private saveLayout(): void {
+    if (this.readingLayoutTimer !== null) {
+      window.clearTimeout(this.readingLayoutTimer);
+      this.readingLayoutTimer = null;
+    }
     this.plugin.store.saveWorkspaceState(this.getState()); this.app.workspace.requestSaveLayout();
   }
 }

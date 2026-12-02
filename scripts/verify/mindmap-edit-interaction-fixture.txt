@@ -33,7 +33,7 @@ function button(label: string, parent: ParentNode): HTMLButtonElement {
 const node = (id: string) => element(`.ms-node[data-id="${id}"]`);
 const bar = () => element(".ms-node-toolbar");
 const menu = () => element("#test-menu");
-const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 async function fresh() {
   const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: { exists: async () => false } } };

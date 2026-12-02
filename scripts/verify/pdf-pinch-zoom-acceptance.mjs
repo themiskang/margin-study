@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 ReaderView、StudyWorkspaceView、PenController、Store、样式表与 ego-harness 浏览器后端，零私有夹具依赖。
- * [OUTPUT]: 执行 PZ-01~PZ-10、无白闪采样和原生 CDP 触控与失焦验收。可将证据写到 MARGINSTUDY_EVIDENCE_DIR。
+ * [OUTPUT]: 执行 PZ-01~PZ-10、工作区快照计数、无白闪采样和 CDP 原生触控与失焦验收。
  * [POS]: 公开浏览器验收套件 pdf-pinch-zoom，验证 PDF 双指缩放、两阶段提交、无白闪双缓冲、锚点保持、手写/套索零副作用、三指安全、旋转页/双页/简洁态与折叠页/批注保真。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -744,32 +744,32 @@ async function openReader(filesMap: Record<string, object | string>, pdfPath: st
     const sBefore = reader.getScale();
     let wsSaveCalls = 0;
     let wsSaveDuringMove = -1;
-    const origWsSave = store.save.bind(store);
-    store.save = ((...args: any[]) => { wsSaveCalls++; return origWsSave(...args); }) as any;
+    const origWsSave = store.saveWorkspaceState.bind(store);
+    store.saveWorkspaceState = (state) => { wsSaveCalls++; origWsSave(state); };
     await pinchGesture(scrollEl, box.left + box.width / 2, box.top + box.height / 2, 80, 120, {
       onAfterMove: () => { wsSaveDuringMove = wsSaveCalls; },
     });
     const sAfter = reader.getScale();
     await waitPagesRendered(reader, [1], sAfter);
-    // Wait past 250ms scroll debounce to ensure no duplicate Store.save() fires
+    // 等待滚动与工作区保存窗口结束，检查是否有第二次快照。
     await wait(350);
     await frame();
     const wsSaveAfterLift = wsSaveCalls;
-    store.save = origWsSave;
+    store.saveWorkspaceState = origWsSave;
     const wsRoot = (ws.contentEl ?? ws.containerEl.children[1]) as HTMLElement;
     const cleanActive = wsRoot.classList.contains("is-clean-view") || !!ws.containerEl.querySelector(".is-clean-view");
     const handle = ws.containerEl.querySelector<HTMLElement>(".ms-clean-view-handle");
     const handleBox = handle?.getBoundingClientRect();
     assert(sAfter > sBefore, \`PZ-05 clean view pinch did not zoom: \${sBefore} -> \${sAfter}\`);
-    assert(wsSaveDuringMove === 0, \`PZ-05 Q2 clean view Store.save during pointermove expected 0, got \${wsSaveDuringMove}\`);
-    assert(wsSaveAfterLift === 1, \`PZ-05 Q2 clean view Store.save after lift expected 1, got \${wsSaveAfterLift}\`);
+    assert(wsSaveDuringMove === 0, \`PZ-05 Q2 clean view workspace saves during pointermove expected 0, got \${wsSaveDuringMove}\`);
+    assert(wsSaveAfterLift === 1, \`PZ-05 Q2 clean view workspace saves after lift expected 1, got \${wsSaveAfterLift}\`);
     assert(cleanActive, "PZ-05 clean view exited unexpectedly during pinch");
     assert(handle && handleBox && handleBox.width > 0 && handleBox.height > 0 && handleBox.top >= 0 && handleBox.left >= 0, "PZ-05 clean view handle obstructed/missing");
 
-    // Q2b: Scroll -> immediately pinch within 100ms (before 250ms saveReadingPosition debounce expires) -> total Store.save() === 1
+    // Q2b：在滚动保存窗口内开始捏合。抬手后只保存一次工作区状态。
     let scrollPinchSaves = 0;
     let scrollPinchSavesDuringMove = -1;
-    store.save = ((...args: any[]) => { scrollPinchSaves++; return origWsSave(...args); }) as any;
+    store.saveWorkspaceState = (state) => { scrollPinchSaves++; origWsSave(state); };
     scrollEl.scrollTop += 60;
     scrollEl.dispatchEvent(new Event("scroll"));
     await wait(50); // < 100ms, 250ms timer is still pending!
@@ -792,9 +792,9 @@ async function openReader(filesMap: Record<string, object | string>, pdfPath: st
     await wait(350);
     await frame();
     const scrollPinchSavesAfterLift = scrollPinchSaves;
-    store.save = origWsSave;
-    assert(scrollPinchSavesDuringMove === 0, \`PZ-05 Q2b scroll+immediate-pinch Store.save during move expected 0, got \${scrollPinchSavesDuringMove}\`);
-    assert(scrollPinchSavesAfterLift === 1, \`PZ-05 Q2b scroll+immediate-pinch total Store.save expected 1, got \${scrollPinchSavesAfterLift}\`);
+    store.saveWorkspaceState = origWsSave;
+    assert(scrollPinchSavesDuringMove === 0, \`PZ-05 Q2b scroll+immediate-pinch workspace saves during move expected 0, got \${scrollPinchSavesDuringMove}\`);
+    assert(scrollPinchSavesAfterLift === 1, \`PZ-05 Q2b scroll+immediate-pinch total workspace saves expected 1, got \${scrollPinchSavesAfterLift}\`);
 
     return {
       passed: true,

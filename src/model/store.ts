@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 存储适配器、模型、标注、升级备份、macOS 主数据交换和保存反馈。
- * [OUTPUT]: 提供 Store、来源指纹登记、主数据迁移、学习集导入提交和冲突恢复。
+ * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。
  * [POS]: 串行提交主数据和侧车。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -151,6 +151,25 @@ const isBackupInternalPath = (path: unknown): boolean => typeof path === "string
 const detachedSourceDetail = "卡片来源位于备份或恢复目录，来源已解除登记，正文与关系保留";
 type SkippedSource = { id: string; detail: string };
 const sharedCommitTails = new WeakMap<object, Promise<void>>();
+const storeDomains = {
+  cards: ["cards"],
+  nodes: ["nodes", "edges", "canvases"],
+  review: ["srs", "reviewDecks", "reviewPending", "activeReviewDeckId", "reviewLogs", "reviewHistory", "practiceAttempts"],
+  workspaceMeta: ["settings", "cardTemplates", "sceneTemplates", "studySets", "documents", "docMeta", "activeStudySetId", "activeCanvasId"],
+} as const satisfies Record<string, readonly (keyof PluginData)[]>;
+type StoreDomain = keyof typeof storeDomains;
+const allStoreDomains = Object.keys(storeDomains) as StoreDomain[];
+
+function changedStoreDomains(before: PluginData, after: PluginData): StoreDomain[] {
+  return allStoreDomains.filter(domain => storeDomains[domain].some(key => !same(before[key], after[key])));
+}
+function snapshotChange(before: LibrarySnapshot, after: LibrarySnapshot): StoreDomain[] | undefined {
+  const domains = changedStoreDomains(before.data, after.data);
+  if (domains.length || !same(before.annotations, after.annotations)
+    || !same(before.data.workspaceState, after.data.workspaceState)
+    || !same(before.data.localEvents, after.data.localEvents)) return domains;
+}
+
 async function withSharedCommitLock<T>(key: object, action: () => Promise<T>): Promise<T> {
   const prior = sharedCommitTails.get(key) ?? Promise.resolve();
   let release!: () => void;
@@ -193,6 +212,13 @@ export class Store {
   private baseline: any = null;
   private mainDirty = false;
   private mainVersion = 0;
+  private domainVersions = { cards: 0, nodes: 0, review: 0, workspaceMeta: 0 };
+  private contentVersion = 0;
+  get dataRevision(): number { return this.contentVersion; }
+  get cardsRevision(): number { return this.domainVersions.cards; }
+  get nodesRevision(): number { return this.domainVersions.nodes; }
+  get reviewRevision(): number { return this.domainVersions.review; }
+  get workspaceMetaRevision(): number { return this.domainVersions.workspaceMeta; }
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveIdle: number | null = null;
   private lastInputAt = 0;
@@ -567,7 +593,7 @@ export class Store {
     } else {
       Object.assign(this.settings, clone(patch));
       if (patch.handwritingPresets) this.settings.handwritingPresetsVersion = 2;
-      this.save();
+      this.save("workspaceMeta");
     }
   }
   exportSceneTemplate(templateId: string, format: "margin-study" | "mn5" = "margin-study"): string {
@@ -604,8 +630,7 @@ export class Store {
     if (same(set.scene, next)) return;
     // Scene selection is a view/layout switch, never a content edit on the undo stack.
     set.scene = clone(next);
-    this.save();
-    this.changed();
+    this.save("workspaceMeta");
   }
   setStudyInterface(id: string, interfaceMode: StudySceneSelection["interfaceMode"]): void {
     if (interfaceMode !== "scenes" && interfaceMode !== "traditional") throw new Error("界面模式无效");
@@ -614,8 +639,7 @@ export class Store {
     if (!set || !current) throw new Error("学习集不存在");
     if (current.interfaceMode === interfaceMode) return;
     set.scene = { ...current, interfaceMode };
-    this.save();
-    this.changed();
+    this.save("workspaceMeta");
   }
   /** Stable document identity also repairs snapshots captured before an asynchronous rename. */
   normalizeWorkspaceState(state: Record<string, unknown>): Record<string, unknown> {
@@ -641,7 +665,8 @@ export class Store {
   saveWorkspaceState(state: Record<string, unknown>): void {
     state = this.normalizeWorkspaceState(state);
     if (same(this.workspaceState, state)) return;
-    this.workspaceState = clone(state); this.save();
+    this.workspaceState = state;
+    this.saveSilent();
   }
 
   subscribe(listener: (change?: { movedNodeIds: string[] }) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -720,11 +745,23 @@ export class Store {
     };
     this.saveTimer = setTimeout(attempt, SAVE_DEBOUNCE_MS);
   }
-  save(): void {
-    if (!this.mainDirty) this.recordLocalEvent("pending", [], "本地修改等待保存。");
+  private bumpDomains(domains: readonly StoreDomain[]): void {
+    if (domains.length) this.contentVersion++;
+    for (const domain of domains) this.domainVersions[domain]++;
+  }
+  private saveSilent(): void {
     this.mainDirty = true; this.mainVersion++;
-    if (!this.studySetImportCanvasId) this.changed();
     this.scheduleFlush();
+  }
+  /** 无域参数的调用方直接编辑公开数据，需让所有数据域失效。 */
+  save(...domains: StoreDomain[]): void {
+    this.saveDomains(domains.length ? domains : allStoreDomains);
+  }
+  private saveDomains(domains: readonly StoreDomain[]): void {
+    if (!this.mainDirty) this.recordLocalEvent("pending", [], "本地修改等待保存。");
+    this.bumpDomains(domains);
+    this.saveSilent();
+    if (!this.studySetImportCanvasId) this.changed();
   }
 
   /** Flush includes edits arriving while an earlier disk write is in progress. */
@@ -902,6 +939,7 @@ export class Store {
       const localEvents = this.localEventUnion(remote?.localEvents ?? [], this.localEvents);
       const previousBaseline = this.baseline;
       this.applyData(resolved);
+      this.bumpDomains(allStoreDomains);
       this.localEvents = localEvents;
       const objectIds = protection.scope.map(item => item.id);
       if (strategy === "merge") this.recordLocalEvent("conflict-merged", objectIds, "已合并外部冲突；保护快照：" + protection.path);
@@ -912,7 +950,10 @@ export class Store {
       try { await this.persistMain(false, !!desktop); }
       catch (error) {
         const events = this.localEvents.filter(event => event.kind !== "conflict-merged" && event.kind !== "external-applied" || !event.detail.includes(protection.path));
-        if (this.mainVersion === resolvingVersion) this.applyData(current);
+        if (this.mainVersion === resolvingVersion) {
+          this.applyData(current);
+          this.bumpDomains(allStoreDomains);
+        }
         this.localEvents = this.localEventUnion(current.localEvents ?? [], events); this.baseline = previousBaseline;
         this.mainDirty = true; this.mainVersion++;
         if (error instanceof DesktopMainConflict) this.markDesktopConflict(error);
@@ -1147,7 +1188,7 @@ export class Store {
     await this.waitForInputQuiet(automatic);
     await adapter.write(sidecar, content);
     this.recordLocalEvent("saved", anns.map(annotation => annotation.id), "文档批注已落盘：" + path);
-    this.save();
+    this.saveDomains([]);
     if (media.replacements.size) {
       applyMediaReplacements({ annotations: this.annCache.get(path) ?? [] }, media.replacements);
       this.bumpAnnotationsRevision(path);
@@ -2172,7 +2213,7 @@ export class Store {
         }
       }
       this.docMeta = current.docMeta ?? {};
-      this.srs = current.srs;
+      this.srs = clone(current.srs);
       const targetStates = snapshot.data.srs, priorStates = previous.data.srs;
       for (const key of new Set([...Object.keys(targetStates), ...Object.keys(priorStates)])) {
         if (!same(targetStates[key], priorStates[key]) && same(current.srs[key], priorStates[key])) {
@@ -2190,7 +2231,7 @@ export class Store {
       this.annDirty.set(path, (this.annDirty.get(path) ?? 0) + 1);
       this.annotationsChanged(path);
     }
-    this.save();
+    this.saveDomains(changedStoreDomains(current, this.data(false)));
   }
   private mutate<T>(label: string, action: () => T, revertOnError = true): T {
     if (this.documentCommitPending && !this.documentCommitOwner && !this.transactionDepth) throw new Error("文档操作正在保存，请稍后重试。");
@@ -2200,14 +2241,15 @@ export class Store {
     try {
       const result = action(); this.repairGraph();
       const after = this.snapshot();
-      if (!same(before, after)) {
+      const domains = snapshotChange(before, after);
+      if (domains) {
         this.pushHistory({ label, before, after }); this.libraryHistoryRevision++;
         if (/^(删除|移除|清空)/.test(label)) {
           const remaining = new Set(protectedObjects(after.data).map(item => item.collection + ":" + item.id));
           const removed = protectedObjects(before.data).filter(item => !remaining.has(item.collection + ":" + item.id));
           if (removed.length) this.recordLocalEvent("object-deleted", removed.map(item => item.id), `${label}（${removed.length} 个对象）；可查看恢复记录。`);
         }
-        this.save();
+        this.saveDomains(domains);
       }
       return result;
     } catch (e) { if (revertOnError) this.restoreSnapshot(before); throw e; }
@@ -2239,7 +2281,7 @@ export class Store {
     this.pushHistory({ label, readOnly: true }); this.libraryHistoryRevision++; this.changed();
   }
   getRevision(): number { return this.revision; }
-  undoLibraryChange(): boolean { if (this.documentCommitPending) throw new Error("文档操作正在保存，请稍后重试。"); const item = this.history.pop(); if (!item) return false; this.future.push(item); this.libraryHistoryRevision++; if ('readOnly' in item) this.changed(); else if ('nodeMove' in item) { const node=this.getNode(item.nodeMove.id); if(node) Object.assign(node,item.nodeMove.before); this.save(); } else { this.restoreSnapshot(item.before, item.after); this.restoreCardAnchors(); } return true; }
+  undoLibraryChange(): boolean { if (this.documentCommitPending) throw new Error("文档操作正在保存，请稍后重试。"); const item = this.history.pop(); if (!item) return false; this.future.push(item); this.libraryHistoryRevision++; if ('readOnly' in item) this.changed(); else if ('nodeMove' in item) { const node=this.getNode(item.nodeMove.id); if(node) Object.assign(node,item.nodeMove.before); this.save("nodes"); } else { this.restoreSnapshot(item.before, item.after); this.restoreCardAnchors(); } return true; }
   libraryTransaction<T>(label: string, action: () => T): T { return this.mutate(label, action); }
   /**
    * 受控内部原子变更：专供阅读器 editUndo 全程托管撤销/重做的伴生卡片与脑图节点创建/回滚调用。
@@ -2255,10 +2297,8 @@ export class Store {
     try {
       const result = action();
       this.repairGraph();
-      const after = this.snapshot();
-      if (!same(before, after)) {
-        this.save();
-      }
+      const domains = snapshotChange(before, this.snapshot());
+      if (domains) this.saveDomains(domains);
       return result;
     } catch (e) {
       this.restoreSnapshot(before);
@@ -2295,6 +2335,7 @@ export class Store {
         if (disk?.canvases?.some(canvas => canvas.id === canvasId)) {
           this.baseline = cloneSnapshot(disk);
           this.applyData(disk);
+          this.bumpDomains(allStoreDomains);
           this.mainDirty = false;
           if (error instanceof DesktopMainConflict) {
             this.markDesktopConflict(error, false);
@@ -2305,6 +2346,7 @@ export class Store {
         }
         const workspaceState = this.workspaceState, settings = this.settings, events = this.localEvents;
         this.applyData(before);
+        this.bumpDomains(allStoreDomains);
         this.workspaceState = workspaceState;
         this.settings = settings;
         this.localEvents = this.pendingConflict ? events : before.localEvents ?? [];
@@ -2320,7 +2362,7 @@ export class Store {
       }
     } finally { this.documentCommitPending = false; }
   }
-  redoLibraryChange(): boolean { if (this.documentCommitPending) throw new Error("文档操作正在保存，请稍后重试。"); const item = this.future.pop(); if (!item) return false; this.history.push(item); this.libraryHistoryRevision++; if ('readOnly' in item) this.changed(); else if ('nodeMove' in item) { const node=this.getNode(item.nodeMove.id); if(node) Object.assign(node,item.nodeMove.after); this.save(); } else { this.restoreSnapshot(item.after, item.before); this.restoreCardAnchors(); } return true; }
+  redoLibraryChange(): boolean { if (this.documentCommitPending) throw new Error("文档操作正在保存，请稍后重试。"); const item = this.future.pop(); if (!item) return false; this.history.push(item); this.libraryHistoryRevision++; if ('readOnly' in item) this.changed(); else if ('nodeMove' in item) { const node=this.getNode(item.nodeMove.id); if(node) Object.assign(node,item.nodeMove.after); this.save("nodes"); } else { this.restoreSnapshot(item.after, item.before); this.restoreCardAnchors(); } return true; }
   private restoreCardAnchors(): void {
     for (const c of this.cards.filter(c => !c.groupId)) for (const source of this.sources(c)) {
       if (!source.anchorAnnId) continue;
@@ -2679,7 +2721,10 @@ export class Store {
     const node = this.getNode(id); if (!node || !Number.isFinite(x) || !Number.isFinite(y) || (node.x === x && node.y === y)) return;
     const before = { x: node.x, y: node.y }; node.x = x; node.y = y;
     this.pushHistory({ label: "移动节点", nodeMove: { id, before, after: { x, y } } });
-    this.libraryHistoryRevision++; this.mainDirty = true; this.mainVersion++; this.changed(id); this.scheduleFlush();
+    this.libraryHistoryRevision++;
+    this.bumpDomains(["nodes"]);
+    this.saveSilent();
+    this.changed(id);
   }
   addNode(n: MindNode): void { this.mutate("添加节点", () => {
     if (this.getNode(n.id)) throw new Error("节点 id 已存在");
@@ -2929,11 +2974,11 @@ export class Store {
   }
   setStudySetReviewSettings(id: string, settings: NonNullable<StudySet["reviewSettings"]>): void {
     const set = this.studySets.find(item => item.id === id); if (!set || same(set.reviewSettings, settings)) return;
-    set.reviewSettings = clone(settings); this.save();
+    set.reviewSettings = clone(settings); this.save("workspaceMeta");
   }
   setStudySetPracticeSettings(id: string, settings: NonNullable<StudySet["practiceSettings"]>): void {
     const set = this.studySets.find(item => item.id === id); if (!set || same(set.practiceSettings, settings)) return;
-    set.practiceSettings = clone(settings); this.save();
+    set.practiceSettings = clone(settings); this.save("workspaceMeta");
   }
   addPracticeAttempt(input: PracticeAttemptInput): PracticeAttempt {
     if (!this.studySets.some(set => set.id === input.studySetId) || !this.cardsForStudySet(input.studySetId).some(card => card.id === input.cardId)) throw new Error("卡片不在所选学习集中");
@@ -2947,7 +2992,7 @@ export class Store {
     const attempt: PracticeAttempt = { id, cardId: input.cardId, studySetId: input.studySetId, at: new Date().toISOString(), answer: input.answer,
       verdict: input.verdict, ...(input.mistake && { mistake: input.mistake }), ...(input.correctionOf && { correctionOf: input.correctionOf }),
       ...(input.questionId && { questionId: input.questionId }), ...(input.questionKind && { questionKind: input.questionKind }) };
-    this.practiceAttempts.push(attempt); this.save(); return clone(attempt);
+    this.practiceAttempts.push(attempt); this.save("review"); return clone(attempt);
   }
   private importUnassigned(paths: string[], canvasId: string): void {
     const ids = this.nodes.filter(n => !n.canvasId && n.docPath && paths.includes(n.docPath)).map(n => n.id);
@@ -2964,7 +3009,7 @@ export class Store {
     const set = this.studySets.find(s => s.id === id); if (id && !set) return;
     if (options.open === false) return;
     this.activeStudySetId = id;
-    if (!set) { this.activeCanvasId = undefined; this.save(); return; }
+    if (!set) { this.activeCanvasId = undefined; this.save("workspaceMeta"); return; }
     const allOwned = this.canvases.filter(c => c.studySetId === id && c.kind !== "review");
     const withNotes = allOwned.filter(c => this.canvasHasNotes(c.id));
     const pool = withNotes.length ? withNotes : allOwned;
@@ -2985,7 +3030,7 @@ export class Store {
     const c = this.canvases.find(c => c.id === id); if (!c) return;
     this.activeStudySetId = c.studySetId; this.activeCanvasId = c.id; c.lastVisitedAt = new Date().toISOString();
     if (documentPath) c.lastDocumentPath = documentPath;
-    this.save(); for (const listener of this.navigationListeners) listener({ canvasId: id, documentPath: documentPath ?? c.lastDocumentPath });
+    this.save("workspaceMeta"); for (const listener of this.navigationListeners) listener({ canvasId: id, documentPath: documentPath ?? c.lastDocumentPath });
   }
   updateCanvas(id: string, patch: Partial<MindCanvas>): void { this.mutate("修改脑图选项", () => {
     const canvas = this.canvases.find(c => c.id === id);
@@ -3083,7 +3128,7 @@ export class Store {
     set.reviewDeckId = deck.id; deck.studySetIds = [...new Set([...deck.studySetIds, studySetId])];
     deck.updatedAt = new Date().toISOString(); this.activeReviewDeckId = deck.id;
   }); }
-  setActiveReviewDeck(id: string): void { if (this.getReviewDeck(id)) { this.activeReviewDeckId = id; this.save(); } }
+  setActiveReviewDeck(id: string): void { if (id !== this.activeReviewDeckId && this.getReviewDeck(id)) { this.activeReviewDeckId = id; this.save("review"); } }
   /** Membership survives completion and future due times. It is never a due badge. */
   cardReviewDecks(cardId: string): { id: string; name: string }[] {
     return this.reviewDecks.filter(deck => deck.cardIds.includes(cardId)).map(({ id, name }) => ({ id, name }));
@@ -3155,7 +3200,7 @@ export class Store {
         enrolled.push(clone(pending));
       }
     }
-    deck.updatedAt = now.toISOString(); this.activeReviewDeckId = deck.id; this.save(); return enrolled;
+    deck.updatedAt = now.toISOString(); this.activeReviewDeckId = deck.id; this.save("review"); return enrolled;
   }
   pendingQuestions(scopeId?: string): ReviewQuestion[] {
     return this.reviewPending.filter(p => p.visited !== true && this.legacyPendingInScope(p, scopeId) && isDue({ due: p.due } as CardState)).flatMap(p => {
@@ -3187,7 +3232,7 @@ export class Store {
         enqueued.push(clone(pending));
       }
     }
-    this.save(); return enqueued;
+    this.save("review"); return enqueued;
   }
   createReviewCopy(id: string, scopeId?: string, selection?: {parts?: ("title"|"excerpt"|"note"|"images")[]; maskIds?: string[]}): Card | undefined {
     return this.mutate("复制为独立复习卡", () => {
@@ -3256,7 +3301,7 @@ export class Store {
     if (deck && !deck.cardIds.includes(id)) deck.cardIds.push(id);
     card.wrong = this.cardHasWrongQuestion(card);
     if (pendingBefore) { const day = fmtDate(now); this.reviewHistory[day] = (this.reviewHistory[day] ?? 0) + 1; }
-    this.save(); return after;
+    this.save("review", "cards"); return after;
   }
   undoLastReview(): ReviewLog | undefined {
     const log = this.getLatestReviewLog(); if (!log) return undefined;
@@ -3272,7 +3317,7 @@ export class Store {
     }
     const afterCounts = effectiveReviewCounts(this.reviewLogs);
     for (const day of Object.keys(beforeCounts)) this.reviewHistory[day] = Math.max(0, (this.reviewHistory[day] ?? 0) - beforeCounts[day] + (afterCounts[day] ?? 0));
-    this.save(); return log;
+    this.save("review", "cards"); return log;
   }
   private cardHasWrongQuestion(card: Card): boolean {
     const latest = new Map<string, ReviewLog>();
@@ -3284,7 +3329,11 @@ export class Store {
   removeCardTemplate(id: string): void { this.mutate("删除卡片模板", () => { this.cardTemplates = this.cardTemplates.filter(t => t.id !== id); }); }
 
   getDocMeta(path: string): DocMeta { return this.docMeta[path] ?? {}; }
-  updateDocMeta(path: string, patch: Partial<DocMeta>): void { this.docMeta[path] = { ...this.getDocMeta(path), ...patch }; this.save(); }
+  updateDocMeta(path: string, patch: Partial<DocMeta>): void {
+    this.docMeta[path] = { ...this.getDocMeta(path), ...patch };
+    if ("pdfExtendNotes" in patch || "documentNotebookMeta" in patch) this.save("workspaceMeta", "nodes");
+    else this.save("workspaceMeta");
+  }
   /** Single guarded Store cleanup entry: requires createdByMergeTxId proof and rejects any live document still in vault. */
   async purgeCreatedCollection(
     path: string,

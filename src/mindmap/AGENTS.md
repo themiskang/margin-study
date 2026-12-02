@@ -2,7 +2,7 @@
 
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
-- `mindmapRenderer.ts` 将 Store 节点和连线渲染为画布。按选区显示操作栏。将拖拽和新增提交到 Store。
+- `mindmapRenderer.ts` 订阅 Store 数据域版本，按帧批量挂载和测量节点。每帧合并滚轮缩放。按选区显示操作栏，将拖拽和新增提交到 Store。
 - `mindmapView.ts` 将脑图渲染器挂载到 Obsidian 独立视图。
 - `handwriting.ts` 将画布指针输入转换为笔迹。通过宿主回调读取并提交笔迹。
 - `handwritingContracts.ts` 定义脑图笔迹、图层、笔型与画布绑定。

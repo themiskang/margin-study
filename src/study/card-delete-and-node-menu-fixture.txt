@@ -37,7 +37,7 @@ const node = (id: string) => element(`.ms-node[data-id="${id}"]`);
 const selected = () => [...root.querySelectorAll(".ms-node.is-selected")].map(item => item.getAttribute("data-id")).sort().join(",");
 const removeOnly = "仅从脑图移除（保留卡片与标注）";
 const deleteEverywhere = "彻底删除卡片（同步移除脑图引用，保留原文标注）";
-const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 function rightClick(target: HTMLElement) {
   target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖脑图数据、卡片操作与删除确认、手写控制器和宿主界面。
  * [OUTPUT]: 提供脑图渲染器、选区操作、拖拽改挂与合并、节点新增入口。
- * [POS]: 协调脑图画布、节点选择、连线和工作区操作。
+ * [POS]: 独立订阅数据域版本，合并重绘与滚轮缩放。批量挂载和测量节点，保留拖拽、选区和连线操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -52,6 +52,7 @@ const VIEW_INITIAL_INSET_CSS = 52;
 const CHILD_HORIZONTAL_GAP = 60;
 const CHILD_VERTICAL_GAP = 24;
 type NodeBounds = { x: number; y: number; width: number; height: number };
+type PinchStep = { x: number; y: number; factor: number };
 const NODE_DROP_LABEL = {
   reparent: "设为子节点",
   merge: "合并到此卡",
@@ -78,6 +79,46 @@ function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement 
 
 function basename(p: string): string {
   return p.split("/").pop()?.replace(/\.pdf$/i, "") ?? p;
+}
+
+function parseNodeColor(color: string): number[] | undefined {
+  const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color)?.[1];
+  if (hex) {
+    return hex.length === 3
+      ? [...hex].map(digit => parseInt(digit + digit, 16) / 255)
+      : [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16) / 255);
+  }
+  const rgb = /^rgb\(\s*(.*?)\s*\)$/i.exec(color)?.[1]?.split(/\s*,\s*|\s+/);
+  if (rgb?.length !== 3 || rgb.some(channel => !/^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(channel))) return;
+  return rgb.map(channel => Math.max(0, Math.min(1, parseFloat(channel) / (channel.endsWith("%") ? 100 : 255))));
+}
+
+const headingColors = new Map<string, string | undefined>();
+let colorProbe: CanvasRenderingContext2D | null | undefined;
+function nodeHeadingColor(color: string): string | undefined {
+  if (headingColors.has(color)) return headingColors.get(color);
+  let channels = parseNodeColor(color.trim());
+  if (!channels) {
+    if (colorProbe === undefined) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      colorProbe = canvas.getContext("2d");
+    }
+    if (colorProbe) {
+      colorProbe.fillStyle = "#000";
+      colorProbe.fillStyle = color;
+      channels = parseNodeColor(colorProbe.fillStyle);
+    }
+  }
+  let foreground: string | undefined;
+  if (channels) {
+    const [red, green, blue] = channels.map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    foreground = (luminance + 0.05) / (0.018500220128379697 + 0.05) >= 4.5
+      ? "#252525" : (luminance + 0.05) / 0.05 >= 4.5 ? "#000000" : "#ffffff";
+  }
+  headingColors.set(color, foreground);
+  return foreground;
 }
 
 export interface MindmapRendererOptions {
@@ -151,6 +192,10 @@ export class MindmapRenderer {
   private handwritingMode: HandwritingMode = "off";
   private handwritingListeners = new Set<(mode: HandwritingMode) => void>();
   private stopStore: (() => void) | null = null;
+  private renderFrame = 0;
+  private renderedViewKey = "";
+  private renderedSelectionKey = "";
+  private renderedNodesRevision = -1;
   private closeCardSpeech: (() => void) | null = null;
 
   // 视图缩放/平移
@@ -159,9 +204,11 @@ export class MindmapRenderer {
   private baseH = 1400;
   private rafId = 0;
   private renderAfterDrag = false;
+  private wheelFrame = 0;
+  private wheelBatch: { scale: number; steps: { x: number; y: number; scale: number }[] } | null = null;
   private pinchFrame = 0;
-  private pinchPending: { x: number; y: number; factor: number } | null = null;
-  private pinchGeom: { scrollRect: DOMRect; worldRect: DOMRect; worldOffsetW: number; scaleStart: number; scrollLeft: number; scrollTop: number } | null = null;
+  private pinchPending: PinchStep | null = null;
+  private pinchGeom: { scrollRect: DOMRect; worldRect: DOMRect; scrollLeft: number; scrollTop: number } | null = null;
   private viewportResize: ResizeObserver | null = null;
   private viewportResizeFrame = 0;
   private positionViewOnNextApply = true;
@@ -187,7 +234,20 @@ export class MindmapRenderer {
   mount(parent: HTMLElement): void {
     if (!this.root) {
       this.stopStore = this.plugin.store.subscribe(change => {
-        if (change) this.updateMovedNodes(change.movedNodeIds); else this.requestRender();
+        const viewKey = this.renderViewKey();
+        const revision = this.plugin.store.nodesRevision;
+        if (viewKey === this.renderedViewKey && this.selectionKey() === this.renderedSelectionKey) {
+          if (revision === this.renderedNodesRevision) return;
+          if (change && !this.renderFrame && !this.finishNodeDrag && !this.pinchGeom) {
+            this.updateMovedNodes(change.movedNodeIds);
+            this.renderedNodesRevision = revision;
+            return;
+          }
+        }
+        if (!this.renderFrame) this.renderFrame = requestAnimationFrame(() => {
+          this.renderFrame = 0;
+          this.requestRender(false);
+        });
       });
       this.root = el("div", {
         class: "ms-mindmap-root" + (this.options.nativeChrome ? " is-native-chrome" : ""),
@@ -297,6 +357,7 @@ export class MindmapRenderer {
       this.scrollEl.addEventListener("dblclick", (e) => this.onCanvasDblClick(e));
       this.scrollEl.addEventListener("contextmenu", (e) => this.openBackgroundMenu(e));
       this.scrollEl.addEventListener("wheel", this.onWheelBound, { passive: false });
+      this.scrollEl.addEventListener("pointerdown", this.flushWheelZoom, true);
       this.scrollEl.addEventListener("pointerdown", this.onTouchPointerDown, true);
       this.scrollEl.addEventListener("pointerdown", this.onCanvasPointerDownBound);
       this.scrollEl.addEventListener("dragover", (e) => this.onDragOver(e));
@@ -346,6 +407,10 @@ export class MindmapRenderer {
   destroy(): void {
     this.closeCardSpeech?.();
     this.stopStore?.(); this.stopStore = null;
+    if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
+    if (this.wheelFrame) cancelAnimationFrame(this.wheelFrame);
+    this.renderFrame = this.wheelFrame = 0;
+    this.wheelBatch = null;
     closeCardActionMenu();
     stopCardActionSpeech();
     this.finishCanvasPan?.();
@@ -366,6 +431,7 @@ export class MindmapRenderer {
     }
     if (this.scrollEl) {
       this.scrollEl.removeEventListener("wheel", this.onWheelBound);
+      this.scrollEl.removeEventListener("pointerdown", this.flushWheelZoom, true);
       this.scrollEl.removeEventListener("pointerdown", this.onTouchPointerDown, true);
       this.scrollEl.removeEventListener("pointerdown", this.onCanvasPointerDownBound);
     }
@@ -1173,9 +1239,9 @@ export class MindmapRenderer {
     const target = e.target as Element | null;
     if (target?.closest("input, textarea, select, [contenteditable='true'], .ms-map-floating-panel, .ms-node-toolbar, .ms-native-map-rail, .ms-toolbar, .ms-map-ink-palette, .ms-map-ink-settings")) return;
     const scroll = this.scrollEl;
-    const deltaX = this.normalizedWheelDelta(e.deltaX, e.deltaMode, scroll?.clientWidth ?? window.innerWidth);
-    const deltaY = this.normalizedWheelDelta(e.deltaY, e.deltaMode, scroll?.clientHeight ?? window.innerHeight);
+    const deltaY = this.normalizedWheelDelta(e.deltaY, e.deltaMode, this.viewportH || window.innerHeight);
     if (!e.ctrlKey && !e.metaKey) {
+      const deltaX = this.normalizedWheelDelta(e.deltaX, e.deltaMode, this.viewportW || window.innerWidth);
       if (!scroll || !Number.isFinite(deltaX) || !Number.isFinite(deltaY) || deltaX === 0 || deltaY === 0) return;
       e.preventDefault();
       scroll.scrollLeft += deltaX;
@@ -1183,10 +1249,39 @@ export class MindmapRenderer {
       return;
     }
     e.preventDefault();
-    if (!Number.isFinite(deltaY) || deltaY === 0) return;
+    if (!Number.isFinite(deltaY) || deltaY === 0 || this.pinchGeom || !this.world) return;
     const factor = Math.exp(-PINCH_WHEEL_EXPONENT * deltaY);
-    this.zoomAt(e.clientX, e.clientY, factor);
+    const next = Math.max(0.1, Math.min(6, this.viewScale * factor));
+    if (next === this.viewScale) return;
+    const batch = this.wheelBatch ??= { scale: this.viewScale, steps: [] };
+    batch.steps.push({ x: e.clientX, y: e.clientY, scale: next });
+    // 每步只预览比例。帧末提交画布尺寸、滚动锚点和工具条位置。
+    this.viewScale = next;
+    this.world.style.transform = `scale(${next})`;
+    if (!this.wheelFrame) this.wheelFrame = requestAnimationFrame(this.flushWheelZoom);
   }
+
+  private flushWheelZoom = (): void => {
+    if (this.wheelFrame) cancelAnimationFrame(this.wheelFrame);
+    this.wheelFrame = 0;
+    const batch = this.wheelBatch;
+    this.wheelBatch = null;
+    const scroll = this.scrollEl;
+    if (!scroll || !batch) return;
+    const rect = scroll.getBoundingClientRect();
+    let scale = batch.scale;
+    let left = scroll.scrollLeft - this.viewGutterX, top = scroll.scrollTop - this.viewGutterY;
+    for (const step of batch.steps) {
+      const x = step.x - rect.left, y = step.y - rect.top;
+      left = (left + x) * step.scale / scale - x;
+      top = (top + y) * step.scale / scale - y;
+      scale = step.scale;
+    }
+    this.applyView(false);
+    scroll.scrollLeft = this.viewGutterX + left;
+    scroll.scrollTop = this.viewGutterY + top;
+    this.positionNodeToolbar();
+  };
 
   /** Wheel line is 16 CSS px; wheel page spans the current map viewport on that axis. */
   private normalizedWheelDelta(delta: number, deltaMode: number, pageSize: number): number {
@@ -1210,7 +1305,6 @@ export class MindmapRenderer {
       if (this.scrollEl && this.world && this.canvasWrap) {
         this.pinchGeom = {
           scrollRect: this.scrollEl.getBoundingClientRect(), worldRect: this.world.getBoundingClientRect(),
-          worldOffsetW: this.world.offsetWidth, scaleStart: this.viewScale,
           scrollLeft: this.scrollEl.scrollLeft, scrollTop: this.scrollEl.scrollTop,
         };
         this.prepareGestureSurface(Math.max(0.1, this.viewScale * 0.5));
@@ -1318,21 +1412,22 @@ export class MindmapRenderer {
       return;
     }
     const point = this.viewCoordinates(clientX, clientY), rect = this.scrollEl.getBoundingClientRect();
-    const ratio = next / this.viewScale;
     this.viewScale = next;
-    this.applyView();
+    this.applyView(false);
     this.scrollEl.scrollLeft = this.viewGutterX + point.worldX * next - (clientX - rect.left);
     this.scrollEl.scrollTop = this.viewGutterY + point.worldY * next - (clientY - rect.top);
     this.positionNodeToolbar();
   }
 
   private zoomBy(factor: number): void {
+    this.flushWheelZoom();
     if (!this.scrollEl) return;
     const rect = this.scrollEl.getBoundingClientRect();
     this.zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
   }
 
   private resetView(): void {
+    this.flushWheelZoom();
     this.viewScale = 1;
     this.positionViewOnNextApply = true;
     this.applyView();
@@ -1357,7 +1452,7 @@ export class MindmapRenderer {
     if (this.renderAfterDrag) { this.renderAfterDrag = false; this.render(); }
   }
 
-  private applyView(): void {
+  private applyView(positionToolbar = true): void {
     if (!this.canvasWrap || !this.world || !this.scrollEl) return;
     const viewportW = this.scrollEl.clientWidth, viewportH = this.scrollEl.clientHeight;
     const gutterX = Math.max(MIN_VIEW_OVERSCROLL_CSS, viewportW * VIEW_OVERSCROLL_RATIO);
@@ -1386,7 +1481,7 @@ export class MindmapRenderer {
       this.scrollEl.scrollTop = gutterY - Math.min(VIEW_INITIAL_INSET_CSS, viewportH / 2);
       this.positionViewOnNextApply = false;
     }
-    this.positionNodeToolbar();
+    if (positionToolbar) this.positionNodeToolbar();
   }
 
   private viewCoordinates(clientX: number, clientY: number): { worldX: number; worldY: number } {
@@ -1487,7 +1582,20 @@ export class MindmapRenderer {
   }
 
   // ===== 渲染 =====
-  requestRender(): void {
+  private renderViewKey(): string {
+    const store = this.plugin.store;
+    const workspace = this.root?.closest(".ms-study-workspace");
+    return JSON.stringify([this.currentCanvasId(), store.activeStudySetId, store.cardsRevision, store.reviewRevision,
+      this.focusId, this.viewDepth, this.showHidden, this.reviewMode, this.maxDepth, this.recallHierarchyDepth,
+      this.isRecallHierarchyActive(), workspace?.hasAttribute("data-recall-layered"),
+      workspace?.hasAttribute("data-recall-mask-body"), workspace?.hasAttribute("data-recall-mask-emphasis-images")]);
+  }
+
+  private selectionKey(): string { return JSON.stringify([...this.selectedIds]); }
+
+  requestRender(force = true): void {
+    if (!force && this.renderedNodesRevision === this.plugin.store.nodesRevision
+      && this.renderedViewKey === this.renderViewKey() && this.renderedSelectionKey === this.selectionKey()) return;
     if (this.finishNodeDrag || this.pinchGeom) { this.renderAfterDrag = true; return; }
     this.render();
   }
@@ -1507,17 +1615,23 @@ export class MindmapRenderer {
     if (this.focusId && !scope.has(this.focusId)) this.focusId = null;
     if (this.pendingFrom && !scope.has(this.pendingFrom)) this.pendingFrom = null;
     const nodes = this.visibleNodes();
+    const parents = new Set(this.plugin.store.nodes.map(node => node.parentId));
     for (const div of this.nodeEls.values()) div.remove();
     this.nodeEls.clear();
 
+    const fragment = this.world.ownerDocument.createDocumentFragment();
+    for (const n of nodes) {
+      const div = this.makeNodeDiv(n, recallActive, parents.has(n.id));
+      div.style.left = `${n.x}px`;
+      div.style.top = `${n.y}px`;
+      fragment.append(div);
+      this.nodeEls.set(n.id, div);
+    }
+    this.world.append(fragment);
     let maxX = 200;
     let maxY = 200;
     for (const n of nodes) {
-      const div = this.makeNodeDiv(n);
-      div.style.left = `${n.x}px`;
-      div.style.top = `${n.y}px`;
-      this.world.append(div);
-      this.nodeEls.set(n.id, div);
+      const div = this.nodeEls.get(n.id)!;
       // 按节点真实尺寸扩展画布，避免大卡片/图片被截断
       maxX = Math.max(maxX, n.x + div.offsetWidth + 80);
       maxY = Math.max(maxY, n.y + div.offsetHeight + 80);
@@ -1525,8 +1639,6 @@ export class MindmapRenderer {
     const inkExtent = this.handwriting?.getExtent();
     this.baseW = Math.max(maxX + 200, (inkExtent?.right ?? 0) + 120);
     this.baseH = Math.max(maxY + 200, (inkExtent?.bottom ?? 0) + 120);
-    this.world.style.width = `${this.baseW}px`;
-    this.world.style.height = `${this.baseH}px`;
     this.drawEdges(nodes);
     this.applyView();
     this.handwriting?.render();
@@ -1537,9 +1649,13 @@ export class MindmapRenderer {
       if (this.nativeCanvasLabel.textContent !== name) this.nativeCanvasLabel.textContent = name;
     }
     this.nativePanelRenderer?.render();
+    this.renderedNodesRevision = this.plugin.store.nodesRevision;
+    this.renderedViewKey = this.renderViewKey();
+    this.renderedSelectionKey = this.selectionKey();
   }
 
-  private makeNodeDiv(n: MindNode): HTMLElement {
+  private makeNodeDiv(n: MindNode, recallActive = this.isRecallHierarchyActive(),
+    hasChildren = this.plugin.store.nodes.some(child => child.parentId === n.id)): HTMLElement {
     const content = nodeContent(this.plugin.store, n);
     const card = n.cardId ? this.plugin.store.getCard(n.cardId) : undefined;
     let cls = "ms-node" + (n.parentId === null ? " is-root" : "");
@@ -1551,21 +1667,8 @@ export class MindmapRenderer {
     if (content.color) {
       div.style.setProperty("--ms-node-color", content.color);
       div.classList.add("has-color");
-      const probe = document.createElement("canvas").getContext("2d");
-      if (probe) {
-        probe.fillStyle = content.color;
-        const normalized = probe.fillStyle;
-        const match = /^#([0-9a-f]{6})$/i.exec(normalized);
-        if (match) {
-          const channels = [0, 2, 4].map(index => parseInt(match[1].slice(index, index + 2), 16) / 255)
-            .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
-          const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-          const darkLuminance = 0.018500220128379697;
-          const darkContrast = (luminance + 0.05) / (darkLuminance + 0.05);
-          const blackContrast = (luminance + 0.05) / 0.05;
-          div.style.setProperty("--ms-node-heading-text", darkContrast >= 4.5 ? "#252525" : blackContrast >= 4.5 ? "#000000" : "#ffffff");
-        }
-      }
+      const foreground = nodeHeadingColor(content.color);
+      if (foreground) div.style.setProperty("--ms-node-heading-text", foreground);
     }
     if (n.hidden) { div.style.opacity = "0.55"; div.style.borderStyle = "dashed"; }
     if (n.hidden) div.append(el("div", { class: "ms-muted", text: "此处已隐藏" }));
@@ -1608,7 +1711,7 @@ export class MindmapRenderer {
         img.title = "点击查看全景 / 放大";
         img.addEventListener("click", (event) => { event.stopPropagation(); openImageLightbox(source); });
         const firstImage = imageIndex++ === 0;
-        const masks = firstImage && card && !this.revealedIds.has(n.id) && this.isRecallHierarchyActive() && this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-emphasis-images") ? validOcclusions(card) : [];
+        const masks = firstImage && card && !this.revealedIds.has(n.id) && recallActive && this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-emphasis-images") ? validOcclusions(card) : [];
         {
           const frame = el("div", { class: "ms-node-image-frame", style: "position:relative;width:fit-content;max-width:100%" });
           const media = card && collapsibleCardComment(card, image);
@@ -1631,11 +1734,11 @@ export class MindmapRenderer {
 
     const reviewing = this.reviewMode !== "";
     const depth = this.depthOf(n);
-    const recallActive = this.isRecallHierarchyActive();
     const maskBody = !!this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-body");
     const maskable = !!(n.occluded ?? card?.occluded) || (recallActive && maskBody && card?.type === "flashcard" && !!card.back?.trim()) || this.reviewMode === "mask" || (this.reviewMode === "title" && depth > 0);
     const masked = maskable && !this.revealedIds.has(n.id);
-    const layeredClosed=this.isLayeredRecall()&&!this.layeredOpenIds.has(n.id);
+    const layeredRecall = recallActive && this.root?.closest(".ms-study-workspace")?.hasAttribute("data-recall-layered");
+    const layeredClosed=layeredRecall&&!this.layeredOpenIds.has(n.id);
     const showQuestion = masked && this.reviewMode !== "title" && !content.heading && card?.type === "flashcard" && !!content.note;
     if (n.titleOnly) {
       const title = el("div", { class: "ms-node-title ms-node-heading", "data-field": "title" });
@@ -1723,15 +1826,14 @@ export class MindmapRenderer {
       div.append(badge);
     }
 
-    const kids = this.plugin.store.nodes.filter((c) => c.parentId === n.id);
     const actions = el("div", { class: "ms-node-actions" });
     if (n.hidden) {
       const restore = el("button", { class: "ms-node-del", text: "显示", title: "在此处恢复显示" });
       restore.addEventListener("click", (event) => { event.stopPropagation(); this.plugin.store.setNodeHidden(n.id, false); this.render(); });
       actions.append(restore);
     }
-    if (kids.length) {
-      const isCollapsed=this.isRecallHierarchyActive() ? this.recallCollapsed.has(n.id) || (this.isLayeredRecall()&&!this.layeredOpenIds.has(n.id)) : n.collapsed;
+    if (hasChildren) {
+      const isCollapsed=recallActive ? this.recallCollapsed.has(n.id) || layeredClosed : n.collapsed;
       const toggle = el("button", {
         class: "ms-node-del",
         text: isCollapsed ? "▸" : "▾",
@@ -2270,6 +2372,7 @@ export class MindmapRenderer {
       d.classList.toggle("is-selected", this.selectedIds.has(id));
       d.setAttribute("data-selected", String(this.selectedIds.has(id)));
     });
+    this.renderedSelectionKey = this.selectionKey();
     this.updateNodeToolbar();
     this.options.onSelectionChange?.(this.selectedNodes().map((node) => ({ ...node })));
   }
@@ -2328,7 +2431,7 @@ export class MindmapRenderer {
 
   private drawEdges(nodes: MindNode[]): void {
     if (!this.svg) return;
-    while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
+    const fragment = this.svg.ownerDocument.createDocumentFragment();
     this.edgeEls.clear();
     const ids = new Set(nodes.map((node) => node.id));
     const edges = this.plugin.store.edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to));
@@ -2350,10 +2453,11 @@ export class MindmapRenderer {
         const manage = (event: Event) => { event.stopPropagation(); if (stored) this.manageEdge(stored); };
         path.addEventListener("click", manage); path.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); manage(event); } });
       }
-      this.svg.append(path);
-      if (label) this.svg.append(label);
+      fragment.append(path);
+      if (label) fragment.append(label);
       this.edgeEls.set(`${e.from}->${e.to}`, { path, label });
     }
+    this.svg.replaceChildren(fragment);
   }
 
   private manageEdge(edge: Edge): void {
@@ -2723,7 +2827,7 @@ export class MindmapRenderer {
     const hiddenByBody = (element: Element) => bodyMasked && !!element.closest<HTMLElement>('[style*="visibility: hidden"]');
     const count = Number(bodyMasked) + imageMasks.filter(mask=>!hiddenByBody(mask)).length + [...div.querySelectorAll('[aria-label="揭晓强调内容"]')].filter(mask=>!hiddenByBody(mask)).length;
     let action=div.querySelector<HTMLButtonElement>("[data-recall-all]");
-    if (!bodyMasked && this.isRecallHierarchyActive() && (count || this.revealedIds.has(nodeId))) {
+    if (!bodyMasked && (count || this.revealedIds.has(nodeId)) && this.isRecallHierarchyActive()) {
       if(!action){action=el("button",{type:"button",class:"ms-cloze","data-recall-all":""}) as HTMLButtonElement;Object.assign(action.style,{position:"absolute",left:"8px",bottom:"100%",zIndex:"2"});div.append(action);}
       const allShown=this.revealedIds.has(nodeId);action.textContent=allShown?"重新遮回":"揭开本卡全部遮挡";
       action.onclick=event=>{event.stopPropagation();this.afterImagesReady(div,action!,()=>{if(allShown){this.revealedIds.delete(nodeId);for(const key of [...this.revealedImageMasks])if(key.startsWith(nodeId+":"))this.revealedImageMasks.delete(key);for(const key of [...this.revealedEmphasis])if(key.startsWith(nodeId+":"))this.revealedEmphasis.delete(key);}else this.revealNode(nodeId);this.render();});};

@@ -430,11 +430,13 @@ function withPalmClock(action:(setTime:(time:number)=>void)=>void){
  await test('Zooming out leaves the full visible map available for world-coordinate handwriting',async()=>{
   const p=await fresh();p.view.setHandwritingMode('pen');const scroll=p.host.querySelector('.ms-mindmap') as HTMLElement;
   for(let index=0;index<8;index++)scroll.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:100,clientX:100,clientY:100}));
+  await new Promise(resolve=>requestAnimationFrame(resolve));
   const rect=scroll.getBoundingClientRect(),hit=document.elementFromPoint(rect.left+rect.width-100,rect.top+rect.height-100);assert(hit?.closest('[aria-label="脑图手写画布"]'),'visible map stops accepting ink after zoom-out');
  });
  await test('Canvas coordinates survive zoom; cancellation and canvas switches keep writes in the owning map',async()=>{
   const p=await fresh();p.view.setHandwritingMode('pen');const node=surface(p),rect=node.getBoundingClientRect();pointer(node,'pointerdown',rect.left+100,rect.top+100);pointer(node,'pointermove',rect.left+160,rect.top+100);pointer(node,'pointercancel',rect.left+160,rect.top+100);assert(!ink(p),'cancelled stroke was saved');
   gesture(p,[[100,150],[200,150]]);const original=JSON.stringify(ink(p));const scroll=p.host.querySelector('.ms-mindmap')!;scroll.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:-100,clientX:300,clientY:300}));
+  await new Promise(resolve=>requestAnimationFrame(resolve));
   gesture(p,[[100,250],[200,250]]);assert(Math.abs(ink(p).layers[0].strokes[1].points[0].x-100)<.01&&Math.abs(ink(p).layers[0].strokes[1].points[0].y-250)<.01,'zoom changed persisted world coordinates');
   const second=p.store.createCanvas(p.set.id,'Second');const first=p.canvasId,prior=JSON.stringify(ink(p));p.store.setActiveCanvas(second.id);p.view.render();assert(!p.host.querySelector('[data-map-ink-stroke]'),'first map ink leaked into second canvas');gesture(p,[[300,300],[400,300]]);assert(p.store.canvases.find(canvas=>canvas.id===first)!.handwriting&&JSON.stringify(p.store.canvases.find(canvas=>canvas.id===first)!.handwriting)===prior,'drawing in second map changed first map');
   p.store.setActiveCanvas(first);p.view.render();assert(p.host.querySelectorAll('[data-map-ink-stroke]').length===2,'switch back lost first map ink');const now=surface(p).getBoundingClientRect();pointer(surface(p),'pointerdown',now.left+20,now.top+40);pointer(surface(p),'pointermove',now.left+40,now.top+60);p.view.dispose();
