@@ -1,7 +1,7 @@
 /**
  * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器。
  * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
- * [POS]: 按标签管理双缓冲、滚轮预览、页级文本缓存和滚动定位。
+ * [POS]: 缓存手势起手的滚动几何。双缓冲提交前保持底图与叠加层同步。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { pdfImageRegions } from "./imageRegions";
@@ -58,6 +58,8 @@ interface PageRecord {
   imageRects?: import("../types").PdfRect[];
   textLayoutKey?: string;
   renderedScale: number;
+  renderedWidth?: number;
+  renderedHeight?: number;
   renderTask: any | null;
   textTask: any | null;
   renderPromise: Promise<void> | null;
@@ -80,9 +82,31 @@ const PDF_MIN_FIT_VIEWPORT_WIDTH = 32;
 const PDF_MIN_SCALE = 0.3;
 const PDF_MAX_SCALE = 4;
 const WHEEL_ZOOM_SETTLE_MS = 130;
+const FOLDED_PAGE_HEIGHT = 34; // styles-base.css 的折叠页高度
+const EXTEND_MARGIN_WIDTH_RATIO = .4;
+const PAGE_SCALE_CONTAINERS = ":scope > .ms-extend-layer, :scope > .ms-ink-masks";
+const PAGE_SCALE_ITEMS = ":scope > .ms-margin-notes > :is(.ms-margin-number, .ms-margin-footnote), :scope > .ms-region-fold";
 
 type ZoomAnchor = { page: number; u: number; v: number };
 type ZoomPreviewRow = { el: HTMLElement; left: number; top: number };
+type ZoomRowSize = { widths: number[]; height: number; folded: boolean };
+type ZoomRowOffset = { height: number; folded: number; rows: number };
+interface ZoomBoundsSnapshot {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  padding: { left: number; right: number; top: number; bottom: number };
+  gap: number;
+  scale: number;
+  pages: Map<number, DOMRect>;
+  rows: Map<number, { size: ZoomRowSize; before: ZoomRowOffset }>;
+  total: ZoomRowOffset;
+  widestRow: ZoomRowSize;
+  lastRow: ZoomRowSize;
+  margin: number;
+  canClamp: boolean;
+}
 interface WheelZoomState {
   scale: number;
   x: number;
@@ -92,6 +116,7 @@ interface WheelZoomState {
   dx: number;
   dy: number;
   anchor: ZoomAnchor;
+  bounds: ZoomBoundsSnapshot;
   rows: Map<HTMLElement, ZoomPreviewRow>;
   observedDuringPreview: Set<HTMLElement>;
   timer: number;
@@ -234,10 +259,9 @@ export class ReaderView extends ItemView {
     lastCenter: { x: number; y: number };
     startScale: number;
     currentScale: number;
-    anchorPage: number;
-    anchorU: number;
-    anchorV: number;
-    rows: { el: HTMLElement; left: number; top: number }[];
+    anchor: ZoomAnchor;
+    bounds: ZoomBoundsSnapshot;
+    rows: ZoomPreviewRow[];
   } | null = null;
   private pinchFrame = 0;
   private pinchSettling = false;
@@ -1684,6 +1708,76 @@ export class ReaderView extends ItemView {
     this.applyScale(Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, scale)), true);
     if (location) void this.restoreHistoryLocation({ ...location, left: location.left * this.scale / previous }, false);
   }
+
+  private syncPageLayersToScale(rec: PageRecord, nextW: number, nextH: number): void {
+    if (!rec.renderedWidth || !rec.renderedHeight) return;
+    const sx = nextW / rec.renderedWidth, sy = nextH / rec.renderedHeight;
+    if (sx === 1 && sy === 1) {
+      this.clearPageLayerScaleSync(rec);
+      return;
+    }
+    const scale = `scale(${sx}, ${sy})`;
+    for (const layer of [rec.annLayer, rec.handlesLayer]) {
+      layer.style.transformOrigin = "0 0";
+      layer.style.transform = scale;
+    }
+    const rotation = rec.textLayer.dataset.mainRotation;
+    const rotationTransform = rotation === "90" ? " rotate(90deg) translateY(-100%)"
+      : rotation === "180" ? " rotate(180deg) translate(-100%, -100%)"
+      : rotation === "270" ? " rotate(270deg) translateX(-100%)" : "";
+    rec.textLayer.style.transformOrigin = "0 0";
+    rec.textLayer.style.transform = scale + rotationTransform;
+
+    for (const layer of rec.wrapper.querySelectorAll<HTMLElement>(PAGE_SCALE_CONTAINERS)) {
+      layer.dataset.msScaleLocked = "1";
+      layer.style.right = layer.style.bottom = "auto";
+      layer.style.width = `${rec.renderedWidth}px`;
+      layer.style.height = `${rec.renderedHeight}px`;
+      layer.style.transformOrigin = "0 0";
+      layer.style.transform = scale;
+      if (layer.classList.contains("ms-extend-layer") && rec.wrapper.classList.contains("ms-extend-margin")) {
+        const baseWidth = rec.baseViewport?.width ?? rec.renderedWidth;
+        layer.style.setProperty("--ms-extend-margin-width", `${baseWidth * EXTEND_MARGIN_WIDTH_RATIO}px`);
+      }
+    }
+
+    // 贴边层随页面改变宽度，仅缩放其纵向坐标。
+    for (const item of rec.wrapper.querySelectorAll<HTMLElement>(PAGE_SCALE_ITEMS)) {
+      const top = parseFloat(item.dataset.msBaseTop ?? item.style.top);
+      if (Number.isFinite(top)) {
+        item.dataset.msBaseTop ??= String(top);
+        item.style.top = `${top * sy}px`;
+      }
+      if (item.classList.contains("ms-region-fold")) {
+        const height = parseFloat(item.dataset.msBaseHeight ?? item.style.height);
+        if (Number.isFinite(height)) {
+          item.dataset.msBaseHeight ??= String(height);
+          item.style.height = `${height * sy}px`;
+        }
+      }
+    }
+  }
+
+  private clearPageLayerScaleSync(rec: PageRecord): void {
+    if (!rec.annLayer.style.transform) return;
+    for (const layer of [rec.annLayer, rec.handlesLayer, rec.textLayer]) {
+      layer.style.transform = layer.style.transformOrigin = "";
+    }
+    for (const layer of rec.wrapper.querySelectorAll<HTMLElement>(PAGE_SCALE_CONTAINERS)) {
+      if (!layer.dataset.msScaleLocked) continue;
+      layer.style.right = layer.style.bottom = layer.style.width = layer.style.height = "";
+      layer.style.transform = layer.style.transformOrigin = "";
+      layer.style.removeProperty("--ms-extend-margin-width");
+      delete layer.dataset.msScaleLocked;
+    }
+    for (const item of rec.wrapper.querySelectorAll<HTMLElement>(PAGE_SCALE_ITEMS)) {
+      if (item.dataset.msBaseTop !== undefined) item.style.top = `${item.dataset.msBaseTop}px`;
+      if (item.dataset.msBaseHeight !== undefined) item.style.height = `${item.dataset.msBaseHeight}px`;
+      delete item.dataset.msBaseTop;
+      delete item.dataset.msBaseHeight;
+    }
+  }
+
   private applyScale(scale: number, saveDefault: boolean): void {
     if (!Number.isFinite(scale)) return;
     this.clearWheelZoom();
@@ -1703,10 +1797,16 @@ export class ReaderView extends ItemView {
         const nextH = Math.floor(size.h * this.scale);
         rec.wrapper.style.width = `${nextW}px`;
         rec.wrapper.style.height = `${nextH}px`;
+        // 行布局使用新页边宽度。旧留白层在缩放锁内保留自己的基准宽度。
+        if (rec.wrapper.classList.contains("ms-extend-margin")) {
+          rec.wrapper.style.setProperty("--ms-extend-margin-width", `${size.w * this.scale * EXTEND_MARGIN_WIDTH_RATIO}px`);
+        }
         // 双缓冲过渡：旧位图按新尺寸 CSS 拉伸占位，避免新帧提交前露白边或跳动
         if (this.visiblePages.has(num) && rec.canvas.width > 0 && rec.canvas.height > 0) {
           rec.canvas.style.width = `${nextW}px`;
           rec.canvas.style.height = `${nextH}px`;
+          this.syncPageLayersToScale(rec, nextW, nextH);
+          this.annController.refreshPenSelection(num);
         }
       }
       if (this.visiblePages.has(num)) {
@@ -1718,7 +1818,6 @@ export class ReaderView extends ItemView {
       }
     }
     this.enqueueEligibleVisibleUpgrades(80, false);
-    // 标注层随上面 renderPage 末尾统一渲染（页面已量好尺寸），此处无需重复调用
   }
 
   setScaleAtPoint(scale: number, anchorPage: number, anchorU: number, anchorV: number, clientX: number, clientY: number): void {
@@ -1769,16 +1868,21 @@ export class ReaderView extends ItemView {
       state = this.startWheelZoom(x, y);
       if (!state) return;
     } else if (state.x !== x || state.y !== y) {
-      // 光标移到另一行时，先同步该行上一事件的变换，再重新取锚点。
-      this.paintWheelZoom(state);
-      const anchor = this.findZoomAnchor(x, y, [...state.rows.values()].flatMap(row => this.unitPages(Number(row.el.dataset.firstPage))));
+      // 用上一帧的逆变换定位光标，无需读取已变换的 DOM。
+      const ratio = previous / state.bounds.scale;
+      const anchor = this.findZoomAnchor(
+        state.originX + (x - state.originX - state.dx) / ratio,
+        state.originY + (y - state.originY - state.dy) / ratio,
+        state.bounds.pages,
+      );
       if (!anchor) return;
       state.anchor = anchor;
     }
     if (scale !== previous) {
       const ratio = scale / previous;
-      state.dx = state.dx * ratio + (x - state.originX) * (1 - ratio);
-      state.dy = state.dy * ratio + (y - state.originY) * (1 - ratio);
+      const translation = this.clampPreviewTranslation(state.bounds, scale, state.anchor, x, y, state.originX, state.originY);
+      state.dx = translation?.x ?? state.dx * ratio + (x - state.originX) * (1 - ratio);
+      state.dy = translation?.y ?? state.dy * ratio + (y - state.originY) * (1 - ratio);
       state.scale = scale;
 
       // 锚点页立即更新，供同一事件内的坐标读取。其余预览行每帧更新一次。
@@ -1799,23 +1903,9 @@ export class ReaderView extends ItemView {
 
   private startWheelZoom(x: number, y: number): WheelZoomState | null {
     const view = this.scrollEl.getBoundingClientRect();
-    const unit = this.unitPages(this.currentPage);
-    const step = this.layout === "spread" ? 2 : 1;
-    const origin = this.pageRowClientOrigin();
-    // 预量最小倍率下仍可能进入视口的邻行，手势中无需扫描整份文档。
-    const reach = view.height * this.scale / PDF_MIN_SCALE;
-    const first = this.continuous ? this.rowPageAtOffset(view.top - reach - origin) : unit[0];
-    const last = this.continuous ? this.rowPageAtOffset(view.bottom + reach - origin) : unit[0];
-    const rows = new Map<HTMLElement, ZoomPreviewRow>();
-    const candidates: number[] = [];
-    for (let page = first; page <= last; page += step) {
-      const row = this.pageRows.get(page);
-      if (!row || row.hidden) continue;
-      const { left, top } = row.getBoundingClientRect();
-      rows.set(row, { el: row, left, top });
-      candidates.push(...this.unitPages(page));
-    }
-    const anchor = this.findZoomAnchor(x, y, candidates);
+    const rows = this.captureZoomPreviewRows(view);
+    const bounds = this.captureZoomBounds(view, rows);
+    const anchor = this.findZoomAnchor(x, y, bounds.pages);
     if (!anchor) return null;
     this.navigationRevision++;
     this.navigationPage = null;
@@ -1823,14 +1913,116 @@ export class ReaderView extends ItemView {
     this.clearNavigationAnchors();
     this.cancelScrollSync();
     const state = this.wheelZoomState = {
-      scale: this.scale, x, y, originX: x, originY: y, dx: 0, dy: 0, anchor, rows,
+      scale: this.scale, x, y, originX: x, originY: y, dx: 0, dy: 0, anchor, bounds,
+      rows: new Map(rows.map(row => [row.el, row])),
       timer: 0, frame: 0, observedDuringPreview: new Set(),
     };
-    for (const row of rows.values()) {
+    for (const row of rows) {
       row.el.style.transformOrigin = `${x - row.left}px ${y - row.top}px`;
     }
     window.addEventListener("blur", this.clearWheelZoom);
     return state;
+  }
+
+  private captureZoomPreviewRows(view: DOMRect): ZoomPreviewRow[] {
+    const unit = this.unitPages(this.currentPage);
+    const step = this.layout === "spread" ? 2 : 1;
+    const origin = this.pageRowClientOrigin();
+    // 预量最小倍率下仍可能进入视口的邻行，手势中无需扫描整份文档。
+    const reach = view.height * this.scale / PDF_MIN_SCALE;
+    const first = this.continuous ? this.rowPageAtOffset(view.top - reach - origin) : unit[0];
+    const last = this.continuous ? this.rowPageAtOffset(view.bottom + reach - origin) : unit[0];
+    const rows: ZoomPreviewRow[] = [];
+    for (let page = first; page <= last; page += step) {
+      const row = this.pageRows.get(page);
+      if (!row || row.hidden) continue;
+      const { left, top } = row.getBoundingClientRect();
+      rows.push({ el: row, left, top });
+    }
+    return rows;
+  }
+
+  private captureZoomBounds(view: DOMRect, previewRows: ZoomPreviewRow[]): ZoomBoundsSnapshot {
+    const scroll = this.scrollEl;
+    const style = getComputedStyle(scroll);
+    const padding = {
+      left: parseFloat(style.paddingLeft) || 0, right: parseFloat(style.paddingRight) || 0,
+      top: parseFloat(style.paddingTop) || 0, bottom: parseFloat(style.paddingBottom) || 0,
+    };
+    const gap = parseFloat(style.rowGap) || 0;
+    const pages = new Map<number, DOMRect>();
+    const rows: ZoomBoundsSnapshot["rows"] = new Map();
+    const previewPages = new Set(previewRows.map(row => Number(row.el.dataset.firstPage)));
+    const step = this.layout === "spread" ? 2 : 1;
+    const first = this.continuous ? 1 : this.unitPages(this.currentPage)[0];
+    const end = this.continuous ? this.pages.size : first;
+    const total = { height: 0, folded: 0, rows: 0 };
+    let lastRow: ZoomRowSize = { widths: [], height: 0, folded: false };
+    let widestRow = lastRow, maxWidth = 0;
+    const margin = this.getMarginCommentArea() ? EXTEND_MARGIN_WIDTH_RATIO : 0;
+    for (let page = first; page <= end; page += step) {
+      const size: ZoomRowSize = { widths: [], height: 0, folded: false };
+      const capture = previewPages.has(page);
+      for (let number = page; number < page + step && number <= this.pages.size; number++) {
+        const dimensions = this.pageSizes.get(number);
+        if (!dimensions) continue;
+        size.widths.push(dimensions.w);
+        if (this.folded.has(number)) size.folded = true;
+        else {
+          size.height = Math.max(size.height, dimensions.h);
+          if (capture) pages.set(number, this.pages.get(number)!.wrapper.getBoundingClientRect());
+        }
+      }
+      if (capture) rows.set(page, { size, before: { ...total } });
+      total.height += size.height;
+      total.folded += Number(size.folded && !size.height);
+      total.rows++;
+      lastRow = size;
+      const width = size.widths.reduce((sum, value) => sum + value, 0);
+      if (width > maxWidth) { widestRow = size; maxWidth = width; }
+    }
+    // 留白拆分段的逻辑页末端位于物理页内，沿用原始手势平移。
+    const split = this.getExtendNotes().length > 0 && this.getDisplayPages().some(entry => entry.noteId && this.isPageShown(entry.page));
+    return {
+      left: view.left + scroll.clientLeft, top: view.top + scroll.clientTop,
+      width: scroll.clientWidth, height: scroll.clientHeight, padding, gap, scale: this.scale,
+      pages, rows, total, widestRow, lastRow, margin, canClamp: !split,
+    };
+  }
+
+  private clampPreviewTranslation(bounds: ZoomBoundsSnapshot, targetScale: number, anchor: ZoomAnchor,
+    x: number, y: number, originX: number, originY: number): { x: number; y: number } | null {
+    if (!bounds.canClamp) return null;
+    const index = this.layout === "spread" ? (anchor.page - 1) % 2 : 0;
+    const row = bounds.rows.get(anchor.page - index);
+    const start = bounds.pages.get(anchor.page);
+    if (!row || !start) return null;
+    const { padding, gap, total, margin } = bounds;
+    const pageWidth = (width: number) => Math.floor(width * targetScale);
+    const rowWidth = (size: ZoomRowSize) => size.widths.reduce((sum, width) =>
+      sum + pageWidth(width) + width * targetScale * margin, Math.max(0, size.widths.length - 1) * gap);
+    const width = pageWidth(row.size.widths[index]);
+    const height = Math.floor(this.pageSizes.get(anchor.page)!.h * targetScale);
+    const contentWidth = rowWidth(row.size);
+    const innerWidth = bounds.width - padding.left - padding.right;
+    const left = padding.left + Math.max(0, (innerWidth - contentWidth) / 2) +
+      (index ? pageWidth(row.size.widths[0]) + row.size.widths[0] * targetScale * margin + gap : 0);
+    const maxLeft = Math.max(0, rowWidth(bounds.widestRow) - innerWidth);
+
+    const rowStackHeight = (offset: ZoomRowOffset) =>
+      Math.floor(offset.height * targetScale) + offset.folded * FOLDED_PAGE_HEIGHT;
+    const top = padding.top + rowStackHeight(row.before) + row.before.rows * gap;
+    const lastHeight = Math.max(Math.floor(bounds.lastRow.height * targetScale), bounds.lastRow.folded ? FOLDED_PAGE_HEIGHT : 0);
+    const tail = Math.max(0, bounds.height - lastHeight);
+    const maxTop = Math.max(0, padding.top + rowStackHeight(total) + Math.max(0, total.rows - 1) * gap +
+      (tail ? gap + tail : 0) + padding.bottom - bounds.height);
+    const scrollLeft = Math.max(0, Math.min(maxLeft, left + anchor.u * width - (x - bounds.left)));
+    const scrollTop = Math.max(0, Math.min(maxTop, top + anchor.v * height - (y - bounds.top)));
+    const ratio = targetScale / bounds.scale;
+    return {
+      x: bounds.left + left - scrollLeft - originX - (start.left - originX) * ratio,
+      y: bounds.top + top - scrollTop - originY - (start.top - originY) * ratio,
+    };
   }
 
   private paintWheelZoomRow(state: WheelZoomState, row: ZoomPreviewRow): void {
@@ -1872,13 +2064,9 @@ export class ReaderView extends ItemView {
     this.setScaleAtPoint(scale, anchor.page, anchor.u, anchor.v, x, y);
   };
 
-  private findZoomAnchor(cx: number, cy: number, candidates: Iterable<number> = this.pages.keys()): ZoomAnchor | null {
+  private findZoomAnchor(cx: number, cy: number, pages: ReadonlyMap<number, DOMRect>): ZoomAnchor | null {
     let best: { page: number; rect: DOMRect; dist: number } | null = null;
-    for (const num of candidates) {
-      const rec = this.pages.get(num);
-      if (!rec) continue;
-      if (!this.isPageShown(num) || this.folded.has(num)) continue;
-      const rect = rec.wrapper.getBoundingClientRect();
+    for (const [num, rect] of pages) {
       if (rect.width <= 0 || rect.height <= 0) continue;
       const dx = cx < rect.left ? rect.left - cx : cx > rect.right ? cx - rect.right : 0;
       const dy = cy < rect.top ? rect.top - cy : cy > rect.bottom ? cy - rect.bottom : 0;
@@ -1900,8 +2088,10 @@ export class ReaderView extends ItemView {
     const state = this.pinchState;
     if (!state) return;
     const ratio = state.currentScale / Math.max(0.001, state.startScale);
-    const tx = state.lastCenter.x - state.startCenter.x;
-    const ty = state.lastCenter.y - state.startCenter.y;
+    const translation = this.clampPreviewTranslation(state.bounds, state.currentScale, state.anchor,
+      state.lastCenter.x, state.lastCenter.y, state.startCenter.x, state.startCenter.y);
+    const tx = translation?.x ?? state.lastCenter.x - state.startCenter.x;
+    const ty = translation?.y ?? state.lastCenter.y - state.startCenter.y;
     for (const row of state.rows) {
       row.el.style.transformOrigin = `${state.startCenter.x - row.left}px ${state.startCenter.y - row.top}px`;
       row.el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${ratio})`;
@@ -1971,14 +2161,11 @@ export class ReaderView extends ItemView {
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     const cx = (a.x + b.x) / 2;
     const cy = (a.y + b.y) / 2;
-    const anchor = this.findZoomAnchor(cx, cy);
+    const view = this.scrollEl.getBoundingClientRect();
+    const rows = this.captureZoomPreviewRows(view);
+    const bounds = this.captureZoomBounds(view, rows);
+    const anchor = this.findZoomAnchor(cx, cy, bounds.pages);
     if (!anchor) return;
-    const rows: { el: HTMLElement; left: number; top: number }[] = [];
-    for (const row of new Set(this.pageRows.values())) {
-      if (row.hidden) continue;
-      const rect = row.getBoundingClientRect();
-      rows.push({ el: row, left: rect.left, top: rect.top });
-    }
     this.releaseNavigationOnUserInput();
     this.pinchState = {
       startDistance: Math.max(1, dist),
@@ -1986,10 +2173,7 @@ export class ReaderView extends ItemView {
       lastCenter: { x: cx, y: cy },
       startScale: this.scale,
       currentScale: this.scale,
-      anchorPage: anchor.page,
-      anchorU: anchor.u,
-      anchorV: anchor.v,
-      rows,
+      anchor, bounds, rows,
     };
   };
 
@@ -2030,7 +2214,7 @@ export class ReaderView extends ItemView {
       this.pinchState = null;
       this.pinchSettling = this.pinchPointers.size > 0;
       if (event.type !== "pointercancel" && Number.isFinite(state.currentScale)) {
-        this.setScaleAtPoint(state.currentScale, state.anchorPage, state.anchorU, state.anchorV, state.lastCenter.x, state.lastCenter.y);
+        this.setScaleAtPoint(state.currentScale, state.anchor.page, state.anchor.u, state.anchor.v, state.lastCenter.x, state.lastCenter.y);
       } else if (this.scaleEl) {
         this.scaleEl.textContent = Math.round(this.scale * 100) + "%";
       }
@@ -2963,12 +3147,11 @@ export class ReaderView extends ItemView {
         rec.viewport = viewport;
         rec.imageRects = imageRects;
         this.pageSizes.set(pageNum, { w: viewport.width / scale, h: viewport.height / scale });
-        rec.wrapper.style.width = `${Math.floor(viewport.width)}px`;
-        rec.wrapper.style.height = `${Math.floor(viewport.height)}px`;
-        rec.annLayer.style.width = `${Math.floor(viewport.width)}px`;
-        rec.annLayer.style.height = `${Math.floor(viewport.height)}px`;
-        rec.handlesLayer.style.width = `${Math.floor(viewport.width)}px`;
-        rec.handlesLayer.style.height = `${Math.floor(viewport.height)}px`;
+        rec.renderedWidth = Math.floor(viewport.width);
+        rec.renderedHeight = Math.floor(viewport.height);
+        rec.wrapper.style.width = rec.annLayer.style.width = rec.handlesLayer.style.width = `${rec.renderedWidth}px`;
+        rec.wrapper.style.height = rec.annLayer.style.height = rec.handlesLayer.style.height = `${rec.renderedHeight}px`;
+        this.clearPageLayerScaleSync(rec);
         prevCanvas.replaceWith(finalCanvas);
         if (bufferTextLayer) {
           prevTextLayer.replaceWith(bufferTextLayer);
@@ -3371,6 +3554,7 @@ export class ReaderView extends ItemView {
   private releasePage(pageNum: number, rec: PageRecord): void {
     const pending = rec.renderPromise;
     this.cancelPage(rec);
+    this.clearPageLayerScaleSync(rec);
     this.extendNotes.releasePage(pageNum);
     this.annController?.releasePage(pageNum);
     rec.canvas.width = rec.canvas.height = 0;
@@ -3378,9 +3562,10 @@ export class ReaderView extends ItemView {
     this.releaseAllOffscreenCanvases(pageNum);
     this.pendingUpgradePages.delete(pageNum);
     rec.renderedScale = -1;
+    rec.renderedWidth = rec.renderedHeight = undefined;
     rec.textLayoutKey = undefined;
     rec.viewport = null; rec.baseViewport = null;
-    rec.wrapper.querySelectorAll(":scope > .ms-extend-layer, :scope > .ms-region-fold").forEach(node => node.remove());
+    rec.wrapper.querySelectorAll(":scope > .ms-extend-layer, :scope > .ms-region-fold, :scope > .ms-margin-notes").forEach(node => node.remove());
     rec.renderingScale = null;
     clear(rec.textLayer);
     clear(rec.annLayer);

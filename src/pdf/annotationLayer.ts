@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器和存储。
- * [OUTPUT]: 提供 PDF 标注控制器。
+ * [OUTPUT]: 提供 PDF 标注控制器与套索选区位置刷新。
  * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -50,6 +50,7 @@ export class AnnotationController extends BaseAnnotationController {
 
   // 手写批注（仅平板）：每页一个 PenController
   private penControllers = new Map<number, PenController>();
+  private selectedPenPage: number | undefined;
   private inkRasters = new Map<number, PageInkRaster>();
   private inkRecall = false;
 
@@ -410,9 +411,12 @@ export class AnnotationController extends BaseAnnotationController {
       onUnbind: (ids) => this.unbindInkAnnotations(ids),
       onSelectionChange: (hasSelection) => {
         if (hasSelection) {
+          this.selectedPenPage = num;
           for (const [page, other] of this.penControllers) {
             if (page !== num) other.clearSelection();
           }
+        } else if (this.selectedPenPage === num) {
+          this.selectedPenPage = undefined;
         }
       },
       getInk: () => this.getPenRecords(num, layerId).map(record => ({ ...record, strokes: this.reader.projectAnnotationInk(num, record.strokes) })),
@@ -424,6 +428,12 @@ export class AnnotationController extends BaseAnnotationController {
     pc.setTool(this.penTool);
     pc.setActive(true);
     this.penControllers.set(num, pc);
+  }
+
+  refreshPenSelection(pageNum: number): void {
+    if (this.selectedPenPage !== pageNum) return;
+    const pen = this.penControllers.get(pageNum);
+    if (pen?.isActive) pen.refreshSelection();
   }
 
   protected clearPenSelections(): void {
@@ -683,8 +693,10 @@ export class AnnotationController extends BaseAnnotationController {
   // ===== 渲染（增量，带 elMap） =====
   protected onReadingPreferencesChanged():void { for(const page of this.reader.getPageNumbers?.() ?? [])this.renderMarginNotes(page); }
   private renderMarginNotes(pageNum:number):void {
-    const rec=this.reader.getPageRecord(pageNum);if(!rec)return;rec.wrapper.querySelector(':scope > .ms-margin-notes')?.remove();
-    if(rec.renderedScale!==this.reader.getScale())return;
+    const rec=this.reader.getPageRecord(pageNum);
+    // 保存阅读状态会同步通知此处。旧位图仍在屏时保留已对齐的页边批注。
+    if(!rec||rec.renderedScale!==this.reader.getScale())return;
+    rec.wrapper.querySelector(':scope > .ms-margin-notes')?.remove();
     const settings=this.plugin.store.settings,layer=el('div',{class:'ms-margin-notes'}),all=this.getAnnotationsForDisplay().filter(ann=>ann.type!=='pen'&&ann.type!=='voice'&&!ann.overlay);
     let bottom=0;
     for(const [index,ann] of all.entries()){
@@ -851,7 +863,7 @@ export class AnnotationController extends BaseAnnotationController {
     const scale = this.reader.getScale();
     const inCache = this.getAnnotationsForDisplay().filter((a) => (a.type !== "pen" || this.isInkVisible(a)) && annotationGeometry(a).some((geometry) => geometry.page === pageNum));
     this.syncInkRaster(pageNum, inCache);
-    if (this.penMode) this.penControllers.get(pageNum)?.refreshSelection();
+    this.refreshPenSelection(pageNum);
     const inCacheIds = new Set(inCache.map((a) => a.id));
     // 1. 移除本页已不存在的标注元素（增量删除，不再整页 clear——性能优化 D）
     for (const [id, entry] of this.elMap) {
