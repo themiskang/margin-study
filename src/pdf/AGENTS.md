@@ -2,7 +2,7 @@
 
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
-- `readerView.ts` 挂载 PDF 阅读器。独立视图显示内嵌大纲或已编辑目录。管理逐标签缩放，协调页面和留白生命周期。
+- `readerView.ts` 挂载 PDF 阅读器和独立目录。滚轮先预览再提交双缓冲。按页缓存文本列顺序。每帧合并滚动定位。
 - `pdfjs.ts` 按安装目录惰性读取 PDF Worker。诊断安装错误并允许重试。CSP 拦截原生 Worker 时隔离执行。
 - `cmaps.json` 为离线 PDF worker 提供 CMap 和字体。
 - `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。为带批注文字的标注绘制提示。
@@ -22,7 +22,7 @@
 - `pdfLongImage.ts` 将选定页面合成为长图。
 - `outline.ts` 将 PDF 大纲映射到阅读器目录。
 - `regionFolds.ts` 维护区域折叠与页面坐标映射。
-- `textColumns.ts` 识别页面文字列。
+- `textColumns.ts` 从行内相邻间距识别双栏。返回可在同一文本布局复用的选取顺序。
 - `extendNotes.ts` 提交留白内容与几何，更新卡片字段，异步生成卡片预览。
 - `extendTextBoxes.ts` 以留白纸面坐标编辑和绘制文字框。
 - `extendText.ts` 定义留白文字带的文本缩放。

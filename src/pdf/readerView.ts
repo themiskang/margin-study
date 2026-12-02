@@ -1,7 +1,7 @@
 /**
- * [INPUT]: PDF.js、PDF 大纲、Store 中的文档偏好、批注与留白控制器。
+ * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器。
  * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
- * [POS]: 管理独立阅读器与工作区的页面生命周期和每个标签的缩放状态。
+ * [POS]: 按标签管理双缓冲、滚轮预览、页级文本缓存和滚动定位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { pdfImageRegions } from "./imageRegions";
@@ -69,6 +69,7 @@ interface PageRecord {
 }
 
 interface PdfReadingLocation { page: number; pageOffset: number; left: number; }
+interface PdfScrollGeometry { viewport: DOMRect; rowOrigin: number; }
 type PdfLayout = "single" | "spread";
 type PdfWidthFit = "initial" | "width";
 interface PdfViewRestore { path: string; fitMode?: PdfWidthFit; scale?: number; layout?: PdfLayout; continuous?: boolean; position?: PdfReadingLocation; referenceId?: string; pdfPageId?: string; }
@@ -76,6 +77,26 @@ function restoredScale(value: unknown): number | undefined { return typeof value
 
 const PDF_INITIAL_MAX_SCALE = 1.5;
 const PDF_MIN_FIT_VIEWPORT_WIDTH = 32;
+const PDF_MIN_SCALE = 0.3;
+const PDF_MAX_SCALE = 4;
+const WHEEL_ZOOM_SETTLE_MS = 130;
+
+type ZoomAnchor = { page: number; u: number; v: number };
+type ZoomPreviewRow = { el: HTMLElement; left: number; top: number };
+interface WheelZoomState {
+  scale: number;
+  x: number;
+  y: number;
+  originX: number;
+  originY: number;
+  dx: number;
+  dy: number;
+  anchor: ZoomAnchor;
+  rows: Map<HTMLElement, ZoomPreviewRow>;
+  observedDuringPreview: Set<HTMLElement>;
+  timer: number;
+  frame: number;
+}
 
 // 硬内存预算（每像素 4 字节 RGBA）：同时约束在屏缓存 + 活跃离屏双缓冲总峰值
 const DESKTOP_MAX_CACHED_PAGES = 4;
@@ -159,6 +180,7 @@ export class ReaderView extends ItemView {
   // 文档内搜索（体验增强 N）
   private pageTextCache = new Map<number, string>();
   private pageTextContentCache = new Map<number, any>();
+  private pageTextColumnCache = new Map<number, { key: string; order: ReturnType<typeof orderTextColumns> }>();
   private recognizedPages = new Map<number, OcrWord[]>();
   private ocrRequest = 0;
   private searchTerm = "";
@@ -175,7 +197,6 @@ export class ReaderView extends ItemView {
   private navListenerAbort: AbortController | null = null;
   private touchNavStart: { x: number; y: number } | null = null;
   private touchPointerStart: { id: number; x: number; y: number } | null = null;
-  private pageVisibility = new Map<number, number>();
   // A restored last page can be visible below an earlier page when scrolling is
   // clamped at the document end. Keep its identity until the viewport moves.
   private locationAnchor: {page:number;top:number;left:number;width:number;height:number;location:PdfReadingLocation} | null = null;
@@ -198,7 +219,9 @@ export class ReaderView extends ItemView {
   private prevPageEl: HTMLButtonElement | null = null;
   private nextPageEl: HTMLButtonElement | null = null;
   private savePositionTimer: number | null = null;
-  private suppressScrollSave = false;
+  private scrollSyncFrame = 0;
+  private committedZoomScroll: { top: number; left: number } | null = null;
+  private extendScrollTail: { px: number; active: boolean } | null = null;
   private speech: ReadingSpeechControls | null = null;
   private notebook: NotebookMetadata | null = null;
   private notebookTools: HTMLElement | null = null;
@@ -218,6 +241,7 @@ export class ReaderView extends ItemView {
   } | null = null;
   private pinchFrame = 0;
   private pinchSettling = false;
+  private wheelZoomState: WheelZoomState | null = null;
   private disposeSwipeGuard: (() => void) | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: MarginStudyPlugin) {
@@ -460,7 +484,9 @@ export class ReaderView extends ItemView {
   getExtendGaps(page:number,base:{width:number;height:number}) { return this.extendNotes.gaps(page,base,1); }
   getDisplayPages() { return extendDisplayPages(this); }
   getCurrentDisplayPage():number {
-    const all=this.getDisplayPages();
+    return this.currentDisplayPage(this.getDisplayPages());
+  }
+  private currentDisplayPage(all: ReturnType<ReaderView["getDisplayPages"]>):number {
     if(this.doc&&all.length===this.doc.numPages)return this.currentPage;
     const location=this.captureLocation(),entries=all.filter(entry=>entry.page===location.page),height=this.pageSizes.get(location.page)?.h??1,y=Math.max(0,location.pageOffset*height);
     return [...entries].reverse().find(entry=>entry.top<=y+1)?.number??entries[0]?.number??1;
@@ -469,7 +495,7 @@ export class ReaderView extends ItemView {
     const entry=this.getDisplayPages().find(entry=>entry.number===number);if(!entry)return;
     await this.navigateToReference(entry.page,[]);const rec=this.getPageRecord(entry.page);if(!rec)return;
     const bounds=rec.wrapper.getBoundingClientRect(),scroll=this.scrollEl.getBoundingClientRect();this.scrollEl.scrollTop+=bounds.top-scroll.top+entry.top*this.scale;
-    this.saveReadingPosition();this.syncDisplayPageControls();
+    this.onScroll();this.syncDisplayPageControls();
   }
   renderDisplayThumbnail(number:number,canvas:HTMLCanvasElement):Promise<void>{return renderExtendThumbnail(this,number,canvas);}
   getExtendNotes(): PdfExtendNote[] { return this.extendNotes.notes(); }
@@ -776,6 +802,7 @@ export class ReaderView extends ItemView {
   private async applyPageCrop(crop: PdfCrop, persist: boolean): Promise<void> {
     if (!this.loadedPath || !this.doc || this.destroyed) return;
     if (JSON.stringify(crop) === JSON.stringify(this.crop)) return;
+    this.clearWheelZoom();
     const location = this.captureLocation(), path = this.loadedPath, mode = this.getHandwritingMode();
     const revision = ++this.cropRevision;
     this.applyingCrop = true;
@@ -885,6 +912,7 @@ export class ReaderView extends ItemView {
     this.toolbarEl = el("div", { class: "ms-toolbar", role: "toolbar", "aria-label": "阅读与批注工具" });
     this.tocEl = el("nav", { class: "ms-pdf-toc", id: uid("pdf-toc"), "aria-label": "文档目录", hidden: true });
     this.scrollEl = el("div", { class: "ms-scroll" });
+    this.extendScrollTail = null;
     // Keep document gestures inside the reader on mobile; do not cancel native scrolling or text selection.
     if (Platform.isMobile) {
       this.scrollEl.addEventListener("contextmenu", event => {
@@ -907,11 +935,11 @@ export class ReaderView extends ItemView {
     this.scrollEl.addEventListener("keydown", this.onPageKey);
     this.containerEl.addEventListener("keydown", this.onStandaloneHistoryKey);
     window.addEventListener("keydown", this.onStandaloneHistoryKey);
-    this.scrollEl.addEventListener("scroll", this.saveReadingPosition, { passive: true });
     this.scrollEl.style.setProperty("--ms-page-gap", this.plugin.store.settings.pageGap + "px");
     this.thumbPanel = el("div", { class: "ms-thumb-panel" });
     root.append(this.thumbPanel, this.toolbarEl, this.tocEl, this.scrollEl);
     this.positionObserver = new ResizeObserver(() => {
+      if (this.wheelZoomState) return;
       const width = this.scrollEl.clientWidth;
       const anchor = this.locationAnchor;
       const resized = anchor && (anchor.width !== width || anchor.height !== this.scrollEl.clientHeight);
@@ -995,16 +1023,12 @@ export class ReaderView extends ItemView {
         this.zoomFromWheel(event);
         return;
       }
+      if (this.wheelZoomState) this.commitWheelZoom();
       const absY = Math.abs(event.deltaY);
       const absX = Math.abs(event.deltaX);
       if (absY > 0 && absY >= absX) this.releaseNavigationOnUserInput();
     }, { passive: false, signal });
-    this.scrollEl.addEventListener("scroll", () => {
-      if (!this.hasLocationAnchor() && this.navigationPage === null) {
-        this.syncCurrentPageFromScroll();
-      }
-      this.enqueueEligibleVisibleUpgrades(100, true);
-    }, { passive: true, signal });
+    this.scrollEl.addEventListener("scroll", this.onScroll, { passive: true, signal });
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.scrollEl.addEventListener("focusin", () => { this.plugin.activeReader = this; }, { signal });
 
@@ -1013,33 +1037,24 @@ export class ReaderView extends ItemView {
     this.observer = new IntersectionObserver(
       (entries) => {
         if (this.pinchState) return;
-        let topMost: { num: number; ratio: number } | null = null;
         for (const e of entries) {
           const num = Number((e.target as HTMLElement).dataset.page);
-          if (this.pages.get(num)?.wrapper !== e.target || this.destroyed || !this.isPageShown(num)) continue;
+          const rec = this.pages.get(num);
+          if (rec?.wrapper !== e.target || this.destroyed || !this.isPageShown(num)) continue;
+          if (this.wheelZoomState) {
+            this.wheelZoomState.observedDuringPreview.add(rec.wrapper);
+            continue;
+          }
           if (e.isIntersecting) {
             this.visiblePages.add(num);
-            this.pageVisibility.set(num, e.intersectionRatio);
-            void this.renderPage(num);
+            const pageScale = rec.renderingScale ?? rec.renderedScale;
+            if (pageScale !== this.scale) void this.renderPage(num);
           } else {
             this.visiblePages.delete(num);
-            this.pageVisibility.delete(num);
-          }
-          if (e.isIntersecting && (!topMost || e.intersectionRatio > topMost.ratio)) {
-            topMost = { num, ratio: e.intersectionRatio };
           }
         }
-        if (topMost && this.continuous && this.navigationPage === null && !this.hasLocationAnchor()) {
-          let best = topMost;
-          for (const [num, ratio] of this.pageVisibility) {
-            if (!this.visiblePages.has(num) || !this.isPageShown(num)) continue;
-            if (ratio > best.ratio) best = { num, ratio };
-          }
-          const currentRatio = this.visiblePages.has(this.currentPage) ? (this.pageVisibility.get(this.currentPage) ?? 0) : -1;
-          if ((!this.unitPages(best.num).includes(this.currentPage) || !this.visiblePages.has(this.currentPage)) && best.ratio > currentRatio + 0.001) {
-            this.setCurrentPage(best.num);
-          }
-        }
+        if (this.wheelZoomState) return;
+        if (this.continuous) this.queueScrollSync();
         this.evictOffscreenPages();
         this.enqueueEligibleVisibleUpgrades(80, false);
       },
@@ -1066,6 +1081,8 @@ export class ReaderView extends ItemView {
     this.navListenerAbort = null;
     this.touchNavStart = null;
     this.touchPointerStart = null;
+    this.cancelScrollSync();
+    this.clearWheelZoom();
   }
 
   unload(): void {
@@ -1078,6 +1095,7 @@ export class ReaderView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.clearWheelZoom();
     window.removeEventListener("marginstudy-reading-layout", this.onGlobalReadingLayout);
     await this.finishExtendEditing(); this.extendNotes.reset();
     this.clearPinchState();
@@ -1105,7 +1123,6 @@ export class ReaderView extends ItemView {
     this.scrollEl?.removeEventListener("keydown", this.onPageKey);
     this.containerEl?.removeEventListener("keydown", this.onStandaloneHistoryKey);
     window.removeEventListener("keydown", this.onStandaloneHistoryKey);
-    this.scrollEl?.removeEventListener("scroll", this.saveReadingPosition);
     this.destroyed = true;
     this.positionObserver?.disconnect(); this.positionObserver = null;
     this.loadRevision++;
@@ -1155,9 +1172,9 @@ export class ReaderView extends ItemView {
       if (e.key === "Enter") (e.target as HTMLElement).blur();
     });
 
-    const zoomOut = btn("minus", "缩小", () => this.setScale(this.scale / 1.2));
+    const zoomOut = btn("minus", "缩小", () => this.setScale(this.getScale() / 1.2));
     this.scaleEl = el("span", { class: "ms-tb-scale", text: Math.round(this.scale * 100) + "%" });
-    const zoomIn = btn("plus", "放大", () => this.setScale(this.scale * 1.2));
+    const zoomIn = btn("plus", "放大", () => this.setScale(this.getScale() * 1.2));
     const fit = btn("maximize", "适应宽度", () => this.fitWidth());
     const display = btn("layers", "PDF 显示设置", () => this.openPdfDisplayMenu(display));
     this.extendBtn = btn("between-horizontal-start", "留白 / 页边设置", () => this.toggleExtendPopover()) as HTMLButtonElement;
@@ -1535,7 +1552,8 @@ export class ReaderView extends ItemView {
   }
   private isPageShown(page: number): boolean { return !!this.pages.get(page) && !this.pageRows.get(page)?.hidden; }
   private reflowPages(page: number): void {
-    this.observer?.disconnect(); this.pageRows.clear(); this.visiblePages.clear(); this.pageVisibility.clear();
+    this.clearWheelZoom();
+    this.observer?.disconnect(); this.pageRows.clear(); this.visiblePages.clear();
     this.scrollEl.classList.toggle("ms-pdf-spread", this.layout === "spread");
     this.scrollEl.classList.toggle("ms-pdf-paged", !this.continuous);
     const fragment = document.createDocumentFragment();
@@ -1590,23 +1608,46 @@ export class ReaderView extends ItemView {
     else if (event.key === "Home") { event.preventDefault(); this.releaseNavigationOnUserInput(); this.gotoPage(1); }
     else if (event.key === "End") { event.preventDefault(); this.releaseNavigationOnUserInput(); this.gotoPage(this.doc.numPages); }
   };
-  private saveReadingPosition = (): void => {
-    if (!this.hasLocationAnchor() && this.navigationPage === null) {
-      this.syncCurrentPageFromScroll();
-    }
-    this.captureLocation();
-    this.syncDisplayPageControls();
-    if (this.suppressScrollSave) {
-      this.suppressScrollSave = false;
-      return;
-    }
+  private onScroll = (): void => {
+    if (this.wheelZoomState) return;
+    this.queueScrollSync();
+    const committed = this.committedZoomScroll;
+    if (committed && committed.top === this.scrollEl.scrollTop && committed.left === this.scrollEl.scrollLeft) return;
+    this.committedZoomScroll = null;
     if (this.isPinching()) return;
-    if (this.savePositionTimer !== null) window.clearTimeout(this.savePositionTimer);
+    this.cancelScrollSave();
     this.savePositionTimer = window.setTimeout(() => {
       this.savePositionTimer = null;
-      if (!this.isPinching()) this.saveReadingState();
+      if (!this.isPinching() && !this.wheelZoomState) this.saveReadingState();
     }, 250);
   };
+
+  private queueScrollSync(): void {
+    if (this.scrollSyncFrame) return;
+    this.scrollSyncFrame = requestAnimationFrame(() => {
+      this.scrollSyncFrame = 0;
+      if (this.destroyed || !this.doc || this.wheelZoomState || this.pinchState) return;
+      const geometry = this.measureScrollGeometry();
+      if (!geometry) return;
+      const previous = this.currentPage;
+      this.syncCurrentPageFromScroll(geometry);
+      this.captureLocation(geometry);
+      if (previous === this.currentPage) this.syncDisplayPageControls();
+      this.enqueueEligibleVisibleUpgrades(100, true);
+    });
+  }
+
+  private cancelScrollSave(): void {
+    if (this.savePositionTimer !== null) window.clearTimeout(this.savePositionTimer);
+    this.savePositionTimer = null;
+  }
+
+  private cancelScrollSync(): void {
+    if (this.scrollSyncFrame) cancelAnimationFrame(this.scrollSyncFrame);
+    this.scrollSyncFrame = 0;
+    this.committedZoomScroll = null;
+    this.cancelScrollSave();
+  }
   private async applyRestoredState(initialLoad = false): Promise<void> {
     const saved = this.restoredState;
     if (!saved || saved.path !== this.loadedPath) return;
@@ -1637,13 +1678,15 @@ export class ReaderView extends ItemView {
 
   setScale(scale: number): void {
     if (!Number.isFinite(scale)) return;
+    this.clearWheelZoom();
     const previous = this.scale;
     const location = this.doc ? this.captureLocation() : null;
-    this.applyScale(Math.max(0.3, Math.min(4, scale)), true);
+    this.applyScale(Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, scale)), true);
     if (location) void this.restoreHistoryLocation({ ...location, left: location.left * this.scale / previous }, false);
   }
   private applyScale(scale: number, saveDefault: boolean): void {
     if (!Number.isFinite(scale)) return;
+    this.clearWheelZoom();
     this.widthFit = null;
     this.navigationRevision++;
     this.navigationPage = null;
@@ -1670,7 +1713,7 @@ export class ReaderView extends ItemView {
         if (rec.renderedScale !== this.scale || (rec.renderPromise && rec.renderingScale !== this.scale)) {
           void this.renderPage(num);
         }
-      } else {
+      } else if (rec.canvas.width || rec.renderPromise || rec.viewport) {
         this.releasePage(num, rec);
       }
     }
@@ -1680,8 +1723,9 @@ export class ReaderView extends ItemView {
 
   setScaleAtPoint(scale: number, anchorPage: number, anchorU: number, anchorV: number, clientX: number, clientY: number): void {
     if (!Number.isFinite(scale) || !this.doc) return;
+    this.clearWheelZoom();
     this.clearNavigationAnchors();
-    const clamped = Math.max(0.3, Math.min(4, Number(scale.toFixed(3))));
+    const clamped = Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, Number(scale.toFixed(3))));
     const anchorRec = this.pages.get(anchorPage);
     if (anchorRec && this.isPageShown(anchorPage) && !this.folded.has(anchorPage)) {
       this.visiblePages.add(anchorPage);
@@ -1695,25 +1739,17 @@ export class ReaderView extends ItemView {
       const dy = bounds.top + anchorV * bounds.height - clientY;
       const moveX = Number.isFinite(dx) && Math.abs(dx) > 0.01;
       const moveY = Number.isFinite(dy) && Math.abs(dy) > 0.01;
-      if (moveX || moveY) {
-        this.suppressScrollSave = true;
-        if (moveX) this.scrollEl.scrollLeft += dx;
-        if (moveY) this.scrollEl.scrollTop += dy;
-        requestAnimationFrame(() => { this.suppressScrollSave = false; });
-      }
+      if (moveX) this.scrollEl.scrollLeft += dx;
+      if (moveY) this.scrollEl.scrollTop += dy;
     }
-    if (this.savePositionTimer !== null) {
-      window.clearTimeout(this.savePositionTimer);
-      this.savePositionTimer = null;
-    }
+    this.committedZoomScroll = { top: this.scrollEl.scrollTop, left: this.scrollEl.scrollLeft };
+    this.cancelScrollSave();
     this.captureLocation();
     this.syncDisplayPageControls();
-    if (this.workspaceChrome && this.readingStateListeners.size > 0) {
-      this.saveReadingState();
-    } else {
+    if (!this.workspaceChrome || this.readingStateListeners.size === 0) {
       this.plugin.store.save();
-      this.app.workspace.requestSaveLayout();
     }
+    this.saveReadingState();
   }
 
   private zoomFromWheel(event: WheelEvent): void {
@@ -1724,15 +1760,123 @@ export class ReaderView extends ItemView {
     const pixels = event.deltaY * unit;
     if (!Number.isFinite(pixels) || !pixels) return;
     event.preventDefault();
-    const scale = Math.max(0.3, Math.min(4, this.scale * Math.exp(-pixels * 0.002)));
-    if (Number(scale.toFixed(3)) === this.scale) return;
-    const anchor = this.findZoomAnchor(event.clientX, event.clientY);
-    if (anchor) this.setScaleAtPoint(scale, anchor.page, anchor.u, anchor.v, event.clientX, event.clientY);
+    const previous = this.getScale();
+    const scale = Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, Number((previous * Math.exp(-pixels * .002)).toFixed(3))));
+    const { clientX: x, clientY: y } = event;
+    let state = this.wheelZoomState;
+    if (!state) {
+      if (scale === previous) return;
+      state = this.startWheelZoom(x, y);
+      if (!state) return;
+    } else if (state.x !== x || state.y !== y) {
+      // 光标移到另一行时，先同步该行上一事件的变换，再重新取锚点。
+      this.paintWheelZoom(state);
+      const anchor = this.findZoomAnchor(x, y, [...state.rows.values()].flatMap(row => this.unitPages(Number(row.el.dataset.firstPage))));
+      if (!anchor) return;
+      state.anchor = anchor;
+    }
+    if (scale !== previous) {
+      const ratio = scale / previous;
+      state.dx = state.dx * ratio + (x - state.originX) * (1 - ratio);
+      state.dy = state.dy * ratio + (y - state.originY) * (1 - ratio);
+      state.scale = scale;
+
+      // 锚点页立即更新，供同一事件内的坐标读取。其余预览行每帧更新一次。
+      const row = state.rows.get(this.pageRows.get(state.anchor.page)!);
+      if (row) this.paintWheelZoomRow(state, row);
+      if (!state.frame) {
+        state.frame = requestAnimationFrame(() => {
+          state.frame = 0;
+          this.paintWheelZoom(state);
+        });
+      }
+    }
+    state.x = x;
+    state.y = y;
+    window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(this.commitWheelZoom, WHEEL_ZOOM_SETTLE_MS);
   }
 
-  private findZoomAnchor(cx: number, cy: number): { page: number; u: number; v: number } | null {
+  private startWheelZoom(x: number, y: number): WheelZoomState | null {
+    const view = this.scrollEl.getBoundingClientRect();
+    const unit = this.unitPages(this.currentPage);
+    const step = this.layout === "spread" ? 2 : 1;
+    const origin = this.pageRowClientOrigin();
+    // 预量最小倍率下仍可能进入视口的邻行，手势中无需扫描整份文档。
+    const reach = view.height * this.scale / PDF_MIN_SCALE;
+    const first = this.continuous ? this.rowPageAtOffset(view.top - reach - origin) : unit[0];
+    const last = this.continuous ? this.rowPageAtOffset(view.bottom + reach - origin) : unit[0];
+    const rows = new Map<HTMLElement, ZoomPreviewRow>();
+    const candidates: number[] = [];
+    for (let page = first; page <= last; page += step) {
+      const row = this.pageRows.get(page);
+      if (!row || row.hidden) continue;
+      const { left, top } = row.getBoundingClientRect();
+      rows.set(row, { el: row, left, top });
+      candidates.push(...this.unitPages(page));
+    }
+    const anchor = this.findZoomAnchor(x, y, candidates);
+    if (!anchor) return null;
+    this.navigationRevision++;
+    this.navigationPage = null;
+    this.pendingLocation = null;
+    this.clearNavigationAnchors();
+    this.cancelScrollSync();
+    const state = this.wheelZoomState = {
+      scale: this.scale, x, y, originX: x, originY: y, dx: 0, dy: 0, anchor, rows,
+      timer: 0, frame: 0, observedDuringPreview: new Set(),
+    };
+    for (const row of rows.values()) {
+      row.el.style.transformOrigin = `${x - row.left}px ${y - row.top}px`;
+    }
+    window.addEventListener("blur", this.clearWheelZoom);
+    return state;
+  }
+
+  private paintWheelZoomRow(state: WheelZoomState, row: ZoomPreviewRow): void {
+    row.el.style.transform = `translate3d(${state.dx}px, ${state.dy}px, 0) scale(${state.scale / this.scale})`;
+  }
+
+  private paintWheelZoom(state: WheelZoomState): void {
+    const anchorRow = this.pageRows.get(state.anchor.page);
+    for (const row of state.rows.values()) {
+      if (row.el !== anchorRow) this.paintWheelZoomRow(state, row);
+    }
+    const label = Math.round(state.scale * 100) + "%";
+    if (this.scaleEl && this.scaleEl.textContent !== label) this.scaleEl.textContent = label;
+  }
+
+  private clearWheelZoom = (): void => {
+    const state = this.wheelZoomState;
+    if (!state) return;
+    this.wheelZoomState = null;
+    window.clearTimeout(state.timer);
+    if (state.frame) cancelAnimationFrame(state.frame);
+    window.removeEventListener("blur", this.clearWheelZoom);
+    for (const { el: row } of state.rows.values()) {
+      row.style.transform = "";
+      row.style.transformOrigin = "";
+    }
+    if (this.scaleEl) this.scaleEl.textContent = Math.round(this.scale * 100) + "%";
+    // 预览期间的交叉比基于变换后的坐标。解除变换后重新取样。
+    for (const target of state.observedDuringPreview) {
+      this.observer?.unobserve(target);
+      this.observer?.observe(target);
+    }
+  };
+
+  private commitWheelZoom = (): void => {
+    const state = this.wheelZoomState;
+    if (!state) return;
+    const { scale, anchor, x, y } = state;
+    this.setScaleAtPoint(scale, anchor.page, anchor.u, anchor.v, x, y);
+  };
+
+  private findZoomAnchor(cx: number, cy: number, candidates: Iterable<number> = this.pages.keys()): ZoomAnchor | null {
     let best: { page: number; rect: DOMRect; dist: number } | null = null;
-    for (const [num, rec] of this.pages) {
+    for (const num of candidates) {
+      const rec = this.pages.get(num);
+      if (!rec) continue;
       if (!this.isPageShown(num) || this.folded.has(num)) continue;
       const rect = rec.wrapper.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
@@ -1811,10 +1955,8 @@ export class ReaderView extends ItemView {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
-    if (this.savePositionTimer !== null) {
-      window.clearTimeout(this.savePositionTimer);
-      this.savePositionTimer = null;
-    }
+    this.clearWheelZoom();
+    this.cancelScrollSave();
     this.annController?.abortActiveGestures();
     this.extendNotes.cancelActiveGesture();
     if (this.pinchPointers.size >= 3) {
@@ -1900,7 +2042,7 @@ export class ReaderView extends ItemView {
 
   /** Includes the whole spread; a manually zoomed page keeps its scale on pane changes. */
   isFittedToWidth(): boolean {
-    if (!this.doc || !this.scrollEl.clientWidth) return false;
+    if (!this.doc || this.wheelZoomState || !this.scrollEl.clientWidth) return false;
     if (this.widthFit) return true;
     const pages = this.unitPages(this.captureLocation().page);
     const style = getComputedStyle(this.scrollEl);
@@ -1911,13 +2053,14 @@ export class ReaderView extends ItemView {
   }
 
   fitWidth(): Promise<void> {
+    this.clearWheelZoom();
     return this.fitPageWidth("width");
   }
 
   private refitAfterResize(): boolean {
     const fit = this.widthFit;
     const width = this.scrollEl.clientWidth;
-    if (this.destroyed || !fit || this.fitPending || this.navigationPage !== null ||
+    if (this.destroyed || this.wheelZoomState || !fit || this.fitPending || this.navigationPage !== null ||
         width <= PDF_MIN_FIT_VIEWPORT_WIDTH || width === fit.viewportWidth) return false;
     void this.fitPageWidth(fit.mode);
     return true;
@@ -1973,23 +2116,33 @@ export class ReaderView extends ItemView {
     if(changed)for(const listener of this.currentPageListeners)listener();
   }
   private syncDisplayPageControls():void {
-    this.updateExtendScrollSpace();
-    const total=this.getDisplayPages().length,current=this.doc?this.getCurrentDisplayPage():1;
-    if(this.pageInfoEl){(this.pageInfoEl as HTMLInputElement).value=String(current);(this.pageInfoEl as HTMLInputElement).max=String(total||1);}
-    if(this.pageTotalEl)this.pageTotalEl.textContent=`/ ${total}`;
+    if (this.wheelZoomState) return;
+    const entries = this.getDisplayPages();
+    this.updateExtendScrollSpace(entries);
+    const total=entries.length,current=this.doc?this.currentDisplayPage(entries):1;
+    if(this.pageInfoEl){
+      const input=this.pageInfoEl as HTMLInputElement;
+      if(input.value!==String(current))input.value=String(current);
+      if(input.max!==String(total||1))input.max=String(total||1);
+    }
+    if(this.pageTotalEl&&this.pageTotalEl.textContent!==`/ ${total}`)this.pageTotalEl.textContent=`/ ${total}`;
     if(total!==(this.doc?.numPages??0)){if(this.prevPageEl)this.prevPageEl.disabled=current<=1;if(this.nextPageEl)this.nextPageEl.disabled=current>=total;}
   }
 
   /** Let a short last page or Extend segment reach the viewport top instead of bottom-clamping. */
-  private updateExtendScrollSpace():void {
-    if(!this.scrollEl)return;
-    const entries=this.getDisplayPages().filter(entry=>this.isPageShown(entry.page)),last=entries[entries.length-1];
-    const split=last&&entries.some(entry=>entry.page===last.page&&entry.noteId);
-    const rowHeight=last?(this.pageRows.get(last.page)?.getBoundingClientRect().height??last.height*this.scale):0;
+  private updateExtendScrollSpace(entries = this.getDisplayPages()):void {
+    if(!this.scrollEl || this.wheelZoomState)return;
+    let index = entries.length - 1;
+    while (index >= 0 && !this.isPageShown(entries[index].page)) index--;
+    const last = entries[index];
+    const split=!!last&&entries.some(entry=>entry.page===last.page&&entry.noteId);
+    const rowHeight=last?(this.pageRows.get(last.page)?.offsetHeight??last.height*this.scale):0;
     const remainingHeight=Math.max(0,rowHeight-(split?last.top*this.scale:0));
     const tail=last?Math.max(0,this.scrollEl.clientHeight-remainingHeight):0;
-    this.scrollEl.style.setProperty("--ms-extend-scroll-tail",`${tail}px`);
-    this.scrollEl.classList.toggle("ms-extend-scroll-tail",!!split||tail>0);
+    const active=split||tail>0;
+    if(this.extendScrollTail?.px!==tail)this.scrollEl.style.setProperty("--ms-extend-scroll-tail",`${tail}px`);
+    if(this.extendScrollTail?.active!==active)this.scrollEl.classList.toggle("ms-extend-scroll-tail",active);
+    this.extendScrollTail={px:tail,active};
   }
 
   gotoPage(num: number): void {
@@ -2002,6 +2155,7 @@ export class ReaderView extends ItemView {
     const loadRevision = this.loadRevision;
     await this.notebookSyncPending;
     if (!this.doc || this.destroyed || loadRevision !== this.loadRevision) return false;
+    this.clearWheelZoom();
     const page = Math.max(1, Math.min(this.doc.numPages, Math.floor(pageNum)));
     const rec = this.pages.get(page);
     if (!rec) return false;
@@ -2097,25 +2251,54 @@ export class ReaderView extends ItemView {
     this.navigationPage = null;
     this.pendingLocation = null;
     this.clearNavigationAnchors();
-    this.syncCurrentPageFromScroll();
+    this.queueScrollSync();
     this.refitAfterResize();
   }
-  private syncCurrentPageFromScroll(): void {
-    if (this.destroyed || !this.doc || !this.continuous || this.pinchState || !this.canMeasureLocation()) return;
-    if (this.navigationPage !== null || this.hasLocationAnchor()) return;
-    const scrollRect = this.scrollEl.getBoundingClientRect();
+  private pageRowClientOrigin(): number {
+    const row = this.pageRows.get(1);
+    // offsetTop 共用同一参照，首行矩形用于换算到视口坐标。
+    return row ? row.getBoundingClientRect().top - row.offsetTop : 0;
+  }
+
+  private measureScrollGeometry(): PdfScrollGeometry | null {
+    if (!this.canMeasureLocation()) return null;
+    return {
+      viewport: this.scrollEl.getBoundingClientRect(),
+      rowOrigin: this.continuous ? this.pageRowClientOrigin() : 0,
+    };
+  }
+
+  /** 连续模式的行按页码与 offsetTop 同序，分页模式只读当前行。 */
+  private rowPageAtOffset(offset: number): number {
+    const step = this.layout === "spread" ? 2 : 1;
+    let low = 0, high = Math.floor((this.pages.size - 1) / step);
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (this.pageRows.get(mid * step + 1)!.offsetTop <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low * step + 1;
+  }
+
+  private syncCurrentPageFromScroll({ viewport, rowOrigin }: PdfScrollGeometry): void {
+    if (!this.continuous || this.navigationPage !== null || this.hasLocationAnchor()) return;
     let bestPage: number | null = null;
     let bestRatio = -1;
     let currentRatio = -1;
-    for (const [num, rec] of this.pages) {
-      if (!this.isPageShown(num)) continue;
-      const r = rec.wrapper.getBoundingClientRect();
-      const visibleH = Math.max(0, Math.min(r.bottom, scrollRect.bottom) - Math.max(r.top, scrollRect.top));
-      const ratio = visibleH / Math.max(1, r.height);
-      if (num === this.currentPage) currentRatio = ratio;
-      if (visibleH > 0 && ratio > bestRatio) {
-        bestRatio = ratio;
-        bestPage = num;
+    const step = this.layout === "spread" ? 2 : 1;
+    for (let page = this.rowPageAtOffset(viewport.top - rowOrigin); page <= this.pages.size; page += step) {
+      const row = this.pageRows.get(page)!;
+      const top = row.offsetTop + rowOrigin;
+      if (top >= viewport.bottom) break;
+      for (const num of this.unitPages(page)) {
+        const height = this.pages.get(num)!.wrapper.offsetHeight;
+        const visibleH = Math.max(0, Math.min(top + height, viewport.bottom) - Math.max(top, viewport.top));
+        const ratio = visibleH / Math.max(1, height);
+        if (num === this.currentPage) currentRatio = ratio;
+        if (visibleH > 0 && ratio > bestRatio) {
+          bestRatio = ratio;
+          bestPage = num;
+        }
       }
     }
     if (bestPage !== null && (!this.unitPages(bestPage).includes(this.currentPage) || currentRatio <= 0) && bestRatio > currentRatio + 0.001) {
@@ -2200,22 +2383,21 @@ export class ReaderView extends ItemView {
     if (anchor && this.isPageShown(anchor.page) && Math.abs(this.scrollEl.scrollTop-anchor.top)<1 && Math.abs(this.scrollEl.scrollLeft-anchor.left)<1) return true;
     this.locationAnchor = null; return false;
   }
-  private captureLocation(): PdfReadingLocation {
+  private captureLocation(measured?: PdfScrollGeometry): PdfReadingLocation {
     if (this.pendingLocation) return { ...this.pendingLocation };
     // Host chrome can resize after restoration and trigger browser scroll anchoring.
     // Keep the requested reading point until ResizeObserver reapplies it; user input releases it.
     const anchor = this.locationAnchor;
     if (anchor && (anchor.width !== this.scrollEl.clientWidth || anchor.height !== this.scrollEl.clientHeight)) return { ...anchor.location };
-    if (!this.canMeasureLocation()) return { ...(this.restoredState?.position ?? this.lastLocation) };
-    const top = this.scrollEl.getBoundingClientRect().top;
-    const entries = [...this.pages.entries()].filter(([page]) => this.isPageShown(page));
-    const rows = [...new Set(entries.map(([page]) => this.pageRows.get(page)))].filter((row): row is HTMLElement => !!row);
-    const row = [...rows].reverse().find((row) => row.getBoundingClientRect().top <= top + 1) ?? rows[0];
-    const candidates = entries.filter(([page]) => this.pageRows.get(page) === row);
-    const anchored = this.hasLocationAnchor() ? entries.find(([page])=>page === this.locationAnchor!.page) : undefined;
-    const current = anchored ?? candidates.find(([page]) => page === this.currentPage) ?? candidates[0] ?? entries[0];
-    if (!current) return { page: 1, pageOffset: 0, left: this.scrollEl.scrollLeft };
-    const [page, rec] = current;
+    if (this.wheelZoomState || this.pinchState) return { ...this.lastLocation };
+    const geometry = measured ?? this.measureScrollGeometry();
+    if (!geometry) return { ...(this.restoredState?.position ?? this.lastLocation) };
+    const { viewport: { top }, rowOrigin } = geometry;
+    const rowPage = this.continuous ? this.rowPageAtOffset(top + 1 - rowOrigin) : this.currentPage;
+    const unit = this.unitPages(rowPage);
+    const page = this.hasLocationAnchor() ? this.locationAnchor!.page : unit.includes(this.currentPage) ? this.currentPage : unit[0];
+    const rec = this.pages.get(page);
+    if (!rec) return { page: 1, pageOffset: 0, left: this.scrollEl.scrollLeft };
     const bounds = rec.wrapper.getBoundingClientRect();
     this.lastLocation = { page, pageOffset: (top - bounds.top) / Math.max(1, bounds.height), left: this.scrollEl.scrollLeft };
     return { ...this.lastLocation };
@@ -2227,6 +2409,7 @@ export class ReaderView extends ItemView {
   async goBack(): Promise<void> { const target = this.navigationHistory.back(this.captureLocation()); this.updateHistoryButtons(); if (target) await this.restoreHistoryLocation(target); }
   async goForward(): Promise<void> { const target = this.navigationHistory.forward(this.captureLocation()); this.updateHistoryButtons(); if (target) await this.restoreHistoryLocation(target); }
   private async restoreHistoryLocation(target: PdfReadingLocation, _smooth = false): Promise<void> {
+    this.clearWheelZoom();
     this.clearNavigationAnchors();
     const rec = this.pages.get(target.page);
     if (!rec) return;
@@ -2268,6 +2451,7 @@ export class ReaderView extends ItemView {
       new Notice("请选择 PDF 或重组文档");
       return;
     }
+    this.clearWheelZoom();
     if (this.extendNotes.hasEditor()) await this.finishExtendEditing();
     const revision = ++this.loadRevision;
     this.setTocOpen(false);
@@ -2344,12 +2528,13 @@ export class ReaderView extends ItemView {
   }
 
   private async disposeDocument(): Promise<void> {
+    this.clearWheelZoom();
+    this.cancelScrollSync();
     this.setTocOpen(false);
     await this.finishExtendEditing(); this.extendNotes.reset();
     if (!this.applyingPageEdits) { this.closePageEditor?.(); this.closePageEditor = null; }
     this.cropEditorRevision++; this.closeCropEditor?.(); this.closeCropEditor = null;
     this.clearNavigationAnchors();
-    this.pageVisibility.clear();
     this.pendingLocation = null; this.lastLocation = { page: 1, pageOffset: 0, left: 0 };
     this.navigationRevision++;
     this.navigationPage = null;
@@ -2363,6 +2548,7 @@ export class ReaderView extends ItemView {
     this.clearPinchState();
     this.pages.clear();
     this.pageTextContentCache.clear();
+    this.pageTextColumnCache.clear();
     this.pageTextCache.clear();
     this.recognizedPages.clear();
     this.pageRows.clear();
@@ -2480,8 +2666,11 @@ export class ReaderView extends ItemView {
 
   // ===== 单页渲染与有上限的页面缓存 =====
   refreshOcr(clearRecognized = false):void {
+    this.clearWheelZoom();
     if(clearRecognized){this.ocrRequest++;this.recognizedPages.clear();}
     this.pageTextCache.clear();
+    this.pageTextContentCache.clear();
+    this.pageTextColumnCache.clear();
     for(const rec of this.pages.values()){this.cancelPage(rec);rec.renderingScale=null;rec.renderedScale=-1;rec.textLayoutKey=undefined;}
     for(const page of new Set([...this.visiblePages,...this.unitPages(this.currentPage)]))void this.renderPage(page);
   }
@@ -2504,7 +2693,7 @@ export class ReaderView extends ItemView {
     finally{canvas.width=canvas.height=0;}
   }
   renderPage(pageNum: number): Promise<void> {
-    if (this.pinchState) return Promise.resolve();
+    if (this.pinchState || this.wheelZoomState) return Promise.resolve();
     const rec = this.pages.get(pageNum);
     const doc = this.doc;
     if (!rec || !doc || this.destroyed || this.folded.has(pageNum) || !this.isPageShown(pageNum)) return Promise.resolve();
@@ -2522,7 +2711,7 @@ export class ReaderView extends ItemView {
     const revision = rec.revision;
     const loadRevision = this.loadRevision;
     rec.renderingScale = scale;
-    const current = () => !this.destroyed && this.doc === doc && this.loadRevision === loadRevision &&
+    const current = () => !this.destroyed && !this.wheelZoomState && this.doc === doc && this.loadRevision === loadRevision &&
       this.pages.get(pageNum) === rec && rec.revision === revision;
     const promise = (async () => {
       let bufferCanvas: HTMLCanvasElement | null = null;
@@ -2793,7 +2982,11 @@ export class ReaderView extends ItemView {
         this.recordPeakPixels();
         bufferCommitted = true;
         if (bufferTextLayer) {
-          try { orderTextColumns(rec.textLayer, baseViewport); } catch { /* noop */ }
+          try {
+            const cached = this.pageTextColumnCache.get(pageNum);
+            const order = orderTextColumns(rec.textLayer, baseViewport, cached?.key === textLayoutKey ? cached.order : undefined);
+            if (!this.pinchState && this.pageTextContentCache.has(pageNum)) this.pageTextColumnCache.set(pageNum, { key: textLayoutKey, order });
+          } catch { /* noop */ }
         }
         this.extendNotes.paint(pageNum, baseViewport);
         this.extendNotes.render(pageNum);
@@ -2815,7 +3008,8 @@ export class ReaderView extends ItemView {
           rec.textTask = null;
           rec.renderPromise = null;
           rec.renderingScale = null;
-          this.evictOffscreenPages();
+          if (this.wheelZoomState) this.wheelZoomState.observedDuringPreview.add(rec.wrapper);
+          else this.evictOffscreenPages();
         }
       }
     })();
@@ -2824,7 +3018,8 @@ export class ReaderView extends ItemView {
   }
 
   private onVisibilityChange = (): void => {
-    if (!document.hidden) this.enqueueEligibleVisibleUpgrades(80, false);
+    if (document.hidden) this.clearWheelZoom();
+    else this.enqueueEligibleVisibleUpgrades(80, false);
   };
 
   private getRenderableVisiblePageCount(): number {
@@ -2866,7 +3061,7 @@ export class ReaderView extends ItemView {
   }
 
   private enqueueEligibleVisibleUpgrades(delayMs = 80, debounce = false): void {
-    if (this.destroyed || !this.doc || this.pinchState) return;
+    if (this.destroyed || !this.doc || this.pinchState || this.wheelZoomState) return;
     const budget = this.getMemoryBudget();
     const visibleCount = this.getRenderableVisiblePageCount();
     const curShare = Math.min(budget.maxPagePixels, Math.floor(budget.hardTotalPixels / Math.max(2, visibleCount * 2)));
@@ -2903,7 +3098,7 @@ export class ReaderView extends ItemView {
 
   private async runIdleUpgrade(): Promise<void> {
     if (this.destroyed || !this.doc || this.idleUpgradeRunning || this.pendingUpgradePages.size === 0) return;
-    if (this.pinchState) {
+    if (this.pinchState || this.wheelZoomState) {
       this.scheduleIdleUpgrade(80, false);
       return;
     }
@@ -2912,7 +3107,7 @@ export class ReaderView extends ItemView {
       const budget = this.getMemoryBudget();
       const candidates = [...this.pendingUpgradePages.keys()].filter(p => this.visiblePages.has(p) && this.isPageShown(p) && !this.folded.has(p));
       for (const pageNum of candidates) {
-        if (this.destroyed || !this.doc || this.pinchState) return;
+        if (this.destroyed || !this.doc || this.pinchState || this.wheelZoomState) return;
         const rec = this.pages.get(pageNum);
         if (!rec || rec.renderPromise) continue;
         // 二次核验：仅当此刻仍低于目标清晰度时才执行升级，避免无收益重绘
@@ -3150,6 +3345,7 @@ export class ReaderView extends ItemView {
       const oldest = this.pageTextContentCache.keys().next().value;
       if (oldest === undefined) break;
       this.pageTextContentCache.delete(oldest);
+      this.pageTextColumnCache.delete(oldest);
     }
   }
 
@@ -3260,7 +3456,7 @@ export class ReaderView extends ItemView {
     return this.doc;
   }
   getScale(): number {
-    return this.scale;
+    return this.wheelZoomState?.scale ?? this.scale;
   }
   getPagePdfHeight(pageNum: number): number {
     return this.originalPageSizes.get(pageNum)?.h ?? 0;
@@ -3297,6 +3493,7 @@ export class ReaderView extends ItemView {
   }
 
   applyDocumentNotebookView(): void {
+    this.clearWheelZoom();
     const sync = this.finishExtendEditing().then(() => this.extendNotes.sync()).catch(() => {});
     this.notebookSyncPending = sync;
     if (!this.doc || !this.loadedPath) return; const meta = notebookMeta(this.plugin.store.getDocMeta(this.loadedPath));
@@ -3314,6 +3511,7 @@ export class ReaderView extends ItemView {
 
   // ===== 书页折叠（MN4 风格） =====
   private toggleFold(pageNum: number): void {
+    this.clearWheelZoom();
     if (this.folded.has(pageNum)) this.folded.delete(pageNum);
     else this.folded.add(pageNum);
     if (this.filePath) updateNotebookMeta(this.plugin, this.filePath, { foldedPages: [...this.folded].sort((a,b) => a-b) });
