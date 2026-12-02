@@ -99,11 +99,11 @@
 .ms-native-review-close svg { width:22px; height:22px; }
 .ms-native-review .ms-review-btns { grid-column:2/span 4; grid-row:1; padding:0; margin:0; border:0; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--review-gap); }
 .ms-native-review .ms-review-btns .ms-grade,.ms-native-review-reveal { min-width:0; height:100%; margin:0; padding:0 8px; border:0; border-radius:8px; box-shadow:none; color:#fff; font:400 14px/1.2 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; cursor:pointer; }
-.ms-native-review .ms-grade.again { background:#1692fe; }
-.ms-native-review .ms-grade.hard { background:#f4696c; }
-.ms-native-review .ms-grade.good { background:#4fc987; }
-.ms-native-review .ms-grade.easy { background:#818181; }
-.ms-native-review-reveal { grid-column:2/span 4; grid-row:1; background:#1692fe; }
+.ms-native-review .ms-grade.again { background:#0b68cc; }
+.ms-native-review .ms-grade.hard { background:#c83237; }
+.ms-native-review .ms-grade.good { background:#1b7c49; }
+.ms-native-review .ms-grade.easy { background:#545b66; }
+.ms-native-review-reveal { grid-column:2/span 4; grid-row:1; background:#0b68cc; }
 .ms-native-review-reveal[hidden] { display:none; }
 .ms-native-review-previous { grid-column:2/span 2; grid-row:1; }
 .ms-native-review-next { grid-column:4/span 2; grid-row:1; }

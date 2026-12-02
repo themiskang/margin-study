@@ -340,15 +340,49 @@ try {
   await clickSelector("#native-visual-score");
   await browser("wait", "--fn", "document.querySelector('.ms-native-review-paper')!==null"); await clickButton("显示答案");
   await browser("wait", "--fn", "document.querySelector('.ms-grade.easy')?.offsetParent!==null");
-  const stageLayout = await evaluate("(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};return {paper:rect('.ms-native-review-paper'),title:document.querySelector('.ms-review-card-title')?.textContent,titleRect:rect('.ms-review-card-title'),grades:[...document.querySelectorAll('.ms-grade')].map(b=>({label:b.textContent,color:getComputedStyle(b).backgroundColor,...rect('.ms-grade.'+[...b.classList].find(c=>c!=='ms-grade'))})),text:document.querySelector('.ms-native-review-content').textContent,labels:document.querySelectorAll('.ms-native-review-content .ms-review-section-label').length}})()");
+  const stageLayout = await evaluate("(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};return {paper:rect('.ms-native-review-paper'),title:document.querySelector('.ms-review-card-title')?.textContent,titleRect:rect('.ms-review-card-title'),grades:[...document.querySelectorAll('.ms-grade')].map(b=>({label:b.textContent,...rect('.ms-grade.'+[...b.classList].find(c=>c!=='ms-grade'))})),text:document.querySelector('.ms-native-review-content').textContent,labels:document.querySelectorAll('.ms-native-review-content .ms-review-section-label').length}})()");
+  const gradeThemes = await evaluate(`(() => {
+    const originalClassName = document.body.className;
+    try {
+      return ["theme-light", "theme-dark"].map(theme => {
+        document.body.classList.remove("theme-light", "theme-dark");
+        document.body.classList.add(theme);
+        const grades = [...document.querySelectorAll(".ms-native-review .ms-grade")].map(button => {
+          const style = getComputedStyle(button);
+          return { fg: style.color, color: style.backgroundColor };
+        });
+        return { theme, grades };
+      });
+    } finally {
+      document.body.className = originalClassName;
+    }
+  })()`);
   check("native reference scoring uses the measured full white card, top counter and four equal bottom controls", () => {
     assert.ok(Math.abs(stageLayout.paper.x-162)<2); assert.ok(Math.abs(stageLayout.paper.y-80.5)<2); assert.ok(Math.abs(stageLayout.paper.width-1188)<3); assert.ok(Math.abs(stageLayout.paper.height-768.5)<3);
     assert.ok(stageLayout.grades.every(grade=>Math.abs(grade.y-874)<2 && Math.abs(grade.height-44)<1));
     assert.ok(Math.max(...stageLayout.grades.map(g=>g.width))-Math.min(...stageLayout.grades.map(g=>g.width))<1);
-    assert.deepEqual(stageLayout.grades.map(g=>g.color),["rgb(22, 146, 254)","rgb(244, 105, 108)","rgb(79, 201, 135)","rgb(129, 129, 129)"]);
     assert.equal(stageLayout.title,"验收卡片标题"); assert.ok(stageLayout.titleRect.width>0 && stageLayout.titleRect.height>0);
     assert.deepEqual(stageLayout.grades.map(g=>g.label.split(" ")[0]),["重复","难","良好","易"]);
     assert.ok(stageLayout.text.includes("Unique sentence U2: beta marker.")); assert.equal(stageLayout.labels,0);
+  });
+  check("native scoring uses the expected colors and at least 4.5:1 text contrast in both themes", () => {
+    const expectedColors = ["rgb(11, 104, 204)", "rgb(200, 50, 55)", "rgb(27, 124, 73)", "rgb(84, 91, 102)"];
+    const luminance = color => {
+      const [r, g, b] = color.match(/\d+/g).map(value => {
+        const channel = Number(value) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    for (const { theme, grades } of gradeThemes) {
+      assert.deepEqual(grades.map(grade => grade.color), expectedColors, theme);
+      for (const { fg, color } of grades) {
+        assert.equal(fg, "rgb(255, 255, 255)", theme);
+        const foreground = luminance(fg), background = luminance(color);
+        const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        assert.ok(ratio >= 4.5, `${theme}: ${fg} on ${color} has ${ratio.toFixed(3)}:1 contrast`);
+      }
+    }
   });
   await browser("screenshot",join(evidence,"review-native-reference.png")); await clickButton("结束复习");
   await evaluate("window.reviewFixture.setHandwritingWidths(2,6,10)");await clickSelector("#native-visual-editor");
