@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器和阅读位置跟踪器。打开 DOCX 时加载 Mammoth。
+ * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器和阅读位置跟踪器。打开 DOCX 时加载原生 OOXML 转换器。
  * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -255,18 +255,16 @@ export class WordReaderView extends ItemView implements HtmlReader {
       new Notice(`正在转换 ${file.name} …`);
       const buf = await this.app.vault.readBinary(file);
       if (!current()) return;
-      const mammoth = await import("mammoth");
+      const { docxToHtml } = await import("./docxToHtml");
       if (!current()) return;
-      const result = await mammoth.convertToHtml({ arrayBuffer: buf });
-      if (!current()) return;
+      const html = docxToHtml(buf);
       await this.ann.loadForDoc(file.path);
       if (!current()) return;
       this.plugin.activeReader = this;
-      this.ann.setHtml(result.value); // 渲染 HTML 并叠加已存标注
+      this.ann.setHtml(html); // 渲染 HTML 并叠加已存标注
       this.reading.restore();
       this.loadedPath = file.path;
       this.plugin.refreshSidebar();
-      if (result.messages.length) console.warn("MarginStudy mammoth:", result.messages);
       new Notice(`已加载 ${file.name}`);
       // 打开即自动左右分栏各占一半（仿 MarginNote）
       void this.plugin.ensureSplitLayout();

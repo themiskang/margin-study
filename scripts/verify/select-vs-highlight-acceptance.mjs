@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 StudyWorkspaceView、ReaderView、DocumentReaderView、WordReaderView、Store、MarginStudySettingTab、featureSearch、公开合成夹具与默认 agent-browser 后端。
+ * [INPUT]: 依赖 StudyWorkspaceView、ReaderView、DocumentReaderView、WordReaderView、Store、MarginStudySettingTab、featureSearch、公开合成夹具与默认 agent-browser 后端。Word 使用合成 DOCX ZIP。
  * [OUTPUT]: 执行 SELECT-01「拖选仅选中与自动高亮解耦」全量二值验收（S1~S9）。
  * [POS]: 公开浏览器验收套件 select-vs-highlight，注册于 scripts/verify.mjs。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -26,6 +26,7 @@ import { queryFeatures, openSettingAndReveal } from "${project}/src/search/featu
 import { StudyWorkspaceView } from "${project}/src/workspace/studyWorkspace";
 import { ReaderView } from "${project}/src/pdf/readerView";
 import { DocumentReaderView } from "${project}/src/documents/documentReader";
+import { fixtureDocx } from "${project}/scripts/verify/docx-fixture.mjs";
 import { WordReaderView } from "${project}/src/word/wordReader";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
@@ -998,7 +999,7 @@ function primaryBtn(id: string): HTMLButtonElement | null {
   {
     const htmlPath = "s9.html";
     const docxPath = "s9.docx";
-    const docxBin = new TextEncoder().encode(JSON.stringify({ content: "<p>这是八个中文字符</p><p>第二段八字内容啊</p>" })).buffer as ArrayBuffer;
+    const docxBin = fixtureDocx("<p>这是八个中文字符</p><p>第二段八字内容啊</p>").buffer as ArrayBuffer;
     const ws = await openWorkspace("s9.pdf", undefined, [
       { path: htmlPath, content: "<html><body><p id='hp1'>这是八个中文字符</p><p id='hp2'>第二段八字内容啊</p></body></html>" },
       { path: docxPath, binary: docxBin },
@@ -1058,7 +1059,7 @@ try {
     join(temporary, "obsidian-fixture.ts"),
     (await readFile(join(workspaceDir, "obsidian-fixture.txt"), "utf8")).replaceAll("__PROJECT__", () => project),
   );
-  for (const name of ["fakePdf", "fakeMammoth"]) {
+  for (const name of ["fakePdf"]) {
     await writeFile(
       join(temporary, name + ".ts"),
       (await readFile(join(docFixtures, name + ".txt"), "utf8")).replaceAll("__PROJECT__", () => project),
@@ -1094,7 +1095,6 @@ try {
         builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: join(temporary, "obsidian-fixture.ts") }));
         builder.onResolve({ filter: /^crypto$/ }, () => ({ path: join(temporary, "crypto.ts") }));
         builder.onResolve({ filter: /^(?:http|https)$/ }, () => ({ path: join(temporary, "unused-network.ts") }));
-        builder.onResolve({ filter: /^mammoth$/ }, () => ({ path: join(temporary, "fakeMammoth.ts") }));
         builder.onResolve({ filter: /\/pdfjs$/ }, () => ({ path: join(temporary, "fakePdf.ts") }));
       },
     }],
