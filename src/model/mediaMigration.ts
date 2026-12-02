@@ -1,7 +1,13 @@
+/**
+ * [INPUT]: 读取图片 data URL 和库内二进制存储适配器。
+ * [OUTPUT]: 检测并外置超过 8 KiB 的图片，按 SHA-256 校验后替换引用。
+ * [POS]: 主数据和批注侧车共用媒体目录。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { sha256Hex } from "../utils/sha256";
 
 const directory = "_marginstudy-media";
-const limit = 64 * 1024;
+const limit = 8 * 1024;
 const extensions: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg", "image/bmp": "bmp", "image/x-icon": "ico", "image/tiff": "tiff" };
 
 type Adapter = { exists(path: string): Promise<boolean>; mkdir(path: string): Promise<void>; writeBinary(path: string, data: ArrayBuffer): Promise<void>; readBinary(path: string): Promise<ArrayBuffer> };
@@ -30,8 +36,30 @@ function slots(data: any): Slot[] {
   return result;
 }
 
+function oversizedImage(source: string): { extension: string; payload: string; base64: boolean } | undefined {
+  if (source.length <= limit) return;
+  const match = /^data:(image\/[^;,]+)((?:;[^,]*)?),(.*)$/is.exec(source);
+  if (!match) return;
+  const mime = match[1].toLowerCase();
+  const extension = extensions[mime] ?? (/^image\/[a-z0-9]+$/.test(mime) ? mime.slice(6) : undefined);
+  if (!extension) return;
+  const base64 = /;base64(?:;|$)/i.test(match[2]);
+  let payload = match[3];
+  if (base64) {
+    payload = payload.replace(/[\t\n\f\r ]/g, "");
+    const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+    const remainder = payload.length % 4;
+    if (remainder === 1 || (padding && remainder) || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return;
+    if (Math.floor((payload.length - padding) * 3 / 4) <= limit) return;
+  } else {
+    payload = payload.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    if (payload.length <= limit || /[^\x00-\xff]/.test(payload)) return;
+  }
+  return { extension, payload, base64 };
+}
+
 export function hasInlineMedia(data: any): boolean {
-  return slots(data).some(({ object, key }) => object[key].length > limit);
+  return slots(data).some(({ object, key }) => oversizedImage(object[key]) !== undefined);
 }
 
 export async function externalizeMedia(data: any, adapter: Adapter): Promise<{ count: number; bytes: number; elapsedMs: number; replacements: Map<string, string> }> {
@@ -40,22 +68,12 @@ export async function externalizeMedia(data: any, adapter: Adapter): Promise<{ c
   for (const { object, key } of slots(data)) {
     const source = object[key] as string;
     if (replacements.has(source)) { object[key] = replacements.get(source)!; count++; continue; }
-    if (failed.has(source) || source.length <= limit) continue;
+    if (failed.has(source)) continue;
     try {
-      const match = /^data:(image\/[^;,]+)((?:;[^,]*)?),(.*)$/is.exec(source);
-      if (!match) continue;
-      const mime = match[1].toLowerCase();
-      const extension = extensions[mime] ?? (/^image\/[a-z0-9]+$/.test(mime) ? mime.slice(6) : undefined);
-      if (!extension) continue;
-      let binary: Uint8Array;
-      if (/;base64(?:;|$)/i.test(match[2])) {
-        const decoded = atob(match[3]);
-        binary = Uint8Array.from(decoded, char => char.charCodeAt(0));
-      } else {
-        const encoded = match[3].replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-        if (/[^\x00-\xff]/.test(encoded)) throw new Error("Invalid data URL");
-        binary = Uint8Array.from(encoded, char => char.charCodeAt(0));
-      }
+      const image = oversizedImage(source);
+      if (!image) continue;
+      const { extension, payload, base64 } = image;
+      const binary = Uint8Array.from(base64 ? atob(payload) : payload, char => char.charCodeAt(0));
       if (binary.byteLength <= limit) continue;
       const hash = sha256Hex(binary), path = `${directory}/${hash}.${extension}`;
       if (!await adapter.exists(directory)) await adapter.mkdir(directory);

@@ -386,7 +386,7 @@ export interface DocumentRecord {
   byteSize?: number;
 }
 
-export type LocalEventKind = "loaded" | "pending" | "saved" | "file-missing" | "object-deleted" | "conflict-detected" | "conflict-merged" | "external-applied" | "restored";
+export type LocalEventKind = "loaded" | "pending" | "saved" | "file-missing" | "object-deleted" | "conflict-detected" | "conflict-merged" | "external-applied" | "restored" | "backup";
 export interface LocalEvent {
   id: string;
   at: string;

@@ -5,6 +5,7 @@
 - `fixtures.mjs` 解析公开夹具和私有证据路径。缺失私有夹具时返回跳过标记，严格模式下报错。
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
 - `workspace-mindmap-perf-acceptance.mjs` 用 150 个节点和 Chromium 布局计数器验证视图保存、重绘、失焦和滚轮缩放预算。
+- `runtime-storage-bloat-acceptance.mjs` 验证旧库图片无损外置、冷启零写盘、心跳数量上限与图片跨库往返。
 - `card-delete-and-node-menu-acceptance.mjs` 运行 FB-04 合成宿主验收。核对列表与脑图删除、合并保护和单次撤销。
 - `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
 - `pdf-zoom-scroll-perf-acceptance.mjs` 在 DPR=2 下测密集文本列、滚轮预览和 50 页滚动。读取帧时、写入计数和 Chromium 样式重算时长。
