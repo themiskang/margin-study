@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 存储适配器、模型、标注、升级备份、macOS 主数据交换和保存反馈。
- * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。
- * [POS]: 串行提交主数据和侧车。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
+ * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。限制保存心跳数量，保留审计事件。
+ * [POS]: 串行提交主数据和侧车。迁移内联图片并去除卡片节点的重复图片。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, TFile, Notice } from "obsidian";
@@ -59,6 +59,19 @@ const CONFLICT_NOTICE_COOLDOWN_MS = 10000;
 const SERIALIZE_CHUNK = 64 * 1024;
 const MAIN_SCHEMA_VERSION = 3;
 const SIDECAR_SCHEMA_VERSION = 2;
+const LOCAL_HEARTBEAT_LIMIT = 10;
+
+function retainLocalEvents(events: readonly LocalEvent[]): LocalEvent[] {
+  const remaining = { pending: LOCAL_HEARTBEAT_LIMIT, saved: LOCAL_HEARTBEAT_LIMIT };
+  const retained: LocalEvent[] = [];
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if ((event.kind === "pending" || event.kind === "saved") && remaining[event.kind]-- <= 0) continue;
+    retained.push(event);
+  }
+  return retained.reverse();
+}
+
 async function serializeData(value: unknown, onYield?: () => Promise<void>): Promise<string> {
   const parts: string[] = [];
   let pending = 0;
@@ -371,7 +384,7 @@ export class Store {
     const eventIds = new Set<string>();
     for (const event of data.localEvents ?? []) {
       if (!event || typeof event.id !== "string" || !event.id || eventIds.has(event.id) || typeof event.at !== "string" || !Number.isFinite(Date.parse(event.at)) ||
-          !["loaded", "pending", "saved", "file-missing", "object-deleted", "conflict-detected", "conflict-merged", "external-applied", "restored"].includes(event.kind) ||
+          !["loaded", "pending", "saved", "file-missing", "object-deleted", "conflict-detected", "conflict-merged", "external-applied", "restored", "backup"].includes(event.kind) ||
           !Array.isArray(event.objectIds) || event.objectIds.some((id: unknown) => typeof id !== "string") || typeof event.detail !== "string") throw new Error("本地事件记录格式无效");
       eventIds.add(event.id);
     }
@@ -411,7 +424,7 @@ export class Store {
     this.activeStudySetId = data.activeStudySetId;
     this.activeCanvasId = data.activeCanvasId;
     this.documents = data.documents ?? [];
-    this.localEvents = clone(data.localEvents ?? []);
+    this.localEvents = clone(retainLocalEvents(data.localEvents ?? []));
     this.workspaceState = data.workspaceState ? clone(data.workspaceState) : undefined;
     this.revision = data.revision ?? 0;
     this.repairGraph();
@@ -442,23 +455,7 @@ export class Store {
 
   private recordLocalEvent(kind: LocalEventKind, objectIds: string[], detail: string): LocalEvent {
     const event = { id: uid("local-event"), at: new Date().toISOString(), kind, objectIds: [...new Set(objectIds)], detail };
-    this.localEvents.push(event);
-    if (this.localEvents.length > 500) {
-      const pinned = new Set<string>();
-      for (const doc of this.documents.filter(item => item.missing)) {
-        const event = [...this.localEvents].reverse().find(item => item.kind === "file-missing" && item.objectIds.includes(doc.id));
-        if (event) pinned.add(event.id);
-      }
-      const unlinkedCards = new Set(this.cards.filter(card => !card.docPath && !card.sources?.some(source => source.docPath)).map(card => card.id));
-      for (const event of [...this.localEvents].reverse()) {
-        if (event.kind === "file-missing" && event.detail.startsWith(detachedSourceDetail) && event.objectIds.some(id => unlinkedCards.delete(id))) pinned.add(event.id);
-      }
-      const latestLoaded = [...this.localEvents].reverse().find(item => item.kind === "loaded");
-      if (latestLoaded) pinned.add(latestLoaded.id);
-      const latestConflict = [...this.localEvents].reverse().find(item => item.kind === "conflict-detected");
-      if (latestConflict && (this.conflictPath || this.annBlocked.size)) pinned.add(latestConflict.id);
-      this.localEvents = this.localEvents.filter((item, index) => index >= this.localEvents.length - 500 || pinned.has(item.id));
-    }
+    this.localEvents = retainLocalEvents([...this.localEvents, event]);
     return event;
   }
   private localEventUnion(...groups: LocalEvent[][]): LocalEvent[] {
@@ -468,7 +465,7 @@ export class Store {
       if (existing && !same(existing, event)) throw new Error("本地事件 ID 冲突，已拒绝合并");
       if (!existing) events.set(event.id, clone(event));
     }
-    return [...events.values()];
+    return retainLocalEvents([...events.values()]);
   }
   getLocalEvents(): LocalEvent[] { return clone(this.localEvents); }
   getSyncStatus(): SyncStatusItem[] {
@@ -890,7 +887,7 @@ export class Store {
     local.revision = this.revision + 1;
     local.savedAt = new Date().toISOString();
     const savedEvent: LocalEvent = { id: uid("local-event"), at: local.savedAt, kind: "saved", objectIds: [], detail: "本地数据已落盘。" };
-    local.localEvents = [...(local.localEvents ?? []), savedEvent];
+    local.localEvents = retainLocalEvents([...(local.localEvents ?? []), savedEvent]);
     if (!importCanvasId) await this.writeRecovery("pending-main", local, true, automatic);
     if ((importCanvasId || resolvingDesktopConflict) && this.host.manifest?.dir) {
       const path = this.host.manifest.dir + "/data.json";
@@ -904,7 +901,7 @@ export class Store {
       await this.waitForInputQuiet(automatic);
       await this.host.saveData(local);
     }
-    this.localEvents.push(savedEvent);
+    this.localEvents = retainLocalEvents([...this.localEvents, savedEvent]);
     if (media) {
       applyMediaReplacements(this, media.replacements);
       if (media.count) console.info(`MarginStudy: 图片外置 ${media.count} 项，${media.bytes} 字节，耗时 ${media.elapsedMs} ms`);
@@ -1138,6 +1135,10 @@ export class Store {
         validateAnnotationCollection(obj?.annotations);
         const anns = obj.annotations as Annotation[];
         this.annCache.set(path, anns); this.bumpAnnotationsRevision(path); this.annBase.set(path, text); this.annBlocked.delete(path);
+        if (!this.settings.diagnosticNoPersist && hasInlineMedia({ annotations: anns })) {
+          this.annDirty.set(path, 1);
+          this.scheduleFlush();
+        }
         return anns;
       } catch (e) {
         this.annBlocked.add(path);
@@ -2907,10 +2908,14 @@ export class Store {
   }); }
 
   private repairGraph(): void {
-    const cards = new Set(this.cards.map(c => c.id)), nodes = new Map(this.nodes.map(n => [n.id,n]));
+    const cards = new Map(this.cards.map(c => [c.id, c])), nodes = new Map(this.nodes.map(n => [n.id,n]));
     for (const c of this.cards) c.links = [...new Set(c.links ?? [])].filter(id => id !== c.id && cards.has(id));
     for (const n of this.nodes) {
-      if (n.cardId && !cards.has(n.cardId)) n.cardId = undefined;
+      if (n.cardId) {
+        const card = cards.get(n.cardId);
+        if (!card) n.cardId = undefined;
+        else if (n.image && n.image === card.image && /^data:/i.test(n.image)) delete n.image;
+      }
       if (n.parentId && (!nodes.has(n.parentId) || nodes.get(n.parentId)?.canvasId !== n.canvasId)) n.parentId = null;
       const chain = new Set([n.id]); let p = n.parentId;
       while (p) { if (chain.has(p)) { n.parentId = null; break; } chain.add(p); p = nodes.get(p)?.parentId ?? null; }

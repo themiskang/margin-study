@@ -171,7 +171,7 @@ export class DocumentNavigation {
         for (const ann of items) {
           const row = el("button", { class: "ms-document-annotation-preview", "data-annotation-id": ann.id, "aria-label": ann.text || "手写标注" });
           if (ann.overlay?.kind === "text") { const text = el("div", { class: "ms-document-text-preview" }); renderTextRuns(text, annotationTextRuns(ann)); row.append(text); }
-          else if (ann.overlay?.kind === "image" && ann.image) row.append(el("img", { src: ann.image, alt: "图片批注" }));
+          else if (ann.overlay?.kind === "image" && ann.image) row.append(el("img", { src: imageUrl(this.plugin, ann.image), alt: "图片批注" }));
           else if (ann.strokes?.length) row.append(this.inkPreview(ann));
           if (ann.page > 0) row.append(el("span", { class: "ms-document-preview-number", text: String(ann.page) }));
           row.addEventListener("click", () => { this.reader.flashAnnotation(ann.id); this.markSelected(row); }); previews.append(row);

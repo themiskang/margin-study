@@ -40,6 +40,7 @@ const automatedSuites=[
   ["model-l3","src/model/l3-acceptance.mjs"],
   ["drag-save","src/model/drag-save-acceptance.mjs"],
   ["media-migration","src/model/media-migration-acceptance.mjs"],
+  ["runtime-storage-bloat","scripts/verify/runtime-storage-bloat-acceptance.mjs"],
   ["model-additive","src/model/additive-acceptance.mjs"],
   ["model-duplicate-ids","src/model/duplicate-ids-acceptance.mjs"],
   ["model-a28","src/model/a28-acceptance.mjs"],
