@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 ReaderView、HtmlAnnotationController、ExtendNotes、StudyWorkspaceView、样式表与默认 agent-browser 后端，零私有夹具依赖。
- * [OUTPUT]: 执行 GAP-08 G8-01~G8-04(UI)/G8-06(UI) 合成浏览器验收；若设置 MARGINSTUDY_EVIDENCE_DIR 则落盘证据 JSON。
- * [POS]: 公开浏览器验收套件 lasso-ui-workflow，验证套索圈选/平移/跨页互斥/句柄不抢、D-22 5 项与富剪贴板/焦点/夹紧/留白改色、转摘录与区域摘录撤重/blur/底栏互斥、冷重载与像素一致性。
+ * [INPUT]: 依赖 ReaderView、HtmlAnnotationController、ExtendNotes、StudyWorkspaceView、PenController、生产样式与验收浏览器后端。
+ * [OUTPUT]: 执行 G8-01 至 G8-07 公开验收。配置 MARGINSTUDY_EVIDENCE_DIR 后保存 JSON 证据。
+ * [POS]: 验证套索圈选、编辑、跨页互斥、撤重、重载与导出。检查浮条几何、笔迹命中和命中路由拖拽。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
@@ -914,6 +914,117 @@ function centerHit(el: HTMLElement): boolean {
   }
 };
 
+// ===== G8-07: RF-09 浮条避让与笔迹命中 =====
+function checkLassoFloats(host: HTMLElement, points: { x: number; y: number }[], extra: boolean) {
+  const overlay = host.querySelector<SVGSVGElement>(".ms-pen-overlay")!;
+  const selection = overlay.querySelector(".ms-pen-selection");
+  assert(selection, "RF-09 selection missing");
+  const area = host.getBoundingClientRect();
+  const selectionBox = selection!.getBoundingClientRect();
+  const bar = host.querySelector<HTMLElement>(".ms-pen-selection-toolbar")!;
+  const palette = host.querySelector<HTMLElement>(".ms-pen-color-palette")!;
+  assert(!!host.querySelector(".ms-pen-selection-extra") === extra, "RF-09 unexpected extra toolbar state");
+  const overlaps = (a: DOMRect, b: DOMRect) =>
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  function inspect(count: number) {
+    const floats = [...host.querySelectorAll<HTMLElement>(
+      ".ms-pen-selection-toolbar, .ms-pen-selection-extra, .ms-pen-color-palette",
+    )].filter(el => !el.hidden);
+    assert(floats.length === count, "RF-09 unexpected visible toolbar count");
+    const targets = points.map(({ x, y }) => document.elementFromPoint(area.left + x * area.width, area.top + y * area.height));
+    const hits = targets.filter(target => overlay.contains(target)).length;
+    const missed = [...new Set(targets.filter(target => !overlay.contains(target)).map(target => target?.getAttribute("class") ?? target?.tagName ?? "outside viewport"))];
+    assert(hits === points.length, "RF-09 stroke samples hit overlay: " + hits + "/" + points.length + ", missed: " + missed.join(", "));
+    const boxes = floats.map(el => el.getBoundingClientRect());
+    boxes.forEach((box, index) => {
+      const name = floats[index].className;
+      assert(boxInside(box, area, 0.5), "RF-09 outside container: " + name);
+      assert(!overlaps(box, selectionBox), "RF-09 overlaps selection: " + name);
+      assert(boxes.slice(0, index).every(other => !overlaps(box, other)), "RF-09 overlaps another toolbar: " + name);
+      assert(centerHit(floats[index]), "RF-09 center not hit: " + name);
+    });
+    return { hits, samples: points.length, selection: selectionBox.toJSON(), floats: boxes.map(box => box.toJSON()) };
+  }
+  assert(palette.hidden, "RF-09 palette should start closed");
+  const closed = inspect(extra ? 2 : 1);
+  const color = bar.querySelector<HTMLButtonElement>('[aria-label="颜色"]')!;
+  color.click();
+  const open = inspect(extra ? 3 : 2);
+  color.click();
+  return { closed, open };
+}
+
+(window as any).runG807 = async () => {
+  fixturesHost.replaceChildren();
+  const path = "g807.pdf";
+  const env = makePluginEnv({ [path]: { name: "g807", pages: 1 } });
+  const store = await env.makeStore();
+  const plugin = createPlugin(env.app, store);
+  const view = await openPdfReader(plugin, env.sources.get(path)!.file, 680, 900);
+  const ctrl = (view as any).annController;
+  const middle = Array.from({ length: 16 }, (_, i) => ({ x: 0.17 + i * 0.012, y: 0.22 + i * 0.0006 }));
+  const scenarios = [
+    { name: "middle", points: middle, loop: [[0.14, 0.18], [0.39, 0.18], [0.39, 0.28], [0.14, 0.28], [0.14, 0.18]] },
+    { name: "top", points: [{ x: 0.2, y: 0.04 }, { x: 0.47, y: 0.04 }], loop: [[0.16, 0.01], [0.51, 0.01], [0.51, 0.1], [0.16, 0.1], [0.16, 0.01]] },
+    { name: "bottom", points: [{ x: 0.2, y: 0.96 }, { x: 0.47, y: 0.96 }], loop: [[0.16, 0.91], [0.51, 0.91], [0.51, 0.99], [0.16, 0.99], [0.16, 0.91]] },
+    { name: "vertical", points: [{ x: 0.12, y: 0.04 }, { x: 0.12, y: 0.5 }, { x: 0.12, y: 0.96 }], loop: [[0.08, 0.01], [0.16, 0.01], [0.16, 0.99], [0.08, 0.99], [0.08, 0.01]] },
+  ];
+  const geometry: Record<string, ReturnType<typeof checkLassoFloats>> = {};
+  let movement: { dx: number; dy: number } | undefined;
+  try {
+    view.containerEl.classList.add("ms-reader-native-chrome");
+    view.setScale(0.6);
+    await view.navigateToReference(1, []);
+    const host = view.getPageRecord(1)!.wrapper;
+    for (const { name, points, loop } of scenarios) {
+      ctrl.setHandwritingMode("off");
+      await store.saveAnnotationsNow(path, [{
+        id: "rf09", docPath: path, docKind: "pdf", page: 1, type: "pen", rects: [], text: "",
+        color: "#1e88e5", inkBrush: "pen", inkWidth: 3, strokes: [points], createdAt: stamp,
+      }]);
+      await ctrl.loadForDoc(path);
+      await (view as any).renderPage(1);
+      ctrl.setHandwritingMode("lasso");
+      await frame();
+      const overlay = host.querySelector<SVGSVGElement>(".ms-pen-overlay")!;
+      drag(overlay, host, loop);
+      geometry[name] = checkLassoFloats(host, points, true);
+      if (name === "middle") {
+        const { x, y } = middle[8];
+        const area = host.getBoundingClientRect();
+        const hit = document.elementFromPoint(area.left + x * area.width, area.top + y * area.height);
+        assert(hit === overlay, "RF-09 drag start did not hit pen overlay");
+        const dx = 32 / area.width, dy = 16 / area.height;
+        drag(hit!, host, [[x, y], [x + dx, y + dy], [x + dx, y + dy]], { pointerType: "mouse" });
+        await frame();
+        const moved = (await store.loadAnnotations(path)).find((ann: any) => ann.id === "rf09")?.strokes?.[0];
+        assert(moved?.length === middle.length && middle.every((pt, index) =>
+          Math.abs(moved[index].x - pt.x - dx) < 0.00001 && Math.abs(moved[index].y - pt.y - dy) < 0.00001,
+        ), "RF-09 hit-routed drag did not persist the 32 × 16px translation");
+        movement = { dx: moved[0].x - middle[0].x, dy: moved[0].y - middle[0].y };
+      }
+    }
+  } finally {
+    await view.onClose();
+    view.containerEl.remove();
+  }
+
+  const note = document.createElement("div");
+  note.style.cssText = "position:relative;width:380px;height:400px;";
+  fixturesHost.append(note);
+  const pen = new PenController(note, { getColor: () => "#1e88e5", onCommit() {}, getInk: () => [{ id: "rf09", strokes: [middle] }] });
+  try {
+    pen.setTool("select");
+    pen.setActive(true);
+    drag(note.querySelector(".ms-pen-overlay")!, note, scenarios[0].loop);
+    geometry.noExtra = checkLassoFloats(note, middle, false);
+  } finally {
+    pen.destroy();
+    note.remove();
+  }
+  return { passed: true, geometry, movement };
+};
+
 (window as any).ready = true;
 (window as any).getErrors = () => errors;
 `;
@@ -1025,6 +1136,8 @@ try {
 
     const evalJson = async expr => JSON.parse((await browser("eval", expr)).stdout);
 
+    const g807 = await evalJson("window.runG807()");
+    await writeEvidence("g8-07-rf09-lasso-floats.json", g807);
     const g801 = await evalJson("window.runG801()");
     await writeEvidence("g8-01-select-move-multipage.json", g801);
     const g802 = await evalJson("window.runG802()");
@@ -1066,7 +1179,7 @@ try {
 
     const errs = await evalJson("window.getErrors()");
     if (errs.length) throw new Error("Unhandled browser errors: " + JSON.stringify(errs));
-    console.log("PASS lasso-ui-workflow: G8-01, G8-02, G8-03, G8-04(UI), G8-05(UI), G8-06(unified 8-step) all passed");
+    console.log("PASS lasso-ui-workflow: G8-01, G8-02, G8-03, G8-04(UI), G8-05(UI), G8-06(unified 8-step), G8-07(RF-09) all passed");
   } finally {
     await browser("close").catch(() => {});
     await new Promise(done => server.close(done));

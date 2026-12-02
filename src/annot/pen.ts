@@ -802,37 +802,108 @@ export class PenController {
     const bounds = this.selectionBounds(), rect = this.container.getBoundingClientRect();
     return !!bounds && point.x >= bounds.x - 8 / rect.width && point.x <= bounds.x + bounds.width + 8 / rect.width && point.y >= bounds.y - 8 / rect.height && point.y <= bounds.y + bounds.height + 8 / rect.height;
   }
-  private clampToolbarPos(el: HTMLElement, prefLeft: number, prefTop: number, altTop: number, containerW: number, containerH: number): { left: number; top: number; height: number } {
-    const w = el.offsetWidth || el.getBoundingClientRect().width;
-    const h = el.offsetHeight || el.getBoundingClientRect().height;
-    const left = Math.max(0, Math.min(Math.max(0, containerW - w), prefLeft));
-    let top = prefTop;
-    if (top < 0 || top + h > containerH) top = altTop;
-    top = Math.max(0, Math.min(Math.max(0, containerH - h), top));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-    return { left, top, height: h };
-  }
   private positionToolbars(): void {
-    const bounds = this.selectionBounds(); if (!bounds) return;
+    const bounds = this.selectionBounds();
+    if (!bounds) return;
     const rect = this.container.getBoundingClientRect();
-    const cw = Math.max(1, rect.width), ch = Math.max(1, rect.height);
+    const { clientWidth, clientHeight } = this.container;
+    const cw = Math.max(1, clientWidth || rect.width);
+    const ch = Math.max(1, clientHeight || rect.height);
+    const sx = clientWidth && rect.width ? rect.width / clientWidth : 1;
+    const sy = clientHeight && rect.height ? rect.height / clientHeight : 1;
+    const pad = 5, gap = 6, rowGap = 4;
     const selLeft = (bounds.x + this.delta.x) * cw;
     const selTop = (bounds.y + this.delta.y) * ch;
-    const selBottom = (bounds.y + bounds.height + this.delta.y) * ch;
-    const tbH = this.toolbar.offsetHeight || this.toolbar.getBoundingClientRect().height || 28;
-    const tbPos = this.clampToolbarPos(this.toolbar, selLeft, selTop - tbH - 4, selBottom + 6, cw, ch);
-    if (this.extraToolbar && !this.extraToolbar.hidden) {
-      const extraH = this.extraToolbar.offsetHeight || this.extraToolbar.getBoundingClientRect().height || 28;
-      this.clampToolbarPos(this.extraToolbar, tbPos.left, tbPos.top + tbPos.height + 4, tbPos.top - extraH - 4, cw, ch);
+    const selection = {
+      left: selLeft - pad, top: selTop - pad,
+      right: selLeft + bounds.width * cw + pad, bottom: selTop + bounds.height * ch + pad,
+    };
+    const above = selection.top - gap, below = selection.bottom + gap;
+    const leftEdge = selection.left - gap, rightEdge = selection.right + gap;
+
+    const measure = (el: HTMLElement, fallbackWidth: number, fallbackHeight: number) => {
+      // 归零后测量，避免上次靠右时的折行影响高度。
+      el.style.left = "0px";
+      el.style.top = "0px";
+      const box = el.getBoundingClientRect();
+      return {
+        width: Math.max(el.offsetWidth, Math.ceil(box.width / sx)) || fallbackWidth,
+        height: Math.max(el.offsetHeight, Math.ceil(box.height / sy)) || fallbackHeight,
+      };
+    };
+    const clamp = (value: number, limit: number) => Math.max(0, Math.min(value, limit));
+    const boxAt = (left: number, top: number, { width, height }: { width: number; height: number }) =>
+      ({ left, top, right: left + width, bottom: top + height });
+    const place = (el: HTMLElement, box: { left: number; top: number }) => {
+      el.style.left = `${box.left}px`;
+      el.style.top = `${box.top}px`;
+    };
+
+    const main = measure(this.toolbar, 232, 28);
+    const extraEl = this.extraToolbar;
+    const extra = extraEl && !extraEl.hidden ? measure(extraEl, 116, 28) : null;
+    const stackHeight = main.height + (extra ? rowGap + extra.height : 0);
+    const stackWidth = Math.max(main.width, extra?.width ?? 0);
+    const spaceBelow = ch - below;
+    let mainLeft = clamp(selLeft, cw - main.width);
+    let mainTop: number;
+    let extraTop: number;
+    let alignSide: "left" | "right" | null = null;
+    if (above >= stackHeight || spaceBelow >= stackHeight) {
+      mainTop = above >= stackHeight ? above - stackHeight : below;
+      extraTop = mainTop + main.height + rowGap;
+    } else if (extra && above >= main.height && spaceBelow >= extra.height) {
+      mainTop = above - main.height;
+      extraTop = below;
+    } else if (extra && above >= extra.height && spaceBelow >= main.height) {
+      mainTop = below;
+      extraTop = above - extra.height;
+    } else {
+      if (ch >= stackHeight && (cw - rightEdge >= stackWidth || leftEdge >= stackWidth)) {
+        alignSide = cw - rightEdge >= stackWidth ? "right" : "left";
+        mainLeft = alignSide === "right" ? rightEdge : leftEdge - main.width;
+        mainTop = clamp(selection.top, ch - stackHeight);
+      } else {
+        mainTop = above >= spaceBelow ? 0 : Math.max(0, ch - stackHeight);
+      }
+      extraTop = mainTop + main.height + rowGap;
     }
-    if (!this.colorPalette.hidden) {
-      const palH = this.colorPalette.offsetHeight || this.colorPalette.getBoundingClientRect().height || 26;
-      const anchorBottom = this.extraToolbar && !this.extraToolbar.hidden
-        ? (parseFloat(this.extraToolbar.style.top) || tbPos.top) + (this.extraToolbar.offsetHeight || 28) + 4
-        : tbPos.top + tbPos.height + 4;
-      this.clampToolbarPos(this.colorPalette, tbPos.left, anchorBottom, tbPos.top - palH - 4, cw, ch);
+
+    const mainBox = boxAt(mainLeft, clamp(mainTop, ch - main.height), main);
+    place(this.toolbar, mainBox);
+    const placed = [mainBox];
+    if (extraEl && extra) {
+      const extraLeft = alignSide === "left" ? leftEdge - extra.width : mainLeft;
+      const extraBox = boxAt(clamp(extraLeft, cw - extra.width), clamp(extraTop, ch - extra.height), extra);
+      place(extraEl, extraBox);
+      placed.push(extraBox);
     }
+    if (this.colorPalette.hidden) return;
+
+    const palette = measure(this.colorPalette, 120, 26);
+    const paletteLeft = clamp(mainBox.left, cw - palette.width);
+    const stackTop = Math.min(...placed.map(box => box.top));
+    const stackBottom = Math.max(...placed.map(box => box.bottom));
+    const overStack = stackTop - rowGap - palette.height;
+    const underStack = stackBottom + rowGap;
+    const overSelection = above - palette.height;
+    const verticalSlots = mainBox.bottom <= selection.top
+      ? [overStack, below]
+      : mainBox.top >= selection.bottom ? [underStack, overSelection] : [underStack, overStack, below, overSelection];
+    const sideTop = clamp(mainBox.top, ch - palette.height);
+    const candidates = [
+      ...verticalSlots.map(top => boxAt(paletteLeft, top, palette)),
+      boxAt(mainBox.right + rowGap, sideTop, palette),
+      boxAt(mainBox.left - rowGap - palette.width, sideTop, palette),
+      boxAt(rightEdge, sideTop, palette),
+      boxAt(leftEdge - palette.width, sideTop, palette),
+    ];
+    const overlaps = (a: typeof mainBox, b: typeof selection) =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const free = candidates.filter(box => box.left >= 0 && box.top >= 0 && box.right <= cw + 0.5 && box.bottom <= ch + 0.5 &&
+      placed.every(other => !overlaps(box, other)));
+    place(this.colorPalette, free.find(box => !overlaps(box, selection)) ?? free[0] ??
+      boxAt(paletteLeft, clamp(underStack, ch - palette.height), palette));
   }
   private drawSelection(): void {
     this.selectionRect?.remove(); this.selectionRect = null;
