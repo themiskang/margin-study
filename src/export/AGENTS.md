@@ -11,7 +11,7 @@
 - `studySet-ui-acceptance.mjs` 执行学习集导出界面夹具。
 - `studySet-ui-fixture.txt` 定义学习集导出菜单的交互断言。
 - `exporter.ts` 提供文档、卡片和复习题的导出入口。
-- `mindmapExport.ts` 重建包含结构线、可见关联线与笔迹的独立 SVG。保留线型、颜色、粗细与箭头，并复用 SVG 生成 PNG。
+- `mindmapExport.ts` 用画布连线几何重建独立 SVG。将曲线和标签纳入视口。保留连线样式与笔迹，并复用 SVG 生成 PNG。
 - `cardFlow.ts` 生成卡片流导出的 HTML 和布局。
 - `cardFlow-acceptance.mjs` 执行卡片流导出夹具。
 - `cardFlow-fixture.txt` 定义卡片流的排版与内容断言。

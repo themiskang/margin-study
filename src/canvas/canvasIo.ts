@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖脑图作用域、Store 克隆事务、Vault 文件和 Canvas 连线映射。
  * [OUTPUT]: 提供 JSON Canvas 导出与文本节点导入入口。
- * [POS]: 在库内 Canvas 文件和脑图之间传递节点、连线标签、颜色与箭头。
+ * [POS]: 在 Canvas 文件和脑图之间传递节点、连线样式与合法端口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { TFile, Notice } from "obsidian";
@@ -12,6 +12,7 @@ import { el } from "../utils/dom";
 import { createModal } from "../utils/modal";
 import { nodeContent } from "../study/nodeContent";
 import { canvasColorToEdgeColor, canvasEndsToEdgeArrow, edgeArrowToCanvasEnds } from "../mindmap/edgeStyle";
+import { canvasSideToEdgePort, edgePortToCanvasSide, type ConcreteEdgePort } from "../mindmap/edgeGeometry";
 
 interface CanvasNode {
   id: string;
@@ -31,6 +32,8 @@ interface CanvasEdge {
   color?: string;
   fromEnd?: "none" | "arrow";
   toEnd?: "none" | "arrow";
+  fromSide?: ConcreteEdgePort;
+  toSide?: ConcreteEdgePort;
 }
 interface CanvasFile {
   nodes: CanvasNode[];
@@ -67,6 +70,8 @@ export async function exportCanvas(plugin: MarginStudyPlugin): Promise<void> {
   const canvasEdges: CanvasEdge[] = edges.map((edge) => ({
     id: uid("ce"), fromNode: edge.from, toNode: edge.to, label: edge.label,
     color: edge.color,
+    fromSide: edgePortToCanvasSide(edge.fromPort),
+    toSide: edgePortToCanvasSide(edge.toPort),
     ...edgeArrowToCanvasEnds(edge.arrow),
   }));
 
@@ -144,6 +149,8 @@ async function doImport(plugin: MarginStudyPlugin, file: TFile): Promise<void> {
         label: typeof edge.label === "string" ? edge.label : undefined,
         color: canvasColorToEdgeColor(edge.color),
         arrow: canvasEndsToEdgeArrow(edge.fromEnd, edge.toEnd),
+        fromPort: canvasSideToEdgePort(edge.fromSide),
+        toPort: canvasSideToEdgePort(edge.toSide),
       }));
     const added = plugin.store.pasteSubtree({ nodes, edges, cards: [] }, {
       canvasId: plugin.store.activeCanvasId,

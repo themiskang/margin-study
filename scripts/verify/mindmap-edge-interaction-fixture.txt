@@ -263,7 +263,7 @@ const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
     pane().addEventListener("contextmenu", () => { backgroundMenus++; });
     rightEdge(branch(), undefined, true);
     equal(buttons(menu).map(item => item.textContent),
-      ["断开连线（变为游离节点）", "转为自由关联线", "更改父节点…", "编辑标签…", "编辑样式…"], "结构线右键菜单");
+      ["断开连线（变为游离节点）", "转为自由关联线", "更改父节点…", "编辑标签…", "编辑样式…", "接口方向…"], "结构线右键菜单");
     choose(menu, "断开连线（变为游离节点）");
     assertDetached(fixture);
     await undo(before);
@@ -310,7 +310,7 @@ const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
   }],
   ["FX-06", async ({ store, map, snapshot, undo }) => {
     clickEdge(free());
-    equal(buttons(modal).map(item => item.textContent), ["编辑标签", "编辑样式", "更改起点", "更改终点", "翻转方向", "断开此关联", "取消"], "左键管理动作");
+    equal(buttons(modal).map(item => item.textContent), ["编辑标签", "编辑样式", "接口方向", "更改起点", "更改终点", "翻转方向", "断开此关联", "取消"], "左键管理动作");
     capture("FX-06");
     choose(modal, "取消");
     key(" ");

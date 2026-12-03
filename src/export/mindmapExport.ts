@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖工作区节点、连线样式、手写投影与卡片流布局。
+ * [INPUT]: 依赖工作区节点、连线几何与样式、手写投影和卡片流布局。
  * [OUTPUT]: 提供全图和分支图像导出，以及卡片流 PDF 入口。
- * [POS]: 在独立 SVG 中重建节点、连线和笔迹，并复用该图生成 PNG。
+ * [POS]: 按画布几何重建连线。用曲线边界扩展 SVG 视口，并复用该图生成 PNG。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice } from "obsidian";
@@ -10,6 +10,7 @@ import type { Edge, MindNode } from "../types";
 import { createModal } from "../utils/modal";
 import { createMindmapInkStroke, visibleMindmapInkLayers } from "../mindmap/handwritingSvg";
 import { applyEdgeArrowMarkers, resolveEdgeAppearance, resolveExportStroke } from "../mindmap/edgeStyle";
+import { computeEdgeGeometry, edgeGeometryBounds, type RectBox } from "../mindmap/edgeGeometry";
 import { projectBoundInk } from "../annot/penGeometry";
 import { buildCardFlowPdf } from "./cardFlow";
 
@@ -122,17 +123,23 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
 
   // 尽量读取界面内实际渲染的节点尺寸（脑图节点为内容自适应宽高），让导出与屏幕一致；
   // 若当前脑图未打开（DOM 中无 .ms-node），回退到固定尺寸。
-  const domSizes = new Map<string, { w: number; h: number }>();
+  const domRects = new Map<string, RectBox>();
   const domColors = new Map<string, string>();
   document.querySelectorAll<HTMLElement>(".ms-node").forEach((el) => {
     const id = el.getAttribute("data-id");
     if (id) {
-      domSizes.set(id, { w: el.offsetWidth || NODE_W, h: el.offsetHeight || NODE_H });
+      const { offsetLeft: x, offsetTop: y, offsetWidth: width, offsetHeight: height } = el;
+      if (!width || !height) return;
+      domRects.set(id, { x, y, width, height });
       if (el.style.backgroundColor) domColors.set(id, el.style.backgroundColor);
     }
   });
-  const sizeOf = (n: MindNode): { w: number; h: number } =>
-    domSizes.get(n.id) ?? { w: NODE_W, h: NODE_H };
+  const rectOf = (node: MindNode): RectBox => domRects.get(node.id)
+    ?? { x: node.x, y: node.y, width: NODE_W, height: NODE_H };
+  const sizeOf = (node: MindNode): { w: number; h: number } => {
+    const { width, height } = rectOf(node);
+    return { w: width, h: height };
+  };
   const inkLayers = visibleInk.map(layer => ({ ...layer, strokes: layer.strokes.map(stroke => {
     const node = stroke.focusNodeId ? all.find(item => item.id === stroke.focusNodeId) : stroke.targetCardId ? all.find(item => item.cardId === stroke.targetCardId) : undefined;
     const size = node && sizeOf(node), frame = node && size && (!stroke.targetCardId || stroke.targetCardId === node.cardId) ? { x: node.x, y: node.y, width: size.w, height: size.h } : undefined;
@@ -155,6 +162,31 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     minX = Math.min(minX, point.x - stroke.width); minY = Math.min(minY, point.y - stroke.width);
     maxX = Math.max(maxX, point.x + stroke.width); maxY = Math.max(maxY, point.y + stroke.width);
   }
+  const nodeMap = new Map(all.map(node => [node.id, node]));
+  const freeEdges = activeCanvas?.display?.hideLinks ? []
+    : plugin.store.edges.filter(({ from, to }) => nodeMap.has(from) && nodeMap.has(to));
+  const freeTargets = new Map<string, Set<string>>();
+  for (const { from, to } of freeEdges) {
+    if (!freeTargets.has(from)) freeTargets.set(from, new Set());
+    freeTargets.get(from)!.add(to);
+  }
+  const edges: { edge: Edge; free: boolean }[] = freeEdges.map(edge => ({ edge, free: true }));
+  for (const node of all) {
+    const from = node.parentId;
+    if (!from || !nodeMap.has(from) || freeTargets.get(from)?.has(node.id)) continue;
+    edges.push({ edge: { from, to: node.id, ...node.parentEdge }, free: false });
+  }
+  const edgeGeometries = edges.map(({ edge, free }) => {
+    const from = nodeMap.get(edge.from)!, to = nodeMap.get(edge.to)!;
+    const geometry = computeEdgeGeometry({
+      from: rectOf(from), to: rectOf(to), fromPort: edge.fromPort, toPort: edge.toPort,
+      reverseStructural: from.parentId === to.id,
+    });
+    const bounds = edgeGeometryBounds(geometry);
+    minX = Math.min(minX, bounds.minX); minY = Math.min(minY, bounds.minY);
+    maxX = Math.max(maxX, bounds.maxX); maxY = Math.max(maxY, bounds.maxY);
+    return { edge, free, from, to, geometry };
+  });
   const pad = 40;
   const x0 = minX - pad;
   const y0 = minY - pad;
@@ -179,34 +211,7 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   bg.setAttribute("fill", "#ffffff");
   svg.append(bg);
 
-  const nodeMap = new Map(all.map((n) => [n.id, n]));
-
-  const freeEdges = activeCanvas?.display?.hideLinks ? []
-    : plugin.store.edges.filter(({ from, to }) => nodeMap.has(from) && nodeMap.has(to));
-  const freeTargets = new Map<string, Set<string>>();
-  for (const { from, to } of freeEdges) {
-    if (!freeTargets.has(from)) freeTargets.set(from, new Set());
-    freeTargets.get(from)!.add(to);
-  }
-  const edges: { edge: Edge; free: boolean }[] = freeEdges.map(edge => ({ edge, free: true }));
-  for (const node of all) {
-    const from = node.parentId;
-    if (!from || !nodeMap.has(from) || freeTargets.get(from)?.has(node.id)) continue;
-    edges.push({ edge: { from, to: node.id, ...node.parentEdge }, free: false });
-  }
-  for (const { edge: e, free } of edges) {
-    const a = nodeMap.get(e.from);
-    const b = nodeMap.get(e.to);
-    if (!a || !b) continue;
-    const sa = sizeOf(a);
-    const sb = sizeOf(b);
-    // 子节点指向父节点时，交换两端使用的左右边缘。
-    const reverse = a.parentId === b.id;
-    const sx = a.x + (reverse ? 0 : sa.w);
-    const sy = a.y + sa.h / 2;
-    const tx = b.x + (reverse ? sb.w : 0);
-    const ty = b.y + sb.h / 2;
-    const dx = (reverse ? -1 : 1) * Math.max(50, Math.abs(tx - sx) / 2);
+  for (const { edge: e, free, from: a, to: b, geometry } of edgeGeometries) {
     const structural = b.parentId === a.id;
     const appearance = resolveEdgeAppearance({
       spec: e, structural, layout: b.layout || a.layout,
@@ -214,7 +219,7 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     });
     const stroke = resolveExportStroke(appearance.stroke, "#c4c4c4", document);
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`);
+    path.setAttribute("d", geometry.d);
     path.setAttribute("fill", "none");
     path.setAttribute("stroke", stroke);
     path.setAttribute("stroke-width", String(appearance.width));
@@ -230,8 +235,8 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     svg.append(path);
     if (e.label) {
       const t = document.createElementNS(SVG_NS, "text");
-      t.setAttribute("x", String((sx + tx) / 2));
-      t.setAttribute("y", String((sy + ty) / 2 - 4));
+      t.setAttribute("x", String(geometry.labelX));
+      t.setAttribute("y", String(geometry.labelY));
       t.setAttribute("text-anchor", "middle");
       t.setAttribute("font-size", "11");
       t.setAttribute("fill", "#888");

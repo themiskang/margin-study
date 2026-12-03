@@ -1,0 +1,501 @@
+/**
+ * [INPUT]: 依赖 Store、脑图渲染器、连线几何和图像及 Canvas 导出入口。
+ * [OUTPUT]: 提供 FX-01 至 FX-07 断言和浏览器场景。
+ * [POS]: 在 Chromium 中测量 SVG 并验证端口交互。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { TFile, notices } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+import { computeEdgeGeometry, edgeGeometryBounds, EDGE_PORT_CYCLE, nearestPort, portPoint, resolveEdgePorts,
+  type ConcreteEdgePort, type RectBox } from "__PROJECT__/src/mindmap/edgeGeometry";
+import { exportMindmapPng } from "__PROJECT__/src/export/mindmapExport";
+import { exportCanvas, importCanvas } from "__PROJECT__/src/canvas/canvasIo";
+import type { EdgeStyleSpec } from "__PROJECT__/src/types";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+document.documentElement.style.cssText = "--divider-color:#718096;--background-primary:#fff;--background-secondary:#f2f5f8;--text-normal:#17252a;--interactive-accent:#4151be;--text-on-accent:#fff";
+const menuStyle = document.createElement("style");
+menuStyle.textContent = "#test-menu{position:fixed;right:24px;bottom:44px;z-index:10;display:grid;gap:4px;padding:10px;background:white;border-radius:8px}";
+document.head.append(menuStyle);
+
+const report = window as any;
+const results: { name: string; passed: boolean; detail?: string; error?: string }[] = [];
+const scenes = new Map<string, { html: string; overlay: string; scroll: [number, number] }>();
+report.results = results;
+const modal = ".ms-modal";
+const menu = "#test-menu";
+const frame = () => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+const pathData = (path: Element) => path.getAttribute("d")!;
+const coordinates = (data: string) => (data.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+const ports = (spec?: EdgeStyleSpec) => [spec?.fromPort, spec?.toPort];
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}，期待 ${JSON.stringify(expected)}，实得 ${JSON.stringify(actual)}`);
+}
+
+function near(actual: number, expected: number, message: string, tolerance = 0.01): void {
+  assert(Math.abs(actual - expected) <= tolerance, `${message}，期待 ${expected}，实得 ${actual}`);
+}
+
+function element<T extends Element>(selector: string, root: ParentNode = document): T {
+  const found = root.querySelector<T>(selector);
+  assert(found, `缺少 ${selector}`);
+  return found;
+}
+
+const pane = () => element<HTMLElement>(".ms-mindmap", host);
+const node = (id: string) => element<HTMLElement>(`.ms-node[data-id="${id}"]`, host);
+const branch = () => element<SVGPathElement>('path[data-branch-node="child"]', host);
+const free = () => element<SVGPathElement>('path[data-link-from="child"][data-link-to="end"]', host);
+const reverse = () => element<SVGPathElement>('path[data-link-from="child"][data-link-to="parent"]', host);
+const handle = (end: "from" | "to") => element<SVGCircleElement>(`[data-edge-port-handle="${end}"]`, host);
+const hitPaths = () => [...host.querySelectorAll<SVGPathElement>("[data-edge-hit]")];
+const rect = (id: string): RectBox => {
+  const { offsetLeft: x, offsetTop: y, offsetWidth: width, offsetHeight: height } = node(id);
+  return { x, y, width, height };
+};
+
+function screen(element: SVGGraphicsElement, point: { x: number; y: number }): DOMPoint {
+  return new DOMPoint(point.x, point.y).matrixTransform(element.getScreenCTM()!);
+}
+
+function handleCenter(end: "from" | "to"): DOMPoint {
+  const circle = handle(end);
+  return screen(circle, { x: circle.cx.baseVal.value, y: circle.cy.baseVal.value });
+}
+
+function edgeAction(path: SVGPathElement, action: string): void {
+  const point = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+  const target = document.elementFromPoint(point.x, point.y);
+  assert(target === path || (target?.hasAttribute("data-edge-hit") && pathData(target) === pathData(path)),
+    `中点未命中对应连线 ${pathData(path)}，实得 ${target?.outerHTML.slice(0, 160)}`);
+  assert(!target.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y,
+  })), "连线未接管右键菜单");
+  choose(menu, action);
+}
+
+function choose(selector: string, label: string): void {
+  const button = [...element(selector).querySelectorAll("button")].find(item => item.textContent === label);
+  assert(button?.checkVisibility() && !button.disabled, `操作不可用：${label}`);
+  button.click();
+}
+
+function choosePort(end: "from" | "to", port: string): void {
+  const button = element<HTMLButtonElement>(`${modal} [data-edge-${end}-port="${port}"]`);
+  button.click();
+  equal(button.getAttribute("aria-pressed"), "true", "端口按钮选中态");
+}
+
+function select(path: SVGPathElement): void {
+  path.focus();
+  key("Enter");
+  choose(modal, "取消");
+}
+
+function pointer(target: EventTarget, type: string, point: { x: number; y: number }, pointerId = 1): void {
+  target.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId, pointerType: "mouse",
+    clientX: point.x, clientY: point.y, button: 0, buttons: type === "pointerup" ? 0 : 1,
+  }));
+}
+
+function key(key: string): void {
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
+function capture(name: string, overlay = ""): void {
+  scenes.set(name.toLowerCase(), {
+    html: host.innerHTML,
+    overlay: [...document.querySelectorAll("#test-menu,.ms-modal-bg")].map(item => item.outerHTML).join("") + overlay,
+    scroll: [pane().scrollLeft, pane().scrollTop],
+  });
+}
+
+report.showAcceptanceScene = (name: string) => {
+  const scene = scenes.get(name);
+  assert(scene, `缺少场景 ${name}`);
+  document.querySelectorAll("#test-menu,.ms-modal-bg,.export-preview").forEach(item => item.remove());
+  host.innerHTML = scene.html;
+  host.insertAdjacentHTML("afterend", scene.overlay);
+  pane().scrollTo(...scene.scroll);
+};
+
+async function fresh() {
+  const files = new Map<string, string>();
+  const app = { vault: {
+    configDir: ".obsidian",
+    getFiles: () => [...files.keys()].filter(path => path.endsWith(".canvas")).map(path => new TFile(path)),
+    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
+    read: async (file: TFile) => files.get(file.path),
+    create: async (path: string, data: string) => { files.set(path, data); return new TFile(path); },
+    modify: async (file: TFile, data: string) => { files.set(file.path, data); },
+    adapter: {
+      exists: async (path: string) => files.has(path),
+      mkdir: async (path: string) => { files.set(path, ""); },
+      read: async (path: string) => files.get(path),
+      write: async (path: string, data: string) => { files.set(path, data); },
+      remove: async (path: string) => { files.delete(path); },
+    },
+  } };
+  let disk = {};
+  const adapter = {
+    app,
+    loadData: async () => structuredClone(disk),
+    saveData: async (data: object) => { disk = structuredClone(data); },
+  };
+  const store = new Store(adapter as any);
+  await store.load();
+  store.createStudySet("FX-4");
+  const canvasId = store.activeCanvasId!;
+  for (const [id, title, x, y, parentId] of [
+    ["parent", "父节点", 60, 180, null],
+    ["child", "子节点", 370, 180, "parent"],
+    ["end", "关联目标", 760, 180, null],
+  ] as const) {
+    store.addCard({ id, title, front: title, type: "comment", docPath: "", tags: [], links: [], createdAt: "2026-12-03T00:00:00Z" });
+    store.addNode({ id, title, parentId, x, y, canvasId, cardId: id, collapsed: false });
+  }
+  store.updateParentEdge("child", { label: "结构标签" });
+  store.addEdge("child", "end", "关联标签");
+  const plugin = { app, store, refreshSidebar() {}, refreshMindmap() {} } as any;
+  const map = new MindmapRenderer(plugin);
+  map.mount(host);
+  await frame();
+
+  const snapshot = () => structuredClone({ nodes: store.nodes, edges: store.edges });
+  const revision = () => store.getLibraryHistoryState().revision;
+  const undo = async (before: ReturnType<typeof snapshot>, previous: number) => {
+    equal(revision(), previous + 1, "仅提交一次历史事务");
+    assert(store.undoLibraryChange(), "无法撤销");
+    equal(snapshot(), before, "一次撤销完整还原");
+    await frame();
+  };
+  const reload = async () => {
+    await store.flush();
+    const reopened = new Store(adapter as any);
+    await reopened.load();
+    return reopened;
+  };
+  return { store, plugin, files, map, snapshot, revision, undo, reload };
+}
+
+const freeSpec = (store: Store) => store.edges.find(edge => edge.from === "child" && edge.to === "end");
+const branchSpec = (store: Store) => store.getNode("child")?.parentEdge;
+
+function assertEndpoints(path: SVGPathElement, from: RectBox, to: RectBox, fromPort: ConcreteEdgePort, toPort: ConcreteEdgePort, showHandles = false) {
+  const start = portPoint(from, fromPort), end = portPoint(to, toPort);
+  const [sx, sy, , , , , tx, ty] = coordinates(pathData(path));
+  for (const [actual, expected] of [[sx, start.x], [sy, start.y], [tx, end.x], [ty, end.y]]) near(actual, expected, "路径端点");
+  assert(hitPaths().some(hit => pathData(hit) === pathData(path)), "热区和可见路径不一致");
+  if (showHandles) {
+    for (const [endpoint, port, point] of [["from", fromPort, start], ["to", toPort, end]] as const) {
+      const circle = handle(endpoint);
+      equal(circle.getAttribute("data-edge-port"), port, `${endpoint} 手柄方向`);
+      near(circle.cx.baseVal.value, point.x, `${endpoint} 手柄横坐标`);
+      near(circle.cy.baseVal.value, point.y, `${endpoint} 手柄纵坐标`);
+    }
+  }
+  const label = path.nextElementSibling;
+  if (label?.matches(".ms-edge-label")) {
+    const [, , firstX, firstY, secondX, secondY] = coordinates(pathData(path));
+    near(Number(label.getAttribute("x")), (sx + tx + 3 * (firstX + secondX)) / 8, "标签横坐标");
+    near(Number(label.getAttribute("y")), (sy + ty + 3 * (firstY + secondY)) / 8 - 4, "标签纵坐标");
+  }
+}
+
+async function download(plugin: any, label: string): Promise<Blob> {
+  const create = URL.createObjectURL;
+  const click = HTMLAnchorElement.prototype.click;
+  let blob: Blob | undefined;
+  HTMLAnchorElement.prototype.click = function () { assert(this.download.length > 0, "缺少导出文件名"); };
+  URL.createObjectURL = item => { blob = item as Blob; return create(item); };
+  try {
+    await exportMindmapPng(plugin);
+    choose(modal, label);
+    for (let tick = 0; tick < 90 && !blob; tick++) await frame();
+    assert(blob, "未生成导出文件");
+    return blob;
+  } finally {
+    URL.createObjectURL = create;
+    HTMLAnchorElement.prototype.click = click;
+  }
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
+  ["FX-01", async ({ store }) => {
+    const from = { x: 10, y: 90, width: 160, height: 60 };
+    const to = { x: 530, y: 90, width: 160, height: 60 };
+    equal(EDGE_PORT_CYCLE.map(port => portPoint(from, port)), [
+      { x: 170, y: 120 }, { x: 90, y: 150 }, { x: 10, y: 120 }, { x: 90, y: 90 },
+    ], "四向端口坐标");
+    for (const port of EDGE_PORT_CYCLE) {
+      const { x, y } = portPoint(from, port);
+      equal(nearestPort(from, x, y), port, "四向吸附");
+      for (const toPort of EDGE_PORT_CYCLE) {
+        equal(resolveEdgePorts(from, to, port, toPort), [port, toPort], "十六对手动方向");
+      }
+    }
+    equal(resolveEdgePorts(from, to), ["right", "left"], "仅水平分离");
+    equal(resolveEdgePorts(from, { ...to, x: 20, y: 250 }), ["bottom", "top"], "仅垂直分离");
+    equal(resolveEdgePorts(from, { ...to, x: -400, y: -350 }), ["top", "bottom"], "对角按中心距离选主轴");
+    equal(resolveEdgePorts(from, to, "bottom"), ["bottom", "left"], "固定起点时自动终点朝向锚点");
+    equal(resolveEdgePorts(from, to, "auto", "top"), ["right", "top"], "固定终点时自动起点朝向锚点");
+    const arch = computeEdgeGeometry({ from, to, fromPort: "top", toPort: "top" });
+    equal([arch.c1y, arch.c2y, arch.labelY, edgeGeometryBounds(arch).minY], [-90, -90, -49, -90], "拱形控制点及真实中点");
+    const vertical = computeEdgeGeometry({ from, to, fromPort: "top", toPort: "bottom" });
+    equal(vertical.labelY, (vertical.sy + vertical.ty) / 2 - 4, "对称曲线标签中点");
+    store.addEdge("child", "parent", "反向标签");
+    await frame();
+    const a = coordinates(pathData(branch())), b = coordinates(pathData(reverse()));
+    equal(b, [a[6], a[7], a[4], a[5], a[2], a[3], a[0], a[1]], "反向边精确逆序");
+    capture("FX-01");
+    return `四向锚点、16 组方向、拱形中点和 4 个反向控制点已核对，拱形标签 y=${arch.labelY}`;
+  }],
+  ["FX-02", async ({ store, snapshot, revision, undo, reload }) => {
+    const before = snapshot(), previous = revision();
+    edgeAction(branch(), "接口方向…");
+    choosePort("from", "bottom"); choosePort("to", "top");
+    capture("FX-02");
+    choose(modal, "取消");
+    equal([snapshot(), revision()], [before, previous], "取消零写入");
+    edgeAction(branch(), "接口方向…");
+    choosePort("from", "bottom"); choosePort("to", "top");
+    choose(modal, "应用接口");
+    assertEndpoints(branch(), rect("parent"), rect("child"), "bottom", "top");
+    equal(ports(branchSpec(await reload())), ["bottom", "top"], "结构线重载保留");
+    await undo(before, previous);
+    assert(store.redoLibraryChange(), "端口更改无法重做");
+    await frame();
+    assertEndpoints(branch(), rect("parent"), rect("child"), "bottom", "top");
+
+    const styleBefore = snapshot(), stylePrevious = revision();
+    edgeAction(free(), "编辑样式…");
+    choosePort("from", "left"); choosePort("to", "right");
+    choose(modal, "取消");
+    equal([snapshot(), revision()], [styleBefore, stylePrevious], "样式弹窗取消零写入");
+    edgeAction(free(), "编辑样式…");
+    choosePort("from", "left"); choosePort("to", "right");
+    choose(modal, "应用样式");
+    assertEndpoints(free(), rect("child"), rect("end"), "left", "right");
+    equal(ports(freeSpec(await reload())), ["left", "right"], "关联线重载保留");
+    await undo(styleBefore, stylePrevious);
+    store.updateEdge("child", "end", { fromPort: "top", toPort: "top", color: "#ef4444", arrow: "both", lineStyle: "dashed", width: 4 });
+    await frame();
+    const resetBefore = snapshot(), resetPrevious = revision();
+    edgeAction(free(), "接口方向…");
+    choose(modal, "重置为自动");
+    equal(freeSpec(store), { from: "child", to: "end", label: "关联标签", color: "#ef4444", lineStyle: "dashed", width: 4, arrow: "both" }, "重置保留样式和标签");
+    await undo(resetBefore, resetPrevious);
+    return "接口和样式弹窗取消零写入，应用、重置、撤重和重载保留均通过";
+  }],
+  ["FX-03", async ({ store, snapshot, revision, undo }) => {
+    equal(host.querySelectorAll("[data-edge-port-handle]").length, 0, "未选中无手柄");
+    select(free());
+    equal(host.querySelectorAll("[data-edge-port-handle]").length, 2, "选中显示两个手柄");
+    for (const end of ["from", "to"] as const) {
+      const center = handleCenter(end);
+      assert(document.elementFromPoint(center.x, center.y) === handle(end), `${end} 手柄圆心被遮挡`);
+      equal(handle(end).getAttribute("tabindex"), "0", "手柄可键盘聚焦");
+    }
+    const before = snapshot(), previous = revision(), initial = pathData(free());
+    const start = handleCenter("from");
+    const bottom = screen(handle("from"), portPoint(rect("child"), "bottom"));
+    pointer(handle("from"), "pointerdown", start);
+    pointer(window, "pointermove", bottom);
+    equal(host.querySelectorAll("[data-edge-port-guide]").length, 4, "拖拽显示四个参考点");
+    assertEndpoints(free(), rect("child"), rect("end"), "bottom", "left", true);
+    equal([snapshot(), revision()], [before, previous], "预览不写入");
+    capture("FX-03");
+    pointer(window, "pointercancel", bottom);
+    equal([snapshot(), revision(), pathData(free())], [before, previous, initial], "取消还原几何且不写入");
+    equal(host.querySelectorAll("[data-edge-port-guide]").length, 0, "取消移除参考点");
+    pointer(handle("from"), "pointerdown", handleCenter("from"));
+    pointer(window, "pointermove", bottom);
+    pointer(window, "pointerup", bottom);
+    equal(freeSpec(store)?.fromPort, "bottom", "松手提交吸附端口");
+    await undo(before, previous);
+    let center = handleCenter("from");
+    pointer(handle("from"), "pointerdown", center); pointer(window, "pointerup", center);
+    equal(freeSpec(store)?.fromPort, "bottom", "单击右端口切到下端口");
+    await undo(before, previous + 2);
+    for (const [activation, expected] of [["Enter", "bottom"], [" ", "left"], ["Enter", "top"], ["Enter", "right"]]) {
+      const old = snapshot(), rev = revision();
+      handle("from").focus(); key(activation);
+      equal(freeSpec(store)?.fromPort, expected, "Enter/Space 循环端口");
+      assert(document.activeElement === handle("from"), "更新后手柄丢失焦点");
+      await undo(old, rev);
+      assert(store.redoLibraryChange(), "手柄操作无法重做");
+      await frame();
+    }
+    key("Escape");
+    equal(host.querySelectorAll("[data-edge-port-handle]").length, 0, "Escape 清除手柄");
+    return "两个圆心真实命中，拖动四向吸附、取消零写入，单击、Enter 和 Space 均单次提交";
+  }],
+  ["FX-04", async ({ store }) => {
+    store.moveNode("parent", 60, 650);
+    await frame();
+    select(free());
+    const drag = async (x: number, y: number, fromPort: ConcreteEdgePort, toPort: ConcreteEdgePort, evidence?: string) => {
+      const target = node("end"), targetRect = rect("end");
+      const matrix = free().getScreenCTM()!;
+      const begin = screen(free(), { x: targetRect.x + targetRect.width / 2, y: targetRect.y + targetRect.height / 2 });
+      const finish = { x: begin.x + (x - targetRect.x) * matrix.a, y: begin.y + (y - targetRect.y) * matrix.d };
+      const path = free();
+      const hit = hitPaths().find(candidate => pathData(candidate) === pathData(path));
+      assert(hit, "缺少拖前热区");
+      pointer(target, "pointerdown", begin);
+      pointer(window, "pointermove", finish);
+      await frame();
+      assertEndpoints(free(), rect("child"), { ...targetRect, x, y }, fromPort, toPort, true);
+      equal(pathData(hit), pathData(path), "拖拽帧复用热区并同步轨迹");
+      equal(rect("end"), targetRect, "拖拽帧仅预览，尚未写入节点位置");
+      if (evidence) capture(evidence);
+      pointer(window, "pointerup", finish);
+      await frame();
+      assert(free() === path, "节点落位未复用路径");
+      assertEndpoints(free(), rect("child"), rect("end"), fromPort, toPort, true);
+      near(rect("end").x, x, "落位横坐标"); near(rect("end").y, y, "落位纵坐标");
+    };
+    store.updateEdge("child", "end", { fromPort: "top", toPort: "right" });
+    await frame();
+    await drag(370, 440, "top", "right");
+    await drag(740, 205, "top", "right");
+    equal(ports(freeSpec(store)), ["top", "right"], "拖拽不改手动端口");
+    store.updateEdge("child", "end", { fromPort: undefined, toPort: undefined });
+    await frame();
+    await drag(760, 180, "right", "left");
+    await drag(370, 450, "bottom", "top", "FX-04");
+    await drag(5, 180, "left", "right");
+    equal(ports(freeSpec(store)), [undefined, undefined], "自动端口不产生数据写入");
+    return "手动上→右跨象限固定，自动右→左、下→上、左→右，逐帧核对路径、热区、标签和手柄";
+  }],
+  ["FX-05", async ({ store, map }) => {
+    select(branch());
+    const layout = async (mode: "right" | "down", from: ConcreteEdgePort, to: ConcreteEdgePort) => {
+      store.settings.layout = mode;
+      (map as any).autoLayout();
+      map.render();
+      await frame();
+      assertEndpoints(branch(), rect("parent"), rect("child"), from, to, true);
+    };
+    await layout("right", "bottom", "top");
+    await layout("down", "right", "left");
+    store.updateParentEdge("child", { fromPort: "left", toPort: "bottom" });
+    await layout("right", "left", "bottom");
+    await layout("down", "left", "bottom");
+    equal(ports(branchSpec(store)), ["left", "bottom"], "重排保留手动值");
+    capture("FX-05");
+    return "两种排列自动切换上下与左右接口，手动左→下保持";
+  }],
+  ["FX-06", async ({ store, plugin }) => {
+    store.updateParentEdge("child", { fromPort: "bottom", toPort: "left" });
+    store.updateEdge("child", "end", { fromPort: "top", toPort: "top", color: "#ef4444", width: 5, arrow: "both" });
+    store.addEdge("child", "parent", "反向标签");
+    await frame();
+    const svgBlob = await download(plugin, "SVG 矢量");
+    const svg = new DOMParser().parseFromString(await svgBlob.text(), "image/svg+xml");
+    const exported = [
+      element('path[data-branch-node="child"]', svg),
+      element('path[data-link-from="child"][data-link-to="end"]', svg),
+      element('path[data-link-from="child"][data-link-to="parent"]', svg),
+    ];
+    equal(exported.map(pathData), [branch(), free(), reverse()].map(pathData), "SVG 与画布轨迹逐字一致");
+    const arch = exported[1], label = arch.nextElementSibling;
+    assert(arch.hasAttribute("marker-start") && arch.hasAttribute("marker-end") && label?.textContent === "关联标签", "导出丢失拱形两端箭头或标签");
+    const [minX, minY] = element("svg", svg).getAttribute("viewBox")!.split(" ").map(Number);
+    const [sx, sy, c1x, c1y, c2x, c2y, tx, ty] = coordinates(pathData(arch));
+    const peakX = (sx + tx + 3 * (c1x + c2x)) / 8, peakY = (sy + ty + 3 * (c1y + c2y)) / 8;
+    assert(peakY < Math.min(sy, ty) - 40, "示例拱形未越过旧留白");
+    assert(minY < Math.min(peakY, Number(label.getAttribute("y"))) - 10, "拱顶或标签被裁切");
+    const png = await download(plugin, "PNG 图片");
+    equal(png.type, "image/png", "PNG MIME");
+    equal([...new Uint8Array(await png.slice(0, 8).arrayBuffer())], [137, 80, 78, 71, 13, 10, 26, 10], "PNG 文件签名");
+    const bitmap = await createImageBitmap(png);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    const targetX = Math.round((peakX - minX) * 2), targetY = Math.round((peakY - minY) * 2);
+    const pixels = context.getImageData(targetX - 4, targetY - 4, 9, 9).data;
+    assert(pixels.some((value, index) => index % 4 === 0 && Math.abs(value - 243) <= 8
+      && Math.abs(pixels[index + 1] - 115) <= 8 && Math.abs(pixels[index + 2] - 115) <= 8), "PNG 拱顶缺少红色连线像素");
+    const preview = element("svg", svg).outerHTML.replace("<svg ", '<svg class="export-preview" style="position:fixed;left:5%;top:5%;max-width:90%;max-height:85%;border:1px solid #718096;background:white" ');
+    capture("FX-06", preview);
+    bitmap.close();
+    return `三条 SVG 路径逐字一致，拱顶 y=${peakY}，视口 y=${minY}，PNG 拱顶红色像素存在`;
+  }],
+  ["FX-07", async ({ store, plugin, files }) => {
+    store.updateParentEdge("child", { fromPort: "bottom", toPort: "left" });
+    store.updateEdge("child", "end", { fromPort: "top", toPort: "right" });
+    store.addEdge("child", "parent", "自动关联", { fromPort: "auto" });
+    await exportCanvas(plugin);
+    const path = [...files.keys()].find(name => name.endsWith(".canvas"))!;
+    const exported = JSON.parse(files.get(path)!);
+    const byLabel = (label: string) => exported.edges.find((edge: any) => edge.label === label);
+    equal([byLabel("关联标签").fromSide, byLabel("关联标签").toSide], ["top", "right"], "自由线端口写出");
+    equal([byLabel("结构标签").fromSide, byLabel("结构标签").toSide], ["bottom", "left"], "结构线端口写出");
+    assert(!("fromSide" in byLabel("自动关联")) && !("toSide" in byLabel("自动关联")), "自动或缺省端口应省略");
+    const importFile = async (name: string) => {
+      const count = notices.length;
+      await importCanvas(plugin);
+      const file = [...element(modal).querySelectorAll<HTMLElement>(".ms-canvas-item")].find(item => item.textContent === name);
+      assert(file, `导入列表缺少 ${name}`);
+      file.click();
+      for (let tick = 0; tick < 30 && notices.length === count; tick++) await frame();
+      assert(notices.slice(count).some(message => message.startsWith("已导入")), "Canvas 导入失败");
+    };
+    const imported = () => store.edges.filter(edge => edge.from !== "child" && edge.from !== "parent");
+    await importFile(path);
+    equal(imported().map(edge => [edge.label, ...ports(edge)]), [
+      ["关联标签", "top", "right"], ["自动关联", undefined, undefined], ["结构标签", "bottom", "left"],
+    ], "原文件重导恢复端口");
+    const importedCount = imported().length;
+    const cases = [["top", "right"], ["bottom", "left"], ["diagonal", 123], [123, "diagonal"], ["auto", "top"]];
+    files.set("foreign.canvas", JSON.stringify({
+      nodes: ["root", ...cases.map((_, index) => String(index))].map((id, index) => ({ id, type: "text", text: id, x: 25 * index, y: 0 })),
+      edges: cases.map(([fromSide, toSide], index) => ({ fromNode: "root", toNode: String(index), label: String(index), fromSide, toSide })),
+    }));
+    await importFile("foreign.canvas");
+    equal(imported().slice(importedCount).map(edge => ports(edge)), [
+      ["top", "right"], ["bottom", "left"], [undefined, undefined], [undefined, undefined], [undefined, "top"],
+    ], "合法四向完整往返，非法与 auto 输入滤除");
+    const preview = document.createElement("pre");
+    preview.className = "export-preview";
+    preview.style.cssText = "position:fixed;left:12%;top:35%;background:#fff;border:1px solid #718096;padding:12px";
+    preview.textContent = JSON.stringify(exported.edges, null, 2);
+    capture("FX-07", preview.outerHTML);
+    return "结构线与自由线的四向端口原文件往返，自动省略，非法字符串和数字安全过滤";
+  }],
+];
+
+(async () => {
+  for (const [name, check] of checks) {
+    const fixture = await fresh();
+    try {
+      results.push({ name, passed: true, detail: await check(fixture) });
+    } catch (error) {
+      results.push({ name, passed: false, error: (error as Error).stack });
+      capture(name);
+    } finally {
+      document.querySelector(menu)?.remove();
+      for (const button of document.querySelectorAll<HTMLButtonElement>(".ms-modal button")) {
+        if (button.textContent === "取消") button.click();
+      }
+      fixture.map.destroy();
+      await fixture.store.flush();
+      host.replaceChildren();
+    }
+  }
+  report.acceptanceScenes = [...scenes.keys()];
+  report.showAcceptanceScene(report.acceptanceScenes[0]);
+})().catch(error => { report.fatal = error.stack || String(error); })
+  .finally(() => { report.done = true; });
