@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖脑图数据、卡片操作、手写控制器、宿主界面和落位计算。
  * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增、视口锚点与实时尺寸读取。
- * [POS]: 独立订阅数据域版本，合并重绘与滚轮缩放。批量挂载和测量节点，保留拖拽、选区和连线操作。
+ * [POS]: 批量挂载和测量节点。互斥管理节点与连线选区。可见连线层覆盖热区层。拖拽同步更新两层与标签。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -50,7 +50,30 @@ const WHEEL_LINE_HEIGHT_CSS_PX = 16;
 const VIEW_OVERSCROLL_RATIO = 4;
 const MIN_VIEW_OVERSCROLL_CSS = 240;
 const VIEW_INITIAL_INSET_CSS = 52;
+const EDGE_TARGET = '[data-edge-hit="true"],[data-link-edge="true"],[data-branch-node]';
+const MODAL_SELECTOR = ".ms-modal-bg,.modal-container,[aria-modal=true]";
+type EdgeRef = Pick<Edge, "from" | "to"> & { kind: "structural" | "free" };
+type EdgeAnchors = { sx: number; sy: number; tx: number; ty: number; direction: number };
+interface RenderedEdgeEntry {
+  ref: EdgeRef;
+  path: SVGElement;
+  hitPath: SVGElement;
+  label?: SVGElement;
+  baseStroke: string;
+  baseWidth: number;
+  baseOpacity: string;
+}
+type EdgeAction = { title: string; run: () => void };
 type PinchStep = { x: number; y: number; factor: number };
+
+function edgeKey({ from, to }: Pick<Edge, "from" | "to">): string {
+  return `${from}->${to}`;
+}
+
+function edgePathData({ sx, sy, tx, ty, direction }: EdgeAnchors): string {
+  const curve = direction * Math.max(50, Math.abs(tx - sx) / 2);
+  return `M ${sx} ${sy} C ${sx + curve} ${sy}, ${tx - curve} ${ty}, ${tx} ${ty}`;
+}
 const NODE_DROP_LABEL = {
   reparent: "设为子节点",
   merge: "合并到此卡",
@@ -149,8 +172,10 @@ export class MindmapRenderer {
   private canvasWrap: HTMLElement | null = null;
   private scrollEl: HTMLElement | null = null;
   private svg: SVGElement | null = null;
+  private edgeHitLayer: SVGElement | null = null;
   private nodeEls = new Map<string, HTMLElement>();
-  private edgeEls = new Map<string, { path: SVGElement; label?: SVGElement }>();
+  private edgeEls = new Map<string, RenderedEdgeEntry>();
+  private selectedEdge: EdgeRef | null = null;
   private connectMode = false;
   private pendingFrom: string | null = null;
   private finishConnectDrag: (() => void) | null = null;
@@ -259,11 +284,17 @@ export class MindmapRenderer {
         }
         if (event.defaultPrevented || event.isComposing || this.handwritingMode !== "off") return;
         const target = event.target;
-        if (!(target instanceof HTMLElement) || target.isContentEditable
+        if (!(target instanceof Element) || (target instanceof HTMLElement && target.isContentEditable)
           || target.closest("input,textarea,select,[role=textbox]")
           || !this.scrollEl?.contains(target)
-          || target.ownerDocument.querySelector(".ms-modal-bg,.modal-container,[aria-modal=true]")) return;
-        if ((event.key === "Tab" || event.key === "Enter") && !this.connectMode && this.selectedIds.size === 1
+          || target.ownerDocument.querySelector(MODAL_SELECTOR)) return;
+        if (event.key === "Escape" && this.selectedEdge) {
+          event.preventDefault(); event.stopPropagation();
+          this.selectEdge(null);
+          return;
+        }
+        const edgeTarget = target.matches(EDGE_TARGET);
+        if ((event.key === "Tab" || event.key === "Enter") && !edgeTarget && !this.connectMode && this.selectedIds.size === 1
           && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !target.closest("button,a")) {
           const node = this.selectedNodes()[0];
           if (!node) return;
@@ -275,7 +306,14 @@ export class MindmapRenderer {
         if (!isDeleteShortcut(event)) return;
         const focusedNode = target.closest<HTMLElement>(".ms-node[data-id]")?.dataset.id;
         if (focusedNode && !this.selectedIds.has(focusedNode)) this.selectSingle(focusedNode);
-        if (!this.selectedIds.size) return;
+        const edge = this.selectedEdge ?? (edgeTarget
+          ? [...this.edgeEls.values()].find(entry => entry.path === target)?.ref : undefined);
+        if (!this.selectedIds.size && edge) {
+          event.preventDefault(); event.stopPropagation();
+          this.disconnectEdge(edge);
+          return;
+        }
+        if (!this.selectedIds.size || edgeTarget) return;
         event.preventDefault(); event.stopPropagation();
         this.deleteSelectedNodes();
       });
@@ -298,11 +336,14 @@ export class MindmapRenderer {
         class: "ms-mindmap-world",
         style: "position:absolute;left:0;top:0;width:2000px;height:1400px;transform-origin:0 0",
       });
-      this.svg = svgEl("svg", {
+      const svg = svgEl("svg", {
         class: "ms-mindmap-svg",
         style: "position:absolute;inset:0;overflow:visible;pointer-events:none",
       });
-      this.world.append(this.svg);
+      this.edgeHitLayer = svgEl("g", {});
+      this.svg = svgEl("g", {});
+      svg.append(this.edgeHitLayer, this.svg);
+      this.world.append(svg);
       this.canvasWrap.append(this.world);
       this.scrollEl.append(this.canvasWrap);
       this.root.append(this.scrollEl);
@@ -439,8 +480,10 @@ export class MindmapRenderer {
     this.canvasWrap = null;
     this.scrollEl = null;
     this.svg = null;
+    this.edgeHitLayer = null;
     this.nodeEls.clear();
     this.edgeEls.clear();
+    this.selectedEdge = null;
   }
 
   dispose(): void { this.destroy(); }
@@ -1208,6 +1251,7 @@ export class MindmapRenderer {
   }
 
   private setMultiSelect(enabled: boolean): void {
+    if (enabled) this.selectEdge(null);
     if (enabled) this.setHandwritingMode("off");
     this.selectionSource = "direct";
     this.multiSelect = enabled;
@@ -1363,8 +1407,9 @@ export class MindmapRenderer {
 
   private onCanvasPointerDown(e: PointerEvent): void {
     if (this.handwritingMode !== "off") return;
-    if ((e.target as Element).closest('[data-link-edge="true"]')) return;
+    if ((e.target as Element).closest(EDGE_TARGET)) return;
     if ((e.target as HTMLElement).closest(".ms-node")) return;
+    if (this.selectedEdge) this.selectEdge(null);
     if (this.connectMode) return;
     if (this.finishCanvasPan) return;
     if (!this.multiSelect && !e.ctrlKey && !e.metaKey && !e.shiftKey) this.clearSelection();
@@ -1598,7 +1643,7 @@ export class MindmapRenderer {
       workspace?.hasAttribute("data-recall-mask-body"), workspace?.hasAttribute("data-recall-mask-emphasis-images")]);
   }
 
-  private selectionKey(): string { return JSON.stringify([...this.selectedIds]); }
+  private selectionKey(): string { return JSON.stringify([[...this.selectedIds], this.selectedEdge]); }
 
   requestRender(force = true): void {
     if (!force && this.renderedNodesRevision === this.plugin.store.nodesRevision
@@ -1615,7 +1660,7 @@ export class MindmapRenderer {
     if (this.scrollEl) this.scrollEl.dataset.handwritingBackground = display?.handwritingBackground ?? "plain";
     this.root?.classList.toggle("ms-map-hide-links", !!display?.hideLinks);
     const recallActive=this.isRecallHierarchyActive();if(this.wasRecallActive&&!recallActive){this.revealedIds.clear();this.layeredOpenIds.clear();}this.wasRecallActive=recallActive;
-    if (canvasId !== this.renderedCanvasId) { this.revealedIds.clear(); this.layeredOpenIds.clear(); this.revealedImageMasks.clear(); this.revealedEmphasis.clear(); this.recallCollapsed.clear(); this.transientVisibleIds.clear(); this.renderedCanvasId = canvasId; }
+    if (canvasId !== this.renderedCanvasId) { this.selectedEdge = null; this.revealedIds.clear(); this.layeredOpenIds.clear(); this.revealedImageMasks.clear(); this.revealedEmphasis.clear(); this.recallCollapsed.clear(); this.transientVisibleIds.clear(); this.renderedCanvasId = canvasId; }
     if (this.currentCanvas()?.singlePeek && this.revealedIds.size > 1) this.revealedIds.clear();
     const scope = new Set(this.scopedNodes().filter((node) => !this.isGroupedMember(node)).map((node) => node.id));
     this.selectedIds = new Set([...this.selectedIds].filter((id) => scope.has(id)));
@@ -1647,6 +1692,8 @@ export class MindmapRenderer {
     this.baseW = Math.max(maxX + 200, (inkExtent?.right ?? 0) + 120);
     this.baseH = Math.max(maxY + 200, (inkExtent?.bottom ?? 0) + 120);
     this.drawEdges(nodes);
+    if (this.selectedEdge && !this.getRenderedEdge(this.selectedEdge)) this.selectedEdge = null;
+    this.applyEdgeSelectionVisuals();
     this.applyView();
     this.handwriting?.render();
     this.updateNodeToolbar();
@@ -1933,8 +1980,8 @@ export class MindmapRenderer {
     this.dragged = false;
     const pointerId = e.pointerId, startX = e.clientX, startY = e.clientY;
     const dragScale = this.viewScale, ox = n.x, oy = n.y;
-    const dragEdges = [...this.edgeEls].flatMap(([key, entry]) => {
-      const [from, to] = key.split("->");
+    const dragEdges = [...this.edgeEls.values()].flatMap(entry => {
+      const { from, to } = entry.ref;
       if (from !== n.id && to !== n.id) return [];
       const a = this.nodeEls.get(from), b = this.nodeEls.get(to);
       if (!a || !b) return [];
@@ -1993,9 +2040,7 @@ export class MindmapRenderer {
           const dx = nextX - ox, dy = nextY - oy;
           const sx = edge.sx + (edge.from === n.id ? dx : 0), sy = edge.sy + (edge.from === n.id ? dy : 0);
           const tx = edge.tx + (edge.to === n.id ? dx : 0), ty = edge.ty + (edge.to === n.id ? dy : 0);
-          const curve = edge.direction * Math.max(50, Math.abs(tx - sx) / 2);
-          edge.entry.path.setAttribute("d", `M ${sx} ${sy} C ${sx + curve} ${sy}, ${tx - curve} ${ty}, ${tx} ${ty}`);
-          if (edge.entry.label) { edge.entry.label.setAttribute("x", String((sx + tx) / 2)); edge.entry.label.setAttribute("y", String((sy + ty) / 2 - 4)); }
+          this.updateEdgeGeometry(edge.entry, { sx, sy, tx, ty, direction: edge.direction });
         }
       });
     };
@@ -2047,7 +2092,14 @@ export class MindmapRenderer {
       children.set(node.parentId, siblings);
     }
     const branch = [root];
-    for (const node of branch) branch.push(...children.get(node.id) ?? []);
+    const seen = new Set([root.id]);
+    for (const node of branch) {
+      for (const child of children.get(node.id) ?? []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        branch.push(child);
+      }
+    }
     return branch;
   }
 
@@ -2152,6 +2204,7 @@ export class MindmapRenderer {
   }
 
   private clearSelection(): void {
+    this.selectEdge(null);
     this.selectedIds.clear();
     this.applySelectionClasses();
   }
@@ -2365,6 +2418,7 @@ export class MindmapRenderer {
   }
 
   private selectSingle(id: string, source: "direct" | "linked" = "direct"): void {
+    this.selectEdge(null);
     this.selectionSource = source;
     this.selectedIds.clear();
     this.selectedIds.add(id);
@@ -2372,6 +2426,7 @@ export class MindmapRenderer {
   }
 
   private toggleSelect(id: string): void {
+    this.selectEdge(null);
     this.selectionSource = "direct";
     if (this.selectedIds.has(id)) this.selectedIds.delete(id);
     else this.selectedIds.add(id);
@@ -2392,43 +2447,72 @@ export class MindmapRenderer {
     return this.scopedNodes().filter((n) => this.selectedIds.has(n.id)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
 
-  private makeEdgePath(e: Edge, a: HTMLElement, b: HTMLElement, movedId?: string, dxMove = 0, dyMove = 0): { path: SVGElement; label?: SVGElement } {
-    const anchors = this.edgeAnchors(e.from, e.to, a, b);
-    const sx = anchors.sx + (e.from === movedId ? dxMove : 0);
-    const sy = anchors.sy + (e.from === movedId ? dyMove : 0);
-    const tx = anchors.tx + (e.to === movedId ? dxMove : 0);
-    const ty = anchors.ty + (e.to === movedId ? dyMove : 0);
-    const dx = anchors.direction * Math.max(50, Math.abs(tx - sx) / 2);
-    // 连线颜色跟随子节点背景色；无色则用 divider
-    const target = this.plugin.store.getNode(e.to), source = this.plugin.store.getNode(e.from);
-    const structural = target?.parentId === e.from;
-    const explicit = this.plugin.store.edges.some(edge => edge.from === e.from && edge.to === e.to);
-    const style = structural ? target?.layout || source?.layout : undefined;
-    const appearance = style ? BRANCH_APPEARANCE[style] : undefined;
-    const stroke = appearance?.color || b.style.backgroundColor || "var(--divider-color)";
-    const path = svgEl("path", {
-      d: `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`,
-      fill: "none",
-      stroke,
-      "stroke-width": appearance?.width ?? 2.5,
-      "stroke-opacity": "0.75",
-      ...(structural ? { "data-branch-node": e.to, "data-branch-style": style ?? "default" } : {}),
-      ...(explicit ? { "data-link-edge": "true", "data-link-from": e.from, "data-link-to": e.to } : {}),
-      ...(appearance?.dash ? { "stroke-dasharray": appearance.dash } : {}),
-    });
-    let label: SVGElement | undefined;
-    if (e.label) {
-      label = svgEl("text", {
-        x: (sx + tx) / 2,
-        y: (sy + ty) / 2 - 4,
-        class: "ms-edge-label",
-      });
-      label.textContent = e.label;
-    }
-    return { path, label };
+  private getRenderedEdge(ref: EdgeRef): RenderedEdgeEntry | undefined {
+    const entry = this.edgeEls.get(edgeKey(ref));
+    return entry?.ref.kind === ref.kind ? entry : undefined;
   }
 
-  private edgeAnchors(from: string, to: string, a: HTMLElement, b: HTMLElement) {
+  private selectEdge(ref: EdgeRef | null, focusPath = false): void {
+    const previous = this.selectedEdge && this.getRenderedEdge(this.selectedEdge);
+    this.selectedEdge = ref;
+    if (ref && (this.multiSelect || this.selectedIds.size)) {
+      this.multiSelect = false;
+      this.selectedIds.clear();
+      this.applySelectionClasses();
+    }
+    this.renderedSelectionKey = this.selectionKey();
+    if (ref || previous) this.applyEdgeSelectionVisuals();
+    if (ref && focusPath) this.getRenderedEdge(ref)?.path.focus({ preventScroll: true });
+    if (!ref && previous && previous.path.ownerDocument.activeElement === previous.path) {
+      this.scrollEl?.focus({ preventScroll: true });
+    }
+  }
+
+  private applyEdgeSelectionVisuals(): void {
+    const selected = this.selectedEdge && this.getRenderedEdge(this.selectedEdge);
+    for (const entry of this.edgeEls.values()) {
+      const isSelected = entry === selected;
+      const { path } = entry;
+      if (path.hasAttribute("data-edge-selected") === isSelected) continue;
+      if (isSelected) path.setAttribute("data-edge-selected", "true");
+      else path.removeAttribute("data-edge-selected");
+      path.setAttribute("stroke", isSelected ? "var(--ms-map-selection)" : entry.baseStroke);
+      path.setAttribute("stroke-width", String(isSelected ? Math.max(entry.baseWidth + 1.5, 4) : entry.baseWidth));
+      path.setAttribute("stroke-opacity", isSelected ? "1" : entry.baseOpacity);
+      path.style.filter = isSelected ? "drop-shadow(0 0 3px var(--ms-map-selection))" : "";
+    }
+  }
+
+  private makeEdgePath(ref: EdgeRef, labelText: string | undefined, a: HTMLElement, b: HTMLElement): RenderedEdgeEntry {
+    const { from, to, kind } = ref;
+    // 旧库的显式父子重边沿用原分支样式和识别属性。
+    const target = this.plugin.store.getNode(to), source = this.plugin.store.getNode(from);
+    const structural = target?.parentId === from;
+    const style = structural ? target?.layout || source?.layout : undefined;
+    const appearance = style ? BRANCH_APPEARANCE[style] : undefined;
+    const baseStroke = appearance?.color || b.style.backgroundColor || "var(--divider-color)";
+    const baseWidth = appearance?.width ?? 2.5;
+    const baseOpacity = "0.75";
+    const path = svgEl("path", {
+      fill: "none", stroke: baseStroke, "stroke-width": baseWidth, "stroke-opacity": baseOpacity,
+      "pointer-events": "stroke", cursor: "pointer", tabindex: 0, role: "button",
+      "aria-label": kind === "free" ? "管理此关联线" : "管理此连接线",
+      ...(structural ? { "data-branch-node": to, "data-branch-style": style ?? "default" } : {}),
+      ...(kind === "free" ? { "data-link-edge": "true", "data-link-from": from, "data-link-to": to } : {}),
+      ...(appearance?.dash ? { "stroke-dasharray": appearance.dash } : {}),
+    });
+    const hitPath = svgEl("path", {
+      fill: "none", stroke: "transparent", "stroke-width": 14, "pointer-events": "stroke",
+      cursor: "pointer", "data-edge-hit": "true", "aria-hidden": "true",
+    });
+    const label = labelText ? svgEl("text", { class: "ms-edge-label", "pointer-events": "none" }) : undefined;
+    if (label) label.textContent = labelText ?? "";
+    const entry = { ref, path, hitPath, label, baseStroke, baseWidth, baseOpacity };
+    this.updateEdgeGeometry(entry, this.edgeAnchors(from, to, a, b));
+    return entry;
+  }
+
+  private edgeAnchors(from: string, to: string, a: HTMLElement, b: HTMLElement): EdgeAnchors {
     // 子节点指向父节点的已有关系沿结构线反向绘制，保留标签与原方向。
     const reverse = this.plugin.store.getNode(from)?.parentId === to;
     return {
@@ -2440,62 +2524,244 @@ export class MindmapRenderer {
     };
   }
 
-  private drawEdges(nodes: MindNode[]): void {
-    if (!this.svg) return;
-    const fragment = this.svg.ownerDocument.createDocumentFragment();
-    this.edgeEls.clear();
-    const ids = new Set(nodes.map((node) => node.id));
-    const edges = this.plugin.store.edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to));
-    for (const node of nodes) {
-      if (node.parentId && ids.has(node.parentId) && !edges.some((edge) => edge.from === node.parentId && edge.to === node.id)) {
-        edges.push({ from: node.parentId, to: node.id });
-      }
+  private updateEdgeGeometry(entry: RenderedEdgeEntry, anchors: EdgeAnchors): void {
+    const d = edgePathData(anchors);
+    entry.path.setAttribute("d", d);
+    entry.hitPath.setAttribute("d", d);
+    if (entry.label) {
+      entry.label.setAttribute("x", String((anchors.sx + anchors.tx) / 2));
+      entry.label.setAttribute("y", String((anchors.sy + anchors.ty) / 2 - 4));
     }
-    for (const e of edges) {
-      if (this.currentCanvas()?.display?.hideLinks && this.plugin.store.getNode(e.to)?.parentId !== e.from) continue;
-      const a = this.nodeEls.get(e.from);
-      const b = this.nodeEls.get(e.to);
-      if (!a || !b) continue;
-      const explicit = this.plugin.store.edges.some(edge => edge.from === e.from && edge.to === e.to);
-      const stored = explicit ? this.plugin.store.edges.find(edge => edge.from === e.from && edge.to === e.to) : undefined;
-      const { path, label } = this.makeEdgePath(e, a, b);
-      if (explicit && (!this.currentCanvas()?.display?.hideLinks || this.plugin.store.getNode(e.to)?.parentId !== e.from)) {
-        path.setAttribute("pointer-events", "stroke"); path.setAttribute("tabindex", "0"); path.setAttribute("role", "button"); path.setAttribute("aria-label", "管理此关联线");
-        const manage = (event: Event) => { event.stopPropagation(); if (stored) this.manageEdge(stored); };
-        path.addEventListener("click", manage); path.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); manage(event); } });
-      }
-      fragment.append(path);
-      if (label) fragment.append(label);
-      this.edgeEls.set(`${e.from}->${e.to}`, { path, label });
-    }
-    this.svg.replaceChildren(fragment);
   }
 
-  private manageEdge(edge: Edge): void {
-    const { modal, close } = createModal("关联线");
-    const source = this.plugin.store.getNode(edge.from), target = this.plugin.store.getNode(edge.to);
-    modal.append(el("p", { text: `${source ? nodeContent(this.plugin.store, source).title : edge.from} → ${target ? nodeContent(this.plugin.store, target).title : edge.to}` }));
-    if (source?.parentId === edge.to || target?.parentId === edge.from) modal.append(el("p", { class: "ms-muted", text: "这是额外关联，断开后父子结构线仍会保留。" }));
-    const remove = el("button", { type: "button", class: "ms-btn", text: "断开此关联" });
-    remove.addEventListener("click", () => { if (this.plugin.store.disconnectNodes(edge.from, edge.to)) { this.render(); this.plugin.refreshSidebar(); } close(); });
-    const cancel = el("button", { type: "button", class: "ms-btn", text: "取消" }); cancel.addEventListener("click", close); modal.append(remove, cancel);
+  private drawEdges(nodes: MindNode[]): void {
+    if (!this.svg || !this.edgeHitLayer) return;
+    const visible = this.svg.ownerDocument.createDocumentFragment();
+    const hitAreas = this.svg.ownerDocument.createDocumentFragment();
+    this.edgeEls.clear();
+    const ids = new Set(nodes.map(node => node.id));
+    const edges = new Map<string, { ref: EdgeRef; label?: string }>();
+    if (!this.currentCanvas()?.display?.hideLinks) {
+      for (const { from, to, label } of this.plugin.store.edges) {
+        if (ids.has(from) && ids.has(to)) edges.set(edgeKey({ from, to }), { ref: { kind: "free", from, to }, label });
+      }
+    }
+    for (const node of nodes) {
+      if (!node.parentId || !ids.has(node.parentId)) continue;
+      const ref: EdgeRef = { kind: "structural", from: node.parentId, to: node.id };
+      const key = edgeKey(ref);
+      if (!edges.has(key)) edges.set(key, { ref, label: node.parentEdge?.label });
+    }
+    for (const [key, { ref, label }] of edges) {
+      const a = this.nodeEls.get(ref.from), b = this.nodeEls.get(ref.to);
+      if (!a || !b) continue;
+      const entry = this.makeEdgePath(ref, label, a, b);
+      this.bindEdgeEvents(entry);
+      hitAreas.append(entry.hitPath);
+      visible.append(entry.path);
+      if (entry.label) visible.append(entry.label);
+      this.edgeEls.set(key, entry);
+    }
+    // 所有可见路径先于透明热区命中，重叠时仍可点击细线中线。
+    this.edgeHitLayer.replaceChildren(hitAreas);
+    this.svg.replaceChildren(visible);
+  }
+
+  private bindEdgeEvents({ ref, path, hitPath }: RenderedEdgeEntry): void {
+    const openManager = () => {
+      if (ref.kind === "free") this.manageEdge(ref);
+      else this.manageStructuralEdge(ref);
+    };
+    for (const target of [hitPath, path]) {
+      target.addEventListener("click", event => {
+        event.stopPropagation();
+        if (this.handwritingMode !== "off") return;
+        this.selectEdge(ref, ref.kind === "structural");
+        if (ref.kind === "free" && !path.ownerDocument.querySelector(MODAL_SELECTOR)) openManager();
+      });
+      target.addEventListener("dblclick", event => {
+        event.stopPropagation();
+        if (this.handwritingMode !== "off" || ref.kind === "free") return;
+        this.selectEdge(ref);
+        openManager();
+      });
+      target.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.handwritingMode !== "off") return;
+        this.selectEdge(ref, true);
+        const menu = new Menu();
+        trackCardActionMenu(menu);
+        for (const { title, run } of this.edgeActions(ref)) {
+          menu.addItem(item => item.setTitle(title).onClick(run));
+        }
+        menu.showAtMouseEvent(event);
+      });
+    }
+    path.addEventListener("keydown", event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (this.handwritingMode !== "off" || event.defaultPrevented || event.isComposing
+        || path.ownerDocument.querySelector(MODAL_SELECTOR)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      this.selectEdge(ref);
+      openManager();
+    });
+    path.addEventListener("focus", () => {
+      if (path.matches(":focus-visible")) path.style.stroke = "var(--ms-map-selection)";
+    });
+    path.addEventListener("blur", () => { path.style.stroke = ""; });
+  }
+
+  private edgeActions(ref: EdgeRef): EdgeAction[] {
+    if (ref.kind === "structural") return [
+      { title: "断开连线（变为游离节点）", run: () => this.disconnectEdge(ref) },
+      { title: "转为自由关联线", run: () => {
+        if (this.plugin.store.getNode(ref.to)?.parentId === ref.from && this.plugin.store.convertParentEdgeToFreeEdge(ref.to)) {
+          this.finishEdgeEdit({ ...ref, kind: "free" });
+        }
+      } },
+      { title: "更改父节点…", run: () => this.pickEdgeNode(ref, "parent") },
+      { title: "编辑标签…", run: () => this.editEdgeLabel(ref) },
+    ];
+    return [
+      { title: "编辑标签…", run: () => this.editEdgeLabel(ref) },
+      { title: "更改起点…", run: () => this.pickEdgeNode(ref, "from") },
+      { title: "更改终点…", run: () => this.pickEdgeNode(ref, "to") },
+      { title: "翻转方向", run: () => {
+        const edge = this.findStoredEdge(ref);
+        if (edge) this.updateFreeEdge(ref, {
+          nextFrom: ref.to, nextTo: ref.from, fromPort: edge.toPort, toPort: edge.fromPort,
+        });
+      } },
+      { title: "断开此关联", run: () => this.disconnectEdge(ref) },
+    ];
+  }
+
+  private findStoredEdge(ref: EdgeRef): Edge | undefined {
+    return this.plugin.store.edges.find(edge => edge.from === ref.from && edge.to === ref.to);
+  }
+
+  private disconnectEdge(ref: EdgeRef): void {
+    const store = this.plugin.store;
+    const disconnected = ref.kind === "free" ? store.disconnectNodes(ref.from, ref.to)
+      : store.getNode(ref.to)?.parentId === ref.from && store.detachParentEdge(ref.to);
+    if (disconnected) this.finishEdgeEdit(null);
+  }
+
+  private finishEdgeEdit(ref: EdgeRef | null): void {
+    this.selectedEdge = ref;
+    this.render();
+    this.plugin.refreshSidebar();
+    const path = ref && this.getRenderedEdge(ref)?.path;
+    (path || this.scrollEl)?.focus({ preventScroll: true });
+  }
+
+  private updateFreeEdge(ref: EdgeRef, patch: Pick<Edge, "label" | "fromPort" | "toPort"> & { nextFrom?: string; nextTo?: string }): void {
+    try {
+      if (this.plugin.store.updateEdge(ref.from, ref.to, patch)) {
+        this.finishEdgeEdit({ kind: "free", from: patch.nextFrom ?? ref.from, to: patch.nextTo ?? ref.to });
+      }
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private editEdgeLabel(ref: EdgeRef): void {
+    const store = this.plugin.store;
+    const initial = ref.kind === "free" ? this.findStoredEdge(ref)?.label : store.getNode(ref.to)?.parentEdge?.label;
+    openTextModal({
+      title: "编辑连线标签",
+      initial: initial ?? "",
+      onOk: value => {
+        const label = value.trim() || undefined;
+        if (ref.kind === "free") this.updateFreeEdge(ref, { label });
+        else if (store.getNode(ref.to)?.parentId === ref.from && store.updateParentEdge(ref.to, { label })) this.finishEdgeEdit(ref);
+      },
+    });
+  }
+
+  private pickEdgeNode(ref: EdgeRef, endpoint: "parent" | "from" | "to"): void {
+    const store = this.plugin.store;
+    const child = store.getNode(ref.to);
+    if (!child) return;
+    const parent = endpoint === "parent";
+    const title = parent ? "更改父节点" : endpoint === "from" ? "更改起点" : "更改终点";
+    const excluded = new Set([ref.from, ref.to]);
+    if (parent) for (const node of this.draggedBranch(child)) excluded.add(node.id);
+    else for (const edge of store.edges) {
+      if (endpoint === "from" && edge.to === ref.to) excluded.add(edge.from);
+      if (endpoint === "to" && edge.from === ref.from) excluded.add(edge.to);
+    }
+    const candidates = this.scopedNodes().filter(node => node.canvasId === child.canvasId && !excluded.has(node.id));
+    if (!candidates.length) {
+      new Notice(parent ? "没有可改接的其他父节点" : "没有可改接的其他节点");
+      return;
+    }
+    const { modal, close } = createModal(title, () => this.getRenderedEdge(ref)?.path.focus({ preventScroll: true }));
+    const list = el("div", { style: "max-height:50vh;overflow:auto" });
+    for (const candidate of candidates) {
+      const button = el("button", { type: "button", class: "ms-native-menu-row", text: nodeContent(store, candidate).title || "未命名节点" });
+      button.addEventListener("click", () => {
+        close();
+        if (!parent) {
+          this.updateFreeEdge(ref, endpoint === "from" ? { nextFrom: candidate.id } : { nextTo: candidate.id });
+          return;
+        }
+        try {
+          if (store.getNode(ref.to)?.parentId !== ref.from) return;
+          store.reparentNode(ref.to, candidate.id);
+          this.finishEdgeEdit({ ...ref, from: candidate.id });
+        } catch (error) {
+          new Notice(error instanceof Error ? error.message : String(error));
+        }
+      });
+      list.append(button);
+    }
+    const cancel = el("button", { type: "button", class: "ms-btn", text: "取消" });
+    cancel.addEventListener("click", close);
+    modal.append(list, cancel);
+    list.querySelector("button")?.focus();
+  }
+
+  private manageEdge(ref: EdgeRef): void {
+    this.openEdgeManager(ref, "关联线");
+  }
+
+  private manageStructuralEdge(ref: EdgeRef): void {
+    this.openEdgeManager(ref, "连接线");
+  }
+
+  private openEdgeManager(ref: EdgeRef, title: string): void {
+    const { store } = this.plugin;
+    const source = store.getNode(ref.from), target = store.getNode(ref.to);
+    if (!source || !target) return;
+    const { modal, close } = createModal(title, () => this.getRenderedEdge(ref)?.path.focus({ preventScroll: true }));
+    modal.append(el("p", { text: `${nodeContent(store, source).title} → ${nodeContent(store, target).title}` }));
+    if (ref.kind === "free" && (source.parentId === ref.to || target.parentId === ref.from)) {
+      modal.append(el("p", { class: "ms-muted", text: "这是额外关联，断开后父子结构线仍会保留。" }));
+    }
+    const actions = el("div", { class: "ms-modal-actions", style: "flex-wrap:wrap" });
+    for (const { title, run } of this.edgeActions(ref)) {
+      const button = el("button", { type: "button", class: "ms-btn", text: title.replace(/…$/, "") });
+      button.addEventListener("click", () => { close(); run(); });
+      actions.append(button);
+    }
+    const cancel = el("button", { type: "button", class: "ms-btn", text: "取消" });
+    cancel.addEventListener("click", close);
+    actions.append(cancel);
+    modal.append(actions);
+    cancel.focus();
   }
 
   /** 拖拽时只更新与该节点相连的边 */
-  private drawEdgesFor(nodeId: string, dx = 0, dy = 0): void {
-    for (const [key, entry] of this.edgeEls) {
-      const [from, to] = key.split("->");
+  private drawEdgesFor(nodeId: string): void {
+    for (const entry of this.edgeEls.values()) {
+      const { from, to } = entry.ref;
       if (from !== nodeId && to !== nodeId) continue;
-      const a = this.nodeEls.get(from);
-      const b = this.nodeEls.get(to);
-      if (!a || !b) continue;
-      const e = this.plugin.store.edges.find((x) => x.from === from && x.to === to) ?? { from, to };
-      const { path, label } = this.makeEdgePath(e, a, b, nodeId, dx, dy);
-      entry.path.setAttribute("d", path.getAttribute("d")!);
-      if (entry.label && label) {
-        entry.label.setAttribute("x", label.getAttribute("x")!);
-        entry.label.setAttribute("y", label.getAttribute("y")!);
-      }
+      const a = this.nodeEls.get(from), b = this.nodeEls.get(to);
+      if (a && b) this.updateEdgeGeometry(entry, this.edgeAnchors(from, to, a, b));
     }
   }
 
@@ -2656,6 +2922,7 @@ export class MindmapRenderer {
 
   private onCanvasDblClick(e: MouseEvent): void {
     if (this.handwritingMode !== "off") return;
+    if ((e.target as Element).closest(EDGE_TARGET)) return;
     if (!this.world) return;
     const point = this.viewCoordinates(e.clientX, e.clientY);
     const x = point.worldX;
@@ -2927,6 +3194,10 @@ export class MindmapRenderer {
       appearance.showAtMouseEvent(event);
     }));
     if (nodes.length === 1) this.addNodeCreationItems(menu, node);
+    if (nodes.length === 1 && node.parentId) {
+      const ref: EdgeRef = { kind: "structural", from: node.parentId, to: node.id };
+      menu.addItem(item => item.setTitle("断开与父节点的连线").onClick(() => this.disconnectEdge(ref)));
+    }
     menu.addItem(item => item.setTitle("更多…").onClick(() => this.showSelectionMore(event)));
     menu.showAtMouseEvent(event);
   }

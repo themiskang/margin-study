@@ -1,0 +1,452 @@
+/**
+ * [INPUT]: 真实 Store、脑图渲染器、生产样式与合成 Obsidian 宿主。
+ * [OUTPUT]: 热区命中、选区、菜单、事务撤销、标签重载和拖拽断言。
+ * [POS]: FX-2 浏览器夹具。用公开内存库与真实 SVG 坐标复现连线操作。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { notices } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+host.style.setProperty("--divider-color", "#718096");
+const menuStyle = document.createElement("style");
+menuStyle.textContent = "#test-menu{position:fixed;right:24px;bottom:44px;z-index:10;display:grid;gap:4px;padding:10px;background:white;border-radius:8px;box-shadow:0 4px 18px #0003}";
+document.head.append(menuStyle);
+const report = window as any;
+const results: { name: string; passed: boolean; detail?: string; error?: string }[] = [];
+const scenes = new Map<string, { html: string; overlay: string; left: number; top: number }>();
+report.results = results;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected),
+    message + "，期待 " + JSON.stringify(expected) + "，实得 " + JSON.stringify(actual));
+}
+function element<T extends Element>(selector: string): T {
+  const found = document.querySelector<T>(selector);
+  assert(found, "缺少 " + selector);
+  return found;
+}
+function buttons(parent: string): HTMLButtonElement[] {
+  return [...element(parent).querySelectorAll<HTMLButtonElement>("button")];
+}
+function choose(parent: string, text: string): void {
+  const button = buttons(parent).find(item => item.textContent === text);
+  assert(button?.checkVisibility() && !button.disabled, "操作不可用：" + text);
+  button.click();
+}
+const pane = () => element<HTMLElement>(".ms-mindmap");
+const node = (id: string) => element<HTMLElement>('.ms-node[data-id="' + id + '"]');
+const branch = (id = "child") => element<SVGPathElement>('path[data-branch-node="' + id + '"]');
+const free = (from = "child", to = "end") =>
+  element<SVGPathElement>('path[data-link-from="' + from + '"][data-link-to="' + to + '"]');
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+const menu = "#test-menu";
+const modal = ".ms-modal";
+const selected = '[data-edge-selected="true"]';
+
+function capture(id: string): void {
+  const { scrollLeft: left, scrollTop: top } = pane();
+  const overlay = [...document.querySelectorAll("#test-menu,.ms-modal-bg")].map(item => item.outerHTML).join("");
+  scenes.set(id.toLowerCase(), { html: host.innerHTML, overlay, left, top });
+}
+report.showAcceptanceScene = (id: string) => {
+  const scene = scenes.get(id);
+  assert(scene, "缺少验收场景 " + id);
+  document.querySelectorAll("#test-menu,.ms-modal-bg").forEach(item => item.remove());
+  host.innerHTML = scene.html;
+  host.insertAdjacentHTML("afterend", scene.overlay);
+  pane().scrollTo(scene.left, scene.top);
+};
+
+async function fresh() {
+  const files = new Map<string, string>();
+  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: {
+    exists: async (path: string) => files.has(path),
+    mkdir: async (path: string) => { files.set(path, ""); },
+    read: async (path: string) => files.get(path),
+    write: async (path: string, data: string) => { files.set(path, data); },
+    remove: async (path: string) => { files.delete(path); },
+  } } };
+  let disk = {};
+  const adapter = {
+    app,
+    loadData: async () => structuredClone(disk),
+    saveData: async (data: object) => { disk = structuredClone(data); },
+  };
+  const store = new Store(adapter as any);
+  await store.load();
+  store.createStudySet("FX-2");
+  const canvasId = store.activeCanvasId!;
+  for (const [id, title, x, y, parentId] of [
+    ["parent", "原父节点", 40, 80, null],
+    ["child", "子节点", 355, 80, "parent"],
+    ["end", "关联目标", 920, 80, null],
+    ["desc", "后代节点", 355, 330, "child"],
+    ["alternate", "候选节点", 40, 330, null],
+  ] as const) {
+    store.addCard({ id, title, front: title, type: "comment", docPath: "", tags: [], links: [], createdAt: "2026-12-03T00:00:00Z" });
+    store.addNode({ id, title, parentId, x, y, canvasId, cardId: id, collapsed: false });
+  }
+  store.updateParentEdge("child", { label: "原结构标签" });
+  assert(store.connectNodes("child", "end"), "夹具未创建自由关联线");
+  store.updateEdge("child", "end", { label: "原关联标签", fromPort: "top", toPort: "bottom" });
+  const map = new MindmapRenderer({ app, store, refreshSidebar() {}, refreshMindmap() {} } as any);
+  map.mount(host);
+  await frame();
+
+  const snapshot = () => ({
+    nodes: structuredClone(store.nodes), cards: structuredClone(store.cards),
+    edges: structuredClone(store.edges), revision: store.getLibraryHistoryState().revision,
+  });
+  async function undo(before: ReturnType<typeof snapshot>) {
+    equal(snapshot().revision, before.revision + 1, "操作写入的事务数");
+    assert(store.undoLibraryChange(), "无法撤销");
+    const { revision: _restored, ...restored } = snapshot();
+    const { revision: _initial, ...initial } = before;
+    equal(restored, initial, "单次撤销完整恢复节点、边和卡片关联");
+    await frame();
+  }
+  async function reload() {
+    await store.flush();
+    const reopened = new Store(adapter as any);
+    await reopened.load();
+    return reopened;
+  }
+  return { store, map, snapshot, undo, reload };
+}
+
+function hitPath(path: SVGPathElement): SVGPathElement {
+  const svg = path.ownerSVGElement!;
+  const paths = [...svg.querySelectorAll("path[data-branch-node],path[data-link-edge]")];
+  const hit = svg.querySelectorAll<SVGPathElement>('path[data-edge-hit="true"]')[paths.indexOf(path)];
+  assert(hit?.matches('path[stroke="transparent"][stroke-width="14"]') &&
+    (hit.compareDocumentPosition(path) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, "可见线前缺少 14 px 透明热区");
+  for (const name of hit.getAttributeNames()) {
+    assert(!name.startsWith("data-link-") && !name.startsWith("data-branch-"), "热区携带可见线标记 " + name);
+  }
+  equal(hit.getAttribute("d"), path.getAttribute("d"), "热区与可见线的路径");
+  return hit;
+}
+
+function midpoint(path: SVGPathElement, offsetY = 0) {
+  const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+  return { x: p.x, y: p.y + offsetY };
+}
+
+function pointer(target: EventTarget, type: string, x: number, y: number, button = 0): void {
+  target.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse",
+    clientX: x, clientY: y, button, buttons: type === "pointerup" ? 0 : button ? 2 : 1,
+  }));
+}
+function mouse(target: EventTarget, type: string, x = 0, y = 0): boolean {
+  return target.dispatchEvent(new MouseEvent(type, {
+    bubbles: true, cancelable: true, clientX: x, clientY: y, button: type === "contextmenu" ? 2 : 0,
+  }));
+}
+function clickEdge(path: SVGPathElement, offset = 0): void {
+  const { x, y } = midpoint(path, offset);
+  const target = document.elementFromPoint(x, y);
+  assert(target === (offset ? hitPath(path) : path), "实时几何未命中连线，偏移 " + offset);
+  pointer(target!, "pointerdown", x, y);
+  pointer(target!, "pointerup", x, y);
+  mouse(target!, "click", x, y);
+}
+function rightEdge(path: SVGPathElement, action?: string, useHitPath = false): void {
+  const { x, y } = midpoint(path, useHitPath ? 4 : 0);
+  const target = useHitPath ? hitPath(path) : path;
+  assert(!mouse(target, "contextmenu", x, y), "右键未阻止默认行为");
+  assert(path.matches(selected) && document.activeElement === path, "右键未选中并聚焦连线");
+  if (action) choose(menu, action);
+}
+function key(key: string): void {
+  assert(document.activeElement, "按键时缺少焦点");
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+function setLabel(value: string): void {
+  element<HTMLTextAreaElement>(".ms-modal textarea").value = value;
+  choose(modal, "确定");
+}
+function labels(): string[] {
+  return [...host.querySelectorAll(".ms-edge-label")].map(label => label.textContent ?? "");
+}
+function assertDetached({ store }: Fixture): void {
+  const child = store.getNode("child");
+  equal([child?.parentId, child?.x, child?.y, child?.cardId], [null, 355, 80, "child"], "断开后的父节点、坐标与卡片");
+  assert(store.getCard("child") && !document.querySelector('path[data-branch-node="child"]'), "断开后卡片丢失或结构线残留");
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
+  ["FX-01", () => {
+    for (const path of [branch(), free()]) {
+      hitPath(path);
+      for (const offset of [0, 4]) {
+        const { x, y } = midpoint(path, offset);
+        assert(document.elementFromPoint(x, y) === (offset ? hitPath(path) : path), "中线或 +4 px 未命中相应 SVG 路径");
+      }
+    }
+    clickEdge(branch(), 4);
+    assert(branch().matches(selected) && !document.querySelector(modal), "结构线宽热区未选中");
+    clickEdge(free(), 4);
+    assert(free().matches(selected) && element(".ms-modal h3").textContent === "关联线", "自由线宽热区未打开管理");
+    capture("FX-01");
+    choose(modal, "取消");
+    return "两类连线中心与 +4 px 均命中，透明热区先于可见线且无可见线标记";
+  }],
+  ["FX-02", () => {
+    const path = branch();
+    const style = () => ["stroke", "stroke-width", "stroke-opacity", "stroke-dasharray"].map(name => path.getAttribute(name));
+    const baseline = style();
+    mouse(node("child"), "click");
+    assert(element<HTMLElement>(".ms-node-toolbar").checkVisibility(), "预置节点未选中");
+    clickEdge(path, 4);
+    assert(path.matches(selected) && !element<HTMLElement>(".ms-node-toolbar").checkVisibility()
+      && !host.querySelector(".ms-node.is-selected"), "连线和节点选区未互斥");
+    assert(Number(style()[1]) > Number(baseline[1]) && style()[0] === "var(--ms-map-selection)"
+      && style()[2] === "1" && path.style.filter.includes("drop-shadow"), "选中描边未高亮");
+    capture("FX-02");
+    mouse(node("child"), "click");
+    assert(node("child").classList.contains("is-selected") && !path.matches(selected), "点击节点未取消连线选中");
+    equal(style(), baseline, "恢复基线描边");
+    clickEdge(path);
+    key("Escape");
+    assert(!path.matches(selected) && document.activeElement === pane(), "Escape 未清除连线选区和焦点");
+    clickEdge(path);
+    pointer(pane(), "pointerdown", 1050, 520);
+    pointer(window, "pointerup", 1050, 520);
+    assert(!path.matches(selected), "空白画布未清除连线选区");
+    equal(style(), baseline, "空白画布取消后恢复描边");
+    return "节点选区与连线互斥，描边正确恢复，Escape 和空白点击均取消选中";
+  }],
+  ["FX-03", async fixture => {
+    const { store, snapshot, undo } = fixture;
+    for (const shortcut of ["Delete", "Backspace"]) {
+      const before = snapshot();
+      clickEdge(branch());
+      assert(document.activeElement === branch(), "键盘焦点未落在 SVG path");
+      const input = document.createElement("input");
+      pane().append(input);
+      input.focus();
+      key(shortcut);
+      equal(snapshot(), before, "输入区误删");
+      input.remove();
+      mouse(branch(), "dblclick");
+      branch().focus();
+      key(shortcut);
+      equal(snapshot(), before, "管理弹窗存在时误删");
+      choose(modal, "取消");
+      key(shortcut);
+      assertDetached(fixture);
+      if (shortcut === "Delete") capture("FX-03");
+      await undo(before);
+
+      const freeBefore = snapshot();
+      rightEdge(free());
+      element(menu).remove();
+      key(shortcut);
+      assert(!store.edges.some(edge => edge.from === "child" && edge.to === "end") &&
+        !store.getCard("child")?.links.includes("end") && !document.querySelector('[data-link-to="end"]'), "自由线键删未同步卡片和画布");
+      await undo(freeBefore);
+    }
+    return "两类连线各验证 Delete 和 Backspace，共四次单步撤销，输入框与弹窗均无误删";
+  }],
+  ["FX-04", async fixture => {
+    const { store, snapshot, undo } = fixture;
+    const before = snapshot();
+    let backgroundMenus = 0;
+    pane().addEventListener("contextmenu", () => { backgroundMenus++; });
+    rightEdge(branch(), undefined, true);
+    equal(buttons(menu).map(item => item.textContent),
+      ["断开连线（变为游离节点）", "转为自由关联线", "更改父节点…", "编辑标签…"], "结构线右键菜单");
+    choose(menu, "断开连线（变为游离节点）");
+    assertDetached(fixture);
+    await undo(before);
+
+    const beforeConvert = snapshot();
+    rightEdge(branch(), "转为自由关联线");
+    assertDetached(fixture);
+    assert(free("parent", "child").matches(selected) && labels().includes("原结构标签")
+      && store.getCard("parent")?.links.includes("child"), "转换未保留标签或更新卡片链接");
+    equal(store.edges.find(edge => edge.from === "parent" && edge.to === "child")?.label, "原结构标签", "转换后的标签");
+    equal(backgroundMenus, 0, "背景菜单冒泡次数");
+    capture("FX-04");
+    await undo(beforeConvert);
+    assert(branch() && !document.querySelector('[data-link-from="parent"]'), "撤销后结构线未恢复");
+    return "热区右键隔离画布菜单，断开及转换各一次撤销，转换保留标签并同步卡片关联";
+  }],
+  ["FX-05", async ({ store, snapshot, undo, reload }) => {
+    const before = snapshot();
+    rightEdge(branch(), "更改父节点…");
+    const candidates = [...element(modal).querySelectorAll(".ms-native-menu-row")].map(item => item.textContent);
+    equal(candidates.sort(), ["候选节点", "关联目标"].sort(), "候选必须排除自己、旧父节点和后代");
+    const original = branch().getAttribute("d");
+    choose(modal, "候选节点");
+    assert(store.getNode("child")?.parentId === "alternate" && branch().getAttribute("d") !== original, "父节点未改接或 SVG 未更新");
+    await undo(before);
+
+    rightEdge(branch(), "编辑标签…");
+    setLabel(" 支撑 ");
+    assert(store.getNode("child")?.parentEdge?.label === "支撑" && labels().includes("支撑"), "结构线标签未保存或渲染");
+    equal((await reload()).getNode("child")?.parentEdge?.label, "支撑", "Store 重载标签");
+    capture("FX-05");
+    rightEdge(branch(), "编辑标签…");
+    setLabel(" ");
+    assert(!store.getNode("child")?.parentEdge?.label && !labels().includes("支撑"), "清空后标签残留");
+    mouse(branch(), "dblclick");
+    assert(element(".ms-modal h3").textContent === "连接线" && document.querySelectorAll(modal).length === 1,
+      "双击结构线未进入专用管理，或打开了新建节点");
+    choose(modal, "取消");
+    key("Enter");
+    assert(element(".ms-modal h3").textContent === "连接线", "Enter 未打开结构线管理");
+    choose(modal, "取消");
+    equal(store.nodes.length, before.nodes.length, "双击与键盘管理期间的节点数");
+    return "候选排除自身及后代，改父可单撤，标签保存、重载、清空通过，双击和 Enter 打开专用管理";
+  }],
+  ["FX-06", async ({ store, map, snapshot, undo }) => {
+    clickEdge(free());
+    equal(buttons(modal).map(item => item.textContent), ["编辑标签", "更改起点", "更改终点", "翻转方向", "断开此关联", "取消"], "左键管理动作");
+    capture("FX-06");
+    choose(modal, "取消");
+    key(" ");
+    assert(element(".ms-modal h3").textContent === "关联线", "空格未打开关联线管理");
+    choose(modal, "取消");
+
+    let before = snapshot();
+    rightEdge(free(), "编辑标签…");
+    setLabel(" 因果 ");
+    assert(store.edges.find(edge => edge.from === "child" && edge.to === "end")?.label === "因果" &&
+      labels().includes("因果") && store.getCard("child")?.links.includes("end"), "自由线标签未正确更新");
+    await undo(before);
+
+    for (const [action, from, to] of [
+      ["更改起点…", "alternate", "end"],
+      ["更改终点…", "child", "alternate"],
+      ["翻转方向", "end", "child"],
+    ] as const) {
+      before = snapshot();
+      rightEdge(free(), action);
+      if (action !== "翻转方向") choose(modal, "候选节点");
+      const edge = store.edges.find(item => item.from === from && item.to === to);
+      assert(edge && free(from, to).matches(selected) && labels().includes("原关联标签") &&
+        !document.querySelector('[data-link-from="child"][data-link-to="end"]'), action + " 后 SVG 或 Store 未改接");
+      const reversed = action === "翻转方向";
+      equal([edge.fromPort, edge.toPort], reversed ? ["bottom", "top"] : ["top", "bottom"], "方向和端口");
+      assert(store.getCard(from)?.links.includes(to) && !store.getCard("child")?.links.includes("end"), action + " 后卡片关联错误");
+      await undo(before);
+    }
+
+    before = snapshot();
+    rightEdge(free(), "断开此关联");
+    assert(store.edges.length === 0 && !store.getCard("child")?.links.includes("end") &&
+      !document.querySelector('[data-link-to="end"]'), "右键断开未删除自由线或卡片关联");
+    await undo(before);
+
+    assert(store.connectNodes("end", "child") && store.connectNodes("alternate", "end"), "冲突夹具未就绪");
+    map.render();
+    before = snapshot();
+    rightEdge(free(), "更改起点…");
+    assert(!buttons(modal).some(item => item.textContent === "候选节点"), "重复关联仍可由选择器选中");
+    choose(modal, "取消");
+    const noticeCount = notices.length;
+    rightEdge(free(), "翻转方向");
+    assert(notices.slice(noticeCount).includes("脑图连线已存在"), "重复关联翻转缺少提示");
+    equal(snapshot(), before, "重复关联翻转污染库");
+
+    store.updateEdge("child", "end", { label: undefined });
+    map.render();
+    before = snapshot();
+    rightEdge(free(), "更改终点…");
+    choose(modal, "原父节点");
+    assert(notices.slice(noticeCount).includes("连线与父子关系重复"), "无标签父子重边缺少提示");
+    equal(snapshot(), before, "无标签父子重边污染库");
+    return "兼容左键管理，标签、两端改接、翻转和断开均可单撤，重复边及无标签父子重边受保护";
+  }],
+  ["FX-07", async ({ store }) => {
+    const paths = [branch(), free()];
+    const old = paths.map(path => ({
+      path, hit: hitPath(path), d: path.getAttribute("d"),
+      point: path.getPointAtLength(path.getTotalLength() / 2),
+      label: path.nextElementSibling!, labelY: Number(path.nextElementSibling!.getAttribute("y")),
+    }));
+    for (const { path, hit } of old) {
+      const previous = midpoint(path, -4);
+      assert(document.elementFromPoint(previous.x, previous.y) === hit, "拖拽前 -4 px 未命中热区");
+    }
+    const box = node("child").getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    pointer(node("child"), "pointerdown", x, y);
+    pointer(window, "pointermove", x + 120, y + 90);
+    await frame();
+    for (const { path, d, label, labelY } of old) {
+      assert(path.getAttribute("d") !== d && hitPath(path) && Number(label.getAttribute("y")) === labelY + 45,
+        "拖拽帧未同步热区或标签");
+    }
+    pointer(window, "pointerup", x + 120, y + 90);
+    await frame();
+    const child = store.getNode("child");
+    equal([child?.x, child?.y], [475, 170], "拖拽持久坐标");
+    equal([branch() === paths[0], free() === paths[1]], [true, true], "快路径复用两条 SVG 路径");
+    for (const { path, hit, d, point, label, labelY } of old) {
+      assert(hitPath(path) === hit && path.getAttribute("d") !== d, "释放后热区未复用新坐标");
+      const next = midpoint(path, 4);
+      const found = document.elementFromPoint(next.x, next.y);
+      assert(found === hit, "释放后 +4 px 未命中热区：" + path.getAttribute("d") + "，实得 " + found?.outerHTML.slice(0, 200));
+      const previous = point.matrixTransform(path.getScreenCTM()!);
+      assert(document.elementFromPoint(previous.x, previous.y - 4) !== hit, "旧热区仍可命中");
+      equal(Number(label.getAttribute("y")), labelY + 45, "标签纵坐标");
+      const middle = path.getPointAtLength(path.getTotalLength() / 2);
+      assert(Math.abs(Number(label.getAttribute("x")) - middle.x) < 0.1 &&
+        Math.abs(Number(label.getAttribute("y")) + 4 - middle.y) < 0.1, "标签未更新至连线中点");
+    }
+    capture("FX-07");
+    return "拖拽 (+120, +90) 每帧同步，两类路径均走快路径，旧热区失效且新中点标签正确";
+  }],
+  ["FX-08", async fixture => {
+    const before = fixture.snapshot();
+    mouse(node("child"), "contextmenu");
+    const titles = buttons(menu).map(item => item.textContent);
+    equal(titles.slice(0, 4), ["编辑卡片 / 批注", "节点评论", "仅从脑图移除", "删除卡片（含脑图引用）"], "节点菜单前四项");
+    capture("FX-08");
+    choose(menu, "断开与父节点的连线");
+    assertDetached(fixture);
+    await fixture.undo(before);
+    mouse(node("parent"), "click");
+    mouse(node("parent"), "contextmenu");
+    const rootTitles = buttons(menu).map(item => item.textContent);
+    assert(rootTitles.includes("新建子节点") && rootTitles.includes("新建同级节点") &&
+      !rootTitles.includes("断开与父节点的连线"), "根节点菜单动作错误");
+    return "子节点右键断开并可单撤，前四项顺序一致，根节点保留新增菜单";
+  }],
+];
+
+(async () => {
+  for (const [name, check] of checks) {
+    const fixture = await fresh();
+    try {
+      results.push({ name, passed: true, detail: await check(fixture) });
+    } catch (error) {
+      results.push({ name, passed: false, error: (error as Error).stack });
+      capture(name);
+    } finally {
+      document.querySelectorAll("#test-menu").forEach(item => item.remove());
+      const cancel = buttonsIfModal();
+      for (const button of cancel) button.click();
+      fixture.map.destroy();
+      await fixture.store.flush();
+      host.replaceChildren();
+    }
+  }
+  report.acceptanceScenes = [...scenes.keys()];
+  if (report.acceptanceScenes.length) report.showAcceptanceScene(report.acceptanceScenes[0]);
+})().catch(error => { report.fatal = error.stack || String(error); })
+  .finally(() => { report.done = true; });
+
+function buttonsIfModal(): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>(".ms-modal button")].filter(button => button.textContent === "取消");
+}

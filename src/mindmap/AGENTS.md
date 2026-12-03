@@ -2,7 +2,7 @@
 
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
-- `mindmapRenderer.ts` 订阅 Store 数据域版本，按帧批量挂载和测量节点。每帧合并滚轮缩放。按选区显示操作栏，将拖拽和新增提交到 Store。按视口计算自由摘录锚点。
+- `mindmapRenderer.ts` 订阅 Store 数据域版本，按帧批量挂载和测量节点。每帧合并滚轮缩放。互斥显示节点操作栏与连线高亮。可见路径层覆盖 14 px 热区层。拖拽同步更新两层与标签。编辑由 Store 原子提交。按视口计算自由摘录锚点。
 - `nodePlacement.ts` 用实时尺寸或卡片内容估算矩形。计算自动建卡和批量导入的避让坐标。
 - `mindmapView.ts` 将脑图渲染器挂载到 Obsidian 独立视图。
 - `handwriting.ts` 将画布指针输入转换为笔迹。通过宿主回调读取并提交笔迹。
