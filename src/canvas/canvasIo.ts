@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖脑图作用域、Store 克隆事务、Vault 文件和 Canvas 连线映射。
+ * [OUTPUT]: 提供 JSON Canvas 导出与文本节点导入入口。
+ * [POS]: 在库内 Canvas 文件和脑图之间传递节点、连线标签、颜色与箭头。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { TFile, Notice } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import { MindNode, Edge } from "../types";
@@ -5,6 +11,7 @@ import { uid } from "../utils/id";
 import { el } from "../utils/dom";
 import { createModal } from "../utils/modal";
 import { nodeContent } from "../study/nodeContent";
+import { canvasColorToEdgeColor, canvasEndsToEdgeArrow, edgeArrowToCanvasEnds } from "../mindmap/edgeStyle";
 
 interface CanvasNode {
   id: string;
@@ -21,6 +28,9 @@ interface CanvasEdge {
   fromNode: string;
   toNode: string;
   label?: string;
+  color?: string;
+  fromEnd?: "none" | "arrow";
+  toEnd?: "none" | "arrow";
 }
 interface CanvasFile {
   nodes: CanvasNode[];
@@ -51,10 +61,14 @@ export async function exportCanvas(plugin: MarginStudyPlugin): Promise<void> {
     .map((edge) => ({ ...edge }));
   for (const node of nodes) {
     if (node.parentId && ids.has(node.parentId) && !edges.some((edge) => edge.from === node.parentId && edge.to === node.id)) {
-      edges.push({ from: node.parentId, to: node.id });
+      edges.push({ from: node.parentId, to: node.id, ...node.parentEdge });
     }
   }
-  const canvasEdges: CanvasEdge[] = edges.map((e: Edge) => ({ id: uid("ce"), fromNode: e.from, toNode: e.to, label: e.label }));
+  const canvasEdges: CanvasEdge[] = edges.map((edge) => ({
+    id: uid("ce"), fromNode: edge.from, toNode: edge.to, label: edge.label,
+    color: edge.color,
+    ...edgeArrowToCanvasEnds(edge.arrow),
+  }));
 
   const file: CanvasFile = { nodes: canvasNodes, edges: canvasEdges };
   const activeCanvas = plugin.store.canvases.find((canvas) => canvas.id === plugin.store.activeCanvasId);
@@ -124,7 +138,13 @@ async function doImport(plugin: MarginStudyPlugin, file: TFile): Promise<void> {
     }
     const edges: Edge[] = (Array.isArray(data.edges) ? data.edges : [])
       .filter((edge) => ids.has(edge.fromNode) && ids.has(edge.toNode))
-      .map((edge) => ({ from: edge.fromNode, to: edge.toNode, label: typeof edge.label === "string" ? edge.label : undefined }));
+      .map((edge) => ({
+        from: edge.fromNode,
+        to: edge.toNode,
+        label: typeof edge.label === "string" ? edge.label : undefined,
+        color: canvasColorToEdgeColor(edge.color),
+        arrow: canvasEndsToEdgeArrow(edge.fromEnd, edge.toEnd),
+      }));
     const added = plugin.store.pasteSubtree({ nodes, edges, cards: [] }, {
       canvasId: plugin.store.activeCanvasId,
       parentId: null,

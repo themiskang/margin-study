@@ -16,6 +16,8 @@
 - `mindmap-edit-interaction-fixture.txt` 以合成宿主检验多选合并、拖拽落点、直达新增与单次撤销。
 - `mindmap-edge-interaction-acceptance.mjs` 在隔离 Chromium 运行 FX-2 连线验收。
 - `mindmap-edge-interaction-fixture.txt` 采集两类连线的真实命中、键盘和菜单编辑、单次撤销及拖拽几何。
+- `mindmap-edge-style-acceptance.mjs` 通过共用 UI 验收入口运行 FX-3 浏览器套件。
+- `mindmap-edge-style-fixture.txt` 核对连线样式优先级、编辑事务、多实例箭头与 SVG、PNG、Canvas 保真。
 - `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。验证目录开关的双主题全配色逐帧对比度及关闭后的持续悬停对比度。验证独立 Word 与文档阅读器（HTML/EPUB/MD）的双主题工具栏几何和工作区工具栏隐藏。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。
 - `browser-backend.mjs` 唯一浏览器后端与可执行文件解析单源（`resolveBrowserExecutable` / `resolveBrowserBackend` / `isEgoBrowserBackend` / `resolveBrowserBinaryName`）。公开门禁需要 `ego-browser` 或 `agent-browser`：默认优先使用 `ego-browser`，未安装时自动回退 `agent-browser` 并在 stderr 输出 WARN；显式 `MARGINSTUDY_BROWSER=ego` 缺失或两者均缺失时明确报错退出；CI（`.github/workflows/ci.yml`）显式设置 `MARGINSTUDY_BROWSER=agent-browser` 保证行为确定。

@@ -1,0 +1,526 @@
+/**
+ * [INPUT]: Store、脑图渲染器、SVG/PNG 与 Canvas 生产入口及合成宿主。
+ * [OUTPUT]: FX-01 至 FX-07 断言、错误堆栈与浏览器场景。
+ * [POS]: 用内存库驱动连线编辑、选区、拖拽与多格式导出。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { TFile, notices } from "obsidian";
+import { Store, isSafeEdgeColor } from "__PROJECT__/src/model/store";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+import { EDGE_COLORS, resolveEdgeAppearance } from "__PROJECT__/src/mindmap/edgeStyle";
+import { exportMindmapPng } from "__PROJECT__/src/export/mindmapExport";
+import { exportCanvas, importCanvas } from "__PROJECT__/src/canvas/canvasIo";
+import type { EdgeArrow, EdgeStyleSpec } from "__PROJECT__/src/types";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+document.documentElement.style.cssText = "--divider-color:#718096;--background-primary:#fff;--background-secondary:#f2f5f8;--text-normal:#17252a;--interactive-accent:#4151be;--text-on-accent:#fff";
+const menuStyle = document.createElement("style");
+menuStyle.textContent = "#test-menu{position:fixed;right:24px;bottom:44px;z-index:10;display:grid;gap:4px;padding:10px;background:white;border-radius:8px}";
+document.head.append(menuStyle);
+
+const report = window as any;
+const results: { name: string; passed: boolean; detail?: string; error?: string }[] = [];
+const scenes = new Map<string, { html: string; overlay: string; scroll: [number, number][] }>();
+report.results = results;
+const modal = ".ms-modal";
+const menu = "#test-menu";
+const selected = '[data-edge-selected="true"]';
+const branchSelector = 'path[data-branch-node="child"]';
+const freeSelector = 'path[data-link-from="child"][data-link-to="end"]';
+const frame = () => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected),
+    message + "，期待 " + JSON.stringify(expected) + "，实得 " + JSON.stringify(actual));
+}
+
+function element<T extends Element>(selector: string, root: ParentNode = document): T {
+  const match = root.querySelector<T>(selector);
+  assert(match, "缺少 " + selector);
+  return match;
+}
+
+const pane = () => element<HTMLElement>(".ms-mindmap", host);
+const node = (id: string) => element<HTMLElement>('.ms-node[data-id="' + id + '"]', host);
+const branch = () => element<SVGPathElement>(branchSelector, host);
+const free = () => element<SVGPathElement>(freeSelector, host);
+
+function choose(parent: string, text: string): void {
+  const button = [...element(parent).querySelectorAll("button")].find(item => item.textContent === text);
+  assert(button?.checkVisibility() && !button.disabled, "操作不可用：" + text);
+  button.click();
+}
+
+function capture(id: string, overlay = ""): void {
+  const scroll: [number, number][] = [...host.querySelectorAll(".ms-mindmap")].map(item => [item.scrollLeft, item.scrollTop]);
+  const controls = [...document.querySelectorAll("#test-menu,.ms-modal-bg")].map(item => {
+    const copy = item.cloneNode(true) as HTMLElement;
+    const values = [...item.querySelectorAll("input")].map(input => input.value);
+    copy.querySelectorAll("input").forEach((input, index) => input.setAttribute("value", values[index]));
+    return copy.outerHTML;
+  }).join("");
+  scenes.set(id.toLowerCase(), { html: host.innerHTML, overlay: controls + overlay, scroll });
+}
+
+report.showAcceptanceScene = (id: string) => {
+  const scene = scenes.get(id);
+  assert(scene, "缺少验收场景 " + id);
+  document.querySelectorAll("#test-menu,.ms-modal-bg,.export-preview").forEach(item => item.remove());
+  host.innerHTML = scene.html;
+  host.insertAdjacentHTML("afterend", scene.overlay);
+  host.querySelectorAll(".ms-mindmap").forEach((item, index) => item.scrollTo(...scene.scroll[index]));
+};
+
+async function fresh() {
+  const files = new Map<string, string>();
+  const app = { vault: {
+    configDir: ".obsidian",
+    getFiles: () => [...files.keys()].filter(path => path.endsWith(".canvas")).map(path => new TFile(path)),
+    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
+    read: async (file: TFile) => files.get(file.path),
+    create: async (path: string, data: string) => { files.set(path, data); return new TFile(path); },
+    modify: async (file: TFile, data: string) => { files.set(file.path, data); },
+    adapter: {
+      exists: async (path: string) => files.has(path),
+      mkdir: async (path: string) => { files.set(path, ""); },
+      read: async (path: string) => files.get(path),
+      write: async (path: string, data: string) => { files.set(path, data); },
+      remove: async (path: string) => { files.delete(path); },
+    },
+  } };
+  let disk = {};
+  const adapter = {
+    app,
+    loadData: async () => structuredClone(disk),
+    saveData: async (data: object) => { disk = structuredClone(data); },
+  };
+  const store = new Store(adapter as any);
+  await store.load();
+  store.createStudySet("FX-3");
+  const canvasId = store.activeCanvasId!;
+  for (const [id, title, x, y, parentId] of [
+    ["parent", "原父节点", 40, 80, null],
+    ["child", "子节点", 355, 80, "parent"],
+    ["end", "关联目标", 820, 80, null],
+  ] as const) {
+    store.addCard({ id, title, front: title, type: "comment", docPath: "", tags: [], links: [], createdAt: "2026-12-03T00:00:00Z" });
+    store.addNode({ id, title, parentId, x, y, canvasId, cardId: id, collapsed: false, layout: parentId ? "left" : undefined });
+  }
+  store.updateParentEdge("child", { label: "结构标签", fromPort: "right", toPort: "left" });
+  store.addEdge("child", "end", "关联标签", { fromPort: "top", toPort: "bottom" });
+  const plugin = { app, store, refreshSidebar() {}, refreshMindmap() {} } as any;
+  const map = new MindmapRenderer(plugin);
+  map.mount(host);
+  await frame();
+
+  const snapshot = () => structuredClone({ nodes: store.nodes, cards: store.cards, edges: store.edges });
+  const history = () => store.getLibraryHistoryState();
+  const undo = async (before: ReturnType<typeof snapshot>, revision: number) => {
+    equal(history().revision, revision + 1, "编辑只能新增一次事务");
+    assert(store.undoLibraryChange(), "无法撤销");
+    equal(snapshot(), before, "单次撤销完整还原数据");
+    await frame();
+  };
+  const reload = async () => {
+    await store.flush();
+    const reopened = new Store(adapter as any);
+    await reopened.load();
+    return reopened;
+  };
+  return { store, plugin, files, map, canvasId, snapshot, history, undo, reload };
+}
+
+function mouse(target: EventTarget, type: string, x = 0, y = 0): boolean {
+  return target.dispatchEvent(new MouseEvent(type, {
+    bubbles: true, cancelable: true, clientX: x, clientY: y, button: type === "contextmenu" ? 2 : 0,
+  }));
+}
+
+function hitEdge(path: SVGPathElement, type: string): boolean {
+  const point = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+  const target = document.elementFromPoint(point.x, point.y);
+  assert(target === path || target?.matches('[data-edge-hit="true"]'), "真实 SVG 坐标未命中连线");
+  return mouse(target, type, point.x, point.y);
+}
+
+function key(key: string): void {
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
+function pointer(target: EventTarget, type: string, x: number, y: number): void {
+  target.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse",
+    clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1,
+  }));
+}
+
+function rightAction(path: SVGPathElement, action: string) {
+  assert(!hitEdge(path, "contextmenu"), "连线右键未接管默认菜单");
+  choose(menu, action);
+}
+
+function openStyle(path: SVGPathElement, via: "menu" | "manager" = "menu") {
+  if (via === "menu") rightAction(path, "编辑样式…");
+  else {
+    hitEdge(path, "click");
+    choose(modal, "编辑样式");
+  }
+  equal(element(".ms-modal h3").textContent, "连线样式", "样式入口");
+}
+
+function applyDraft(spec: EdgeStyleSpec): void {
+  for (const [field, value] of [
+    ["color", spec.color], ["line-style", spec.lineStyle], ["width", spec.width], ["arrow", spec.arrow],
+  ]) {
+    if (value === undefined) continue;
+    const button = element<HTMLButtonElement>('button[data-edge-' + field + '="' + value + '"]');
+    button.click();
+    equal(button.getAttribute("aria-pressed"), "true", "样式按钮反馈");
+  }
+}
+
+function visual(path: Element) {
+  return ["stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "stroke-linecap", "marker-start", "marker-end"]
+    .map(name => path.getAttribute(name));
+}
+
+function arrows(path: SVGPathElement, arrow: EdgeArrow, fill?: string): SVGMarkerElement[] {
+  const refs = ["marker-start", "marker-end"].map(name => path.getAttribute(name));
+  equal(refs.map(Boolean), [arrow === "start" || arrow === "both", arrow === "end" || arrow === "both"], "箭头端点");
+  const svg = path.ownerSVGElement!;
+  return refs.flatMap(ref => {
+    if (!ref) return [];
+    const id = /^url\(#([^)]*)\)$/.exec(ref)?.[1];
+    assert(id && svg.firstElementChild?.localName === "defs", "箭头定义未挂在所属 SVG 首节点");
+    const marker = element<SVGMarkerElement>("defs marker#" + id, svg);
+    equal([marker.getAttribute("markerUnits"), marker.getAttribute("orient")], ["userSpaceOnUse", "auto-start-reverse"], "箭头尺寸与方向");
+    if (fill) equal(marker.firstElementChild?.getAttribute("fill"), fill, "箭头三角形颜色");
+    return [marker];
+  });
+}
+
+const custom = { color: "#ef4444", lineStyle: "dotted", width: 4, arrow: "both" } as const;
+const dashed = { color: "#1fb98c", lineStyle: "dashed", width: 4, arrow: "end" } as const;
+const visualSpec = (style?: EdgeStyleSpec) => [style?.color, style?.lineStyle, style?.width, style?.arrow];
+const freeSpec = (store: Store) => store.edges.find(edge => edge.from === "child" && edge.to === "end");
+const branchSpec = (store: Store) => store.getNode("child")?.parentEdge;
+const clearSelection = () => mouse(node("parent"), "click");
+
+async function download(plugin: any, name: string) {
+  const create = URL.createObjectURL;
+  const click = HTMLAnchorElement.prototype.click;
+  let blob: Blob | undefined;
+  HTMLAnchorElement.prototype.click = function () {
+    assert(this.download.length > 0, "导出缺少文件名");
+  };
+  URL.createObjectURL = item => {
+    blob = item as Blob;
+    return create(item);
+  };
+  try {
+    await exportMindmapPng(plugin);
+    choose(modal, name);
+    for (let i = 0; i < 90 && !blob; i++) await frame();
+    assert(blob, "导出未生成 Blob");
+    return blob;
+  } finally {
+    URL.createObjectURL = create;
+    HTMLAnchorElement.prototype.click = click;
+  }
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
+  ["FX-01", ({ store, map }) => {
+    equal(EDGE_COLORS.length, 8, "语义色板大小");
+    assert(new Set(EDGE_COLORS.map(color => color.value)).size === 8 &&
+      EDGE_COLORS.every(color => isSafeEdgeColor(color.value) && color.label), "色板包含重复色或非法色");
+    equal(resolveEdgeAppearance({ structural: false, layout: "left", fallbackColor: "#64748b", defaultWidth: 1.5, opacity: "1" }),
+      { stroke: "#64748b", width: 1.5, opacity: "1", arrow: "none" }, "自由线使用回退值");
+    equal(visual(branch()).slice(0, 5), ["#c05a4a", "2", "0.75", "8 4", null], "left 分支默认样式");
+    store.updateParentEdge("child", { color: "#1fb98c", lineStyle: "solid", width: 4 });
+    map.render();
+    equal(visual(branch()).slice(0, 5), ["#1fb98c", "4", "0.75", null, null], "显式实线覆盖分支虚线");
+    openStyle(branch());
+    const swatches = [...element(modal).querySelectorAll("button[data-edge-color]")];
+    equal(swatches.map(button => button.getAttribute("data-edge-color")), [...EDGE_COLORS.map(item => item.value), ""], "弹窗八色与默认色");
+    assert(swatches.every(button => button.getAttribute("aria-label")?.startsWith("连线颜色：")), "色板缺少无障碍名称");
+    capture("FX-01");
+    choose(modal, "重置默认样式");
+    clearSelection();
+    equal(visual(branch()).slice(0, 5), ["#c05a4a", "2", "0.75", "8 4", null], "重置回退至分支样式");
+    return "八色及默认色在弹窗可用，显式实线覆盖 left 虚线，重置恢复 8 4";
+  }],
+  ["FX-02", async ({ store, snapshot, history, undo, reload }) => {
+    for (const { path, read, via, style, dash, cap } of [
+      { path: branch, read: branchSpec, via: "menu", style: dashed, dash: "8 5", cap: null },
+      { path: free, read: freeSpec, via: "manager", style: { ...custom, arrow: "start" }, dash: "2 5", cap: "round" },
+    ] as const) {
+      const before = snapshot(), original = history();
+      openStyle(path(), via);
+      applyDraft(style);
+      equal(snapshot(), before, "编辑草稿污染数据");
+      choose(modal, "取消");
+      assert(document.activeElement === path(), "取消未恢复连线焦点");
+      equal([snapshot(), history()], [before, original], "取消未保持库和历史");
+      openStyle(path(), via);
+      applyDraft(style);
+      if (via === "manager") capture("FX-02");
+      choose(modal, "应用样式");
+      assert(document.activeElement === path(), "应用未恢复连线焦点");
+      equal(visualSpec(read(store)), visualSpec(style), "提交完整样式");
+      clearSelection();
+      equal(visual(path()).slice(0, 5), [style.color, "4", "0.75", dash, cap], "提交即更新 SVG");
+      arrows(path(), style.arrow, style.color);
+      equal(visualSpec(read(await reload())), visualSpec(style), "flush 后重开 Store");
+      await undo(before, original.revision);
+    }
+    openStyle(branch());
+    const widthInput = () => element<HTMLInputElement>('input[aria-label="连线粗细"]');
+    const inherited = widthInput().value;
+    applyDraft({ width: 4 });
+    widthInput().value = inherited;
+    widthInput().dispatchEvent(new Event("input", { bubbles: true }));
+    choose(modal, "应用样式");
+    equal(branchSpec(store)?.width, Number(inherited), "选预设后改回原数值，应以输入框为准");
+    openStyle(branch());
+    const width = widthInput();
+    equal([width.min, width.max, width.step], ["1", "8", "0.5"], "数字宽度范围");
+    const revision = history().revision;
+    width.value = "";
+    choose(modal, "应用样式");
+    assert(document.activeElement === width && history().revision === revision, "空值修改了 Store");
+    width.value = "12";
+    choose(modal, "应用样式");
+    equal([branchSpec(store)?.width, history().revision], [8, revision + 1], "超限宽度夹紧并单次提交");
+    return "两类连线均通过取消、焦点、单次撤销与重载；宽度空值提示，超限夹紧";
+  }],
+  ["FX-03", async ({ store, map, snapshot, history, undo }) => {
+    store.updateParentEdge("child", dashed);
+    store.updateEdge("child", "end", custom);
+    map.render();
+    for (const [path, read, retained] of [
+      [branch, branchSpec, ["结构标签", "right", "left"]],
+      [free, freeSpec, ["关联标签", "top", "bottom"]],
+    ] as const) {
+      const before = snapshot(), { revision } = history();
+      openStyle(path());
+      choose(modal, "重置默认样式");
+      const updated = read(store);
+      equal(visualSpec(updated), [undefined, undefined, undefined, undefined], "重置只清理视觉字段");
+      equal([updated?.label, updated?.fromPort, updated?.toPort], retained, "标签与端口保留");
+      clearSelection();
+      arrows(path(), "none");
+      await undo(before, revision);
+    }
+    const before = snapshot(), { revision } = history();
+    rightAction(branch(), "转为自由关联线");
+    const converted = store.edges.find(edge => edge.from === "parent" && edge.to === "child");
+    assert(converted && !store.getNode("child")?.parentId && !host.querySelector(branchSelector), "转换未移除结构线");
+    equal(visualSpec(converted), visualSpec(dashed), "转换保留 Store 样式");
+    equal([converted.label, converted.fromPort, converted.toPort], ["结构标签", "right", "left"], "转换保留标签与端口");
+    clearSelection();
+    const path = element<SVGPathElement>('path[data-link-from="parent"][data-link-to="child"]', host);
+    equal(visual(path).slice(0, 5), ["#1fb98c", "4", "0.75", "8 5", null], "转换保留 SVG 样式");
+    equal(path.nextElementSibling?.textContent, "结构标签", "转换保留 SVG 标签");
+    arrows(path, "end", dashed.color);
+    capture("FX-03");
+    await undo(before, revision);
+    arrows(branch(), "end", dashed.color);
+    return "两类线重置均保标签和端口，转自由线保留完整样式，各操作均能单次撤销";
+  }],
+  ["FX-04", async ({ store, plugin, map }) => {
+    for (const arrow of ["none", "end", "start", "both"] as const) {
+      store.updateParentEdge("child", { color: custom.color, arrow });
+      map.render();
+      arrows(branch(), arrow, custom.color);
+    }
+    const secondHost = document.createElement("section");
+    secondHost.style.cssText = "height:42%;border-top:2px solid #718096";
+    const firstPane = pane();
+    firstPane.parentElement!.style.height = "52%";
+    host.append(secondHost);
+    const second = new MindmapRenderer(plugin);
+    try {
+      second.mount(secondHost);
+      await frame();
+      const [first] = arrows(branch(), "both", custom.color);
+      const [other] = arrows(element<SVGPathElement>(branchSelector, secondHost), "both", custom.color);
+      assert(first.id.split("-").slice(0, 3).join("-") !== other.id.split("-").slice(0, 3).join("-"), "两个实例共享箭头前缀");
+      capture("FX-04");
+      second.destroy();
+      assert(!document.getElementById(other.id) && document.getElementById(first.id) === first &&
+        document.querySelectorAll("#" + first.id).length === 1, "销毁第二实例破坏第一实例箭头");
+      arrows(branch(), "both", custom.color);
+    } finally {
+      second.destroy();
+      secondHost.remove();
+      firstPane.parentElement!.style.height = "";
+    }
+    return "四种箭头端点正确，双实例固定尺寸与方向，销毁后另一实例引用仍唯一";
+  }],
+  ["FX-05", async ({ store, map }) => {
+    store.updateParentEdge("child", custom);
+    store.updateEdge("child", "end", custom);
+    map.render();
+    const before = visual(branch());
+    for (const deselect of [
+      clearSelection,
+      () => key("Escape"),
+      () => { pointer(pane(), "pointerdown", 1050, 520); pointer(window, "pointerup", 1050, 520); },
+    ]) {
+      hitEdge(branch(), "click");
+      assert(branch().matches(selected), "连线未选中");
+      equal(visual(branch()).slice(0, 5), ["var(--ms-map-selection)", "5.5", "1", "2 5", "round"], "高亮保留点线");
+      arrows(branch(), "both", "var(--ms-map-selection)");
+      capture("FX-05");
+      deselect();
+      assert(!branch().matches(selected), "连线未取消选中");
+      equal(visual(branch()), before, "取消选中精确恢复七项属性");
+    }
+    const nodeBox = node("child").getBoundingClientRect();
+    const x = nodeBox.left + nodeBox.width / 2, y = nodeBox.top + nodeBox.height / 2;
+    const paths = [branch(), free()];
+    const beforeDrag = paths.map(path => ({ d: path.getAttribute("d"), visual: visual(path) }));
+    pointer(node("child"), "pointerdown", x, y);
+    pointer(window, "pointermove", x + 120, y + 90);
+    await frame();
+    pointer(window, "pointerup", x + 120, y + 90);
+    await frame();
+    for (const [index, path] of [branch(), free()].entries()) {
+      assert(path.getAttribute("d") !== beforeDrag[index].d, "拖拽未更新连线路径");
+      equal(visual(path), beforeDrag[index].visual, "拖拽后样式改变");
+      arrows(path, "both", custom.color);
+    }
+    return "高亮同步双向箭头颜色，三条取消路径逐项恢复，两类线拖拽均保留样式";
+  }],
+  ["FX-06", async ({ store, plugin, canvasId, map }) => {
+    store.updateParentEdge("child", { ...dashed, arrow: "both" });
+    store.updateEdge("child", "end", { ...custom, color: "var(--fx-3-stroke)", arrow: "start" });
+    store.addEdge("child", "parent", "反向标签", { arrow: "end" });
+    document.documentElement.style.setProperty("--fx-3-stroke", custom.color);
+    map.render();
+    const svgText = await (await download(plugin, "SVG 矢量")).text();
+    const svg = new DOMParser().parseFromString(svgText, "image/svg+xml");
+    assert(!svg.querySelector("parsererror") && !svgText.includes("var(--"), "导出 SVG 不是独立有效 XML");
+    const structure = element<SVGPathElement>(branchSelector, svg);
+    const relation = element<SVGPathElement>(freeSelector, svg);
+    equal(visual(structure).slice(0, 5), ["#1fb98c", "4", "0.75", "8 5", null], "SVG 结构线样式");
+    equal(visual(relation).slice(0, 5), ["#ef4444", "4", "0.75", "2 5", "round"], "SVG 自由线样式与变量解析");
+    arrows(structure, "both", dashed.color);
+    arrows(relation, "start", custom.color);
+    equal([structure.nextElementSibling?.textContent, relation.nextElementSibling?.textContent], ["结构标签", "关联标签"], "SVG 标签");
+    const reverse = 'path[data-link-from="child"][data-link-to="parent"]';
+    equal(element(reverse, svg).getAttribute("d"), element(reverse, host).getAttribute("d"), "SVG 反向父子锚点");
+    store.removeEdge("child", "parent");
+    map.render();
+
+    const png = await download(plugin, "PNG 图片");
+    equal(png.type, "image/png", "PNG MIME");
+    assert(png.size > 100, "PNG 大小不合理");
+    equal([...new Uint8Array(await png.slice(0, 8).arrayBuffer())], [137, 80, 78, 71, 13, 10, 26, 10], "PNG 文件签名");
+    const bitmap = await createImageBitmap(png);
+    const raster = document.createElement("canvas");
+    raster.width = bitmap.width;
+    raster.height = bitmap.height;
+    const context = raster.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const pixels = context.getImageData(0, 0, raster.width, raster.height).data;
+    const arrowColors = new Set<number>();
+    for (let i = 0; i < pixels.length; i += 4) {
+      const rgb = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+      if (rgb === 0x1fb98c || rgb === 0xef4444) arrowColors.add(rgb);
+    }
+    equal(arrowColors.size, 2, "PNG 像素同时包含两类连线箭头色");
+    capture("FX-06", '<div class="export-preview" style="position:fixed;inset:42% 3% auto;background:white;padding:12px;border:1px solid #718096"><strong>导出 PNG</strong><br><img style="max-width:100%;max-height:45vh" src="' + raster.toDataURL() + '"></div>');
+
+    store.updateCanvas(canvasId, { display: { hideLinks: true } });
+    const hidden = new DOMParser().parseFromString(await (await download(plugin, "SVG 矢量")).text(), "image/svg+xml");
+    assert(!hidden.querySelector("parsererror, [data-link-from]") && hidden.querySelector(branchSelector), "隐藏链接应只保留结构线");
+    const [hiddenMarker] = arrows(element<SVGPathElement>(branchSelector, hidden), "both", dashed.color);
+    assert(hiddenMarker.id !== arrows(structure, "both")[0].id, "不同 SVG 导出共用了箭头 ID");
+    return "独立 SVG 双线型、标签和反向锚点保真；隐藏链接生效；PNG 含两种箭头色（" + png.size + " B）";
+  }],
+  ["FX-07", async ({ store, plugin, files, map }) => {
+    store.updateParentEdge("child", { ...dashed, arrow: "both" });
+    store.updateEdge("child", "end", { ...custom, arrow: "start" });
+    map.render();
+    await exportCanvas(plugin);
+    const path = [...files.keys()].find(name => name.endsWith(".canvas"));
+    assert(path, "未写出 Canvas 文件");
+    const exported = JSON.parse(files.get(path)!);
+    equal(exported.edges.map((edge: any) => [edge.fromNode, edge.toNode, edge.color, edge.label, edge.fromEnd, edge.toEnd]), [
+      ["child", "end", "#ef4444", "关联标签", "arrow", "none"],
+      ["parent", "child", "#1fb98c", "结构标签", "arrow", "arrow"],
+    ], "Canvas 导出树形与自由线");
+    const preview = document.createElement("pre");
+    preview.className = "export-preview";
+    preview.style.cssText = "position:fixed;left:12%;top:42%;background:#fff;border:1px solid #718096;padding:12px";
+    preview.textContent = JSON.stringify(exported.edges, null, 2);
+    capture("FX-07", preview.outerHTML);
+
+    const importFile = async (name: string) => {
+      const count = notices.length;
+      await importCanvas(plugin);
+      const files = [...element(modal).querySelectorAll<HTMLElement>(".ms-canvas-item")];
+      const file = files.find(item => item.textContent === name);
+      assert(file, "文件未出现在 Canvas 导入列表：" + name);
+      file.click();
+      for (let i = 0; i < 30 && notices.length === count; i++) await frame();
+      assert(notices.slice(count).some(message => message.startsWith("已导入")), "Canvas 导入未成功：" + notices.slice(count).join(" "));
+    };
+    const addedEdges = () => store.edges.filter(edge => edge.from !== "child");
+    await importFile(path);
+    equal(addedEdges().slice(0, 2).map(edge => [edge.label, edge.color, edge.arrow]), [
+      ["关联标签", "#ef4444", "start"], ["结构标签", "#1fb98c", "both"],
+    ], "真实导出文件重新导入");
+    const cases = [
+      ["#A1b2C3", "none", "none", "#A1b2C3", "none"],
+      ["1", "none", "arrow", "#ef4444", "end"],
+      ["2", "arrow", undefined, "#f59e0b", "start"],
+      ["3", "arrow", "arrow", "#eab308", "both"],
+      ["4", undefined, "none", "#1fb98c", "none"],
+      ["5", undefined, "arrow", "#06b6d4", "end"],
+      ["6", "arrow", "none", "#8b5cf6", "start"],
+      ["red;url(x)", undefined, undefined, undefined, undefined],
+    ];
+    files.set("foreign.canvas", JSON.stringify({
+      nodes: ["root", ...cases.map((_, index) => String(index))].map(id => ({ id, type: "text", text: id, x: 0, y: 0 })),
+      edges: cases.map(([color, fromEnd, toEnd], index) => ({ fromNode: "root", toNode: String(index), label: String(index), color, fromEnd, toEnd })),
+    }));
+    await importFile("foreign.canvas");
+    equal(addedEdges().slice(2).map(edge => [edge.label, edge.color, edge.arrow]),
+      cases.map(([, , , color, arrow], index) => [String(index), color, arrow]), "六色预设、hex、四个箭头方向与非法色过滤");
+    return "两类线真文件往返，六色预设与 hex 映射正确，非法颜色安全移除";
+  }],
+];
+
+(async () => {
+  for (const [name, check] of checks) {
+    const fixture = await fresh();
+    try {
+      results.push({ name, passed: true, detail: await check(fixture) });
+    } catch (error) {
+      results.push({ name, passed: false, error: (error as Error).stack });
+      capture(name);
+    } finally {
+      document.querySelector(menu)?.remove();
+      for (const button of document.querySelectorAll<HTMLButtonElement>(".ms-modal button")) {
+        if (button.textContent === "取消") button.click();
+      }
+      document.querySelector(".ms-modal-bg")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      fixture.map.destroy();
+      await fixture.store.flush();
+      host.replaceChildren();
+    }
+  }
+  report.acceptanceScenes = [...scenes.keys()];
+  report.showAcceptanceScene(report.acceptanceScenes[0]);
+})().catch(error => { report.fatal = error.stack || String(error); })
+  .finally(() => { report.done = true; });
