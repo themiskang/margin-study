@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储和脑图落位计算。
  * [OUTPUT]: 提供阅读器共用的标注控制器和文档批注编辑入口。
- * [POS]: 连接阅读器交互、标注操作和保存活动。
+ * [POS]: 将阅读器摘录作为一个编辑提交。自由摘录从脑图视口落位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
@@ -3160,7 +3160,7 @@ export abstract class BaseAnnotationController {
       store.addCard(card);
       ann.cardId = card.id;
       const destinationMode = store.studySets?.find(item => item.id === store.activeStudySetId)?.excerptDestination?.mode;
-      if (destinationMode === "mindmap" || destinationMode !== "document" && store.settings?.autoNodeOnCard) this.addCardToMindmap(card);
+      if (destinationMode === "mindmap" || destinationMode === "free" || destinationMode !== "document" && store.settings?.autoNodeOnCard) this.addCardToMindmap(card);
       if (store.settings?.autoReview) {
         const deck = store.reviewDeckForStudySet();
         if (deck) {
@@ -3328,6 +3328,18 @@ export abstract class BaseAnnotationController {
     const set = store.studySets.find(item => item.id === store.activeStudySetId), destination = set?.excerptDestination;
     const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
     if (mode === "document") return;
+    // 旧阅读器适配器缺少模式接口时沿用默认落点。
+    if (store.isFreeExcerptMode?.()) {
+      const anchor = this.plugin.studyWorkspace?.freeExcerptAnchor?.() ?? { x: 40, y: 40 };
+      const rootCount = store.nodes.filter(node => node.parentId === null && node.canvasId === store.activeCanvasId).length;
+      store.addNode(this.placeExcerptNode({
+        id: uid("node"), parentId: null, title: card.front.slice(0, 60), cardId: card.id,
+        canvasId: store.activeCanvasId, docPath, image: card.image, collapsed: false,
+        ...anchor, color: this.branchColor(rootCount),
+      }));
+      this.plugin.refreshMindmap();
+      return;
+    }
     const candidate = mode === "fixed" && destination?.nodeId && destination.canvasId === store.activeCanvasId ? store.getNode(destination.nodeId) : undefined;
     const pinned = candidate?.canvasId === store.activeCanvasId ? candidate : undefined;
     let parentId: string | null = pinned ? pinned.parentId : this.ensureRoot(docPath);
@@ -3413,7 +3425,7 @@ export abstract class BaseAnnotationController {
   }
 
   private ensureRoot(docPath: string): string {
-    const existing = this.plugin.store.nodes.find((n) => n.docPath === docPath && n.parentId === null && n.canvasId === this.plugin.store.activeCanvasId && !n.hidden);
+    const existing = this.plugin.store.nodes.find((n) => n.docPath === docPath && n.parentId === null && !n.cardId && n.canvasId === this.plugin.store.activeCanvasId && !n.hidden);
     if (existing) return existing.id;
     const id = uid("node");
     const basename = docPath.split("/").pop()?.replace(/\.(pdf|docx)$/i, "") ?? docPath;

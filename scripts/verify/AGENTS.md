@@ -12,6 +12,7 @@
 - `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
 - `pdf-zoom-scroll-perf-acceptance.mjs` 在 DPR=2 下测密集文本列、滚轮预览和 50 页滚动。读取帧时、写入计数和 Chromium 样式重算时长。
 - `mindmap-edit-interaction-acceptance.mjs` 运行 FB-05 脑图编辑验收。
+- `free-excerpt-and-edge-model-acceptance.mjs` 验证自由摘录落点、撤重和连线字段往返。发布阶段核对构建指纹与串行门禁报告。
 - `mindmap-edit-interaction-fixture.txt` 以合成宿主检验多选合并、拖拽落点、直达新增与单次撤销。
 - `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。验证目录开关的双主题全配色逐帧对比度及关闭后的持续悬停对比度。验证独立 Word 与文档阅读器（HTML/EPUB/MD）的双主题工具栏几何和工作区工具栏隐藏。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。

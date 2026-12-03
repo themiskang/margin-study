@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 141,
-  "source": "Including PERF-01 through PERF-07, scripts/verify.mjs registers 141 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 142,
+  "source": "Including FX-1, scripts/verify.mjs registers 142 public automated suites with zero private fixture dependencies."
 }

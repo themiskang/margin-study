@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型与默认设置。
+ * [OUTPUT]: 提供项目数据类型、连线样式契约与默认设置。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -214,9 +214,24 @@ export interface Card {
 }
 
 // ===== 思维导图 =====
+export type EdgeLineStyle = "solid" | "dashed" | "dotted";
+export type EdgeArrow = "none" | "end" | "start" | "both";
+export type EdgePort = "auto" | "top" | "right" | "bottom" | "left";
+
+export interface EdgeStyleSpec {
+  color?: string;
+  lineStyle?: EdgeLineStyle;
+  width?: number;
+  arrow?: EdgeArrow;
+  fromPort?: EdgePort;
+  toPort?: EdgePort;
+}
+
 export interface MindNode {
   id: string;
   parentId: string | null;
+  /** 当前父节点到本节点的连线设置。 */
+  parentEdge?: EdgeStyleSpec & { label?: string };
   title: string;
   cardId?: string;
   docPath?: string;
@@ -241,7 +256,7 @@ export interface MindNode {
   y: number;
 }
 
-export interface Edge {
+export interface Edge extends EdgeStyleSpec {
   from: string;
   to: string;
   label?: string;
@@ -302,7 +317,7 @@ export interface StudySet {
   category?: string;
   fixedViews?: FixedMindmapView[];
   /** 摘录去向；缺少 mode 的旧数据按 fixed 处理。 */
-  excerptDestination?: { mode?: "default" | "mindmap" | "document" | "contents" | "selection" | "fixed"; canvasId?: string; nodeId?: string };
+  excerptDestination?: { mode?: "default" | "mindmap" | "free" | "document" | "contents" | "selection" | "fixed"; canvasId?: string; nodeId?: string };
   /** Absent in legacy data. Merely reading defaults never writes a migration. */
   scene?: StudySceneSelection;
   recallSettings?: { options: Record<RecallOptionKey, boolean>; coverAll: boolean; hintLanguage: "auto" | "zh" | "en"; mode?: "in-place" | "layered" };
@@ -449,6 +464,8 @@ export interface MarginStudySettings {
   autoCardOnRegion: boolean; // 区域摘录（套索框选）后自动生成摘录卡
   autoReview: boolean; // 阅读器新卡自动加入当前复习卡组
   autoNodeOnCard: boolean; // 生成卡片时自动在脑图创建对应节点（仿 MN 实时联动）
+  /** 缺省时自动连到文档中心。关闭时，默认摘录落点不建立连线。 */
+  excerptAutoConnect?: boolean;
   tagColors: Record<string, string>; // 标签 → 颜色 hex
   backupEnabled: boolean; // 每日自动备份 data.json
   lastBackup?: string; // 上次自动备份日期 YYYY-MM-DD（按天去重）

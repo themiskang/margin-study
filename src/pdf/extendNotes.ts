@@ -2,6 +2,7 @@
  * [INPUT]: ReaderView 的页面、笔记本与 Store，以及留白渲染与脑图落位计算。
  * [OUTPUT]: ExtendNotes 的留白编辑、提交与显示，以及页面坐标投影。
  * [POS]: 同步提交留白几何和卡片字段。异步生成派生卡片预览。
+ * [POS]: 留白加入脑图时使用学习集的自动连线设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Menu, Notice, setIcon } from "obsidian";
@@ -271,15 +272,17 @@ export class ExtendNotes {
     if(note.sourceAnnId){await this.ensureCard(note);this.reader.addExtendSourceToMindmap(note.sourceAnnId);}
     else {
       const card=await this.ensureCard(note);if(!card)return;card.hidden=false;
-      let root=store.nodes.find(node=>node.docPath===path&&node.parentId===null&&node.canvasId===canvasId&&!node.hidden);
-      const live = this.reader.plugin.studyWorkspace?.getMindmapNodeBounds?.(canvasId);
-      if (!root) {
+      const free = store.isFreeExcerptMode?.(), workspace = this.reader.plugin.studyWorkspace;
+      let root = free ? undefined : store.nodes.find(node => node.docPath === path && node.parentId === null && !node.cardId && node.canvasId === canvasId && !node.hidden);
+      const live = workspace?.getMindmapNodeBounds?.(canvasId);
+      if (!free && !root) {
         root = placeNode(store, { id: uid("node"), parentId: null, title: path.split("/").pop() ?? path,
           docPath: path, canvasId, collapsed: false, x: 40, y: 40 }, live);
         store.addNode(root);
       }
-      store.addNode(placeNode(store, { id: uid("node"), parentId: root.id, cardId: card.id, title: note.text.slice(0, 60) || "留白",
-        docPath: path, canvasId, collapsed: false, x: 320, y: 40 }, live));
+      const anchor = free ? workspace?.freeExcerptAnchor?.() ?? { x: 40, y: 40 } : { x: 320, y: 40 };
+      store.addNode(placeNode(store, { id: uid("node"), parentId: root?.id ?? null, cardId: card.id, title: note.text.slice(0, 60) || "留白",
+        docPath: path, canvasId, collapsed: false, ...anchor }, live));
     }
     const changed=[...store.cards,...store.nodes].filter(item=>!before.has(item.id)||before.get(item.id)!==item.hidden).map(item=>({id:item.id,before:before.has(item.id)?before.get(item.id):true,after:item.hidden}));
     // Store delivers its card/node history notification in a microtask. Publish the

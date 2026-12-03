@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
- * [OUTPUT]: 导出学习集工作区视图、视图类型和脑图节点的实时尺寸。
+ * [OUTPUT]: 导出学习集工作区视图、视图类型、自由摘录锚点和脑图节点的实时尺寸。
  * [POS]: 协调导航、面板和专注态。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -960,7 +960,7 @@ export class StudyWorkspaceView extends ItemView {
       this.undoButton=null;
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
-      const label=destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
+      const label=destination?.mode==="free"?"自由摘录（不自动连线）":destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
       const button=el("button",{type:"button",class:"ms-excerpt-destination clickable-icon","aria-label":"摘录落点："+label,title:label});
       setNativeIcon(button,"crosshair");
       button.addEventListener("click",()=>this.openExcerptDestinationMenu(button));
@@ -1042,6 +1042,10 @@ export class StudyWorkspaceView extends ItemView {
   }
   public getMindmapNodeBounds(canvasId?: string): ReadonlyMap<string, NodeBounds> | undefined {
     return this.renderer?.getNodeBounds(canvasId);
+  }
+
+  public freeExcerptAnchor(): { x: number; y: number } | undefined {
+    return this.renderer?.viewportAnchor();
   }
 
   public excerptPlacement(): { parentId?: string; x?: number; y?: number } {
@@ -1267,6 +1271,9 @@ export class StudyWorkspaceView extends ItemView {
     }));
     menu.addItem(item => item.setTitle("自动加入脑图").setChecked(mode === "mindmap").onClick(() => {
       store.updateStudySet(set.id, { excerptDestination: { mode: "mindmap" } }); this.drawToolbar();
+    }));
+    menu.addItem(item => item.setTitle("自由摘录（不自动连线）").setChecked(mode === "free").onClick(() => {
+      store.updateStudySet(set.id, { excerptDestination: { mode: "free" } }); this.drawToolbar();
     }));
     menu.addItem(item => item.setTitle("只留在文档").setChecked(mode === "document").onClick(() => {
       store.updateStudySet(set.id, { excerptDestination: { mode: "document" } }); this.drawToolbar();

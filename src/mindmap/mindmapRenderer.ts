@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖脑图数据、卡片操作、手写控制器、宿主界面和落位计算。
- * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增与实时尺寸读取。
+ * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增、视口锚点与实时尺寸读取。
  * [POS]: 独立订阅数据域版本，合并重绘与滚轮缩放。批量挂载和测量节点，保留拖拽、选区和连线操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -474,6 +474,11 @@ export class MindmapRenderer {
 
   captureViewport(): { scale: number; x: number; y: number } {
     return { scale: this.viewScale, x: (this.scrollEl?.scrollLeft ?? 0) - this.viewGutterX, y: (this.scrollEl?.scrollTop ?? 0) - this.viewGutterY };
+  }
+  viewportAnchor(): { x: number; y: number } | undefined {
+    if (!this.scrollEl?.clientWidth || !this.scrollEl.clientHeight || this.renderedCanvasId !== this.currentCanvasId()) return;
+    const view = this.captureViewport();
+    return { x: Math.max(40, (view.x + 40) / view.scale), y: Math.max(40, (view.y + 40) / view.scale) };
   }
   restoreViewport(view: { scale: number; x: number; y: number }): void {
     if (!this.scrollEl || !Number.isFinite(view.scale) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return;
@@ -1086,12 +1091,13 @@ export class MindmapRenderer {
       const store = this.plugin.store, canvasId = store.activeCanvasId;
       const existing = store.nodes.find(node => node.cardId === card.id && node.canvasId === canvasId);
       if (existing) { if (existing.hidden) this.plugin.store.setNodeHidden(existing.id, false); refresh(); return; }
-      const root = store.nodes.find(node => node.docPath === card.docPath && !node.parentId && node.canvasId === canvasId);
-      const parentId = root?.id ?? uid("node");
-      if (!root) this.addPlacedNode({ id: parentId, parentId: null, title: card.docPath.split("/").pop() ?? "文档",
+      const free = store.isFreeExcerptMode?.(), anchor = free ? this.viewportAnchor() ?? { x: 40, y: 40 } : { x: 320, y: 40 };
+      const root = free ? undefined : store.nodes.find(node => node.docPath === card.docPath && !node.parentId && !node.cardId && node.canvasId === canvasId && !node.hidden);
+      const parentId = free ? null : root?.id ?? uid("node");
+      if (parentId && !root) this.addPlacedNode({ id: parentId, parentId: null, title: card.docPath.split("/").pop() ?? "文档",
         docPath: card.docPath, canvasId, collapsed: false, x: 40, y: 40 });
       this.addPlacedNode({ id: uid("node"), parentId, cardId: card.id, title: card.front.slice(0, 60) || "卡片",
-        docPath: card.docPath, canvasId, collapsed: false, x: 320, y: 40 });
+        docPath: card.docPath, canvasId, collapsed: false, ...anchor });
       refresh();
     }, !card);
     const pickTarget = (label: string, run: (targetId: string) => void) => {
@@ -2706,24 +2712,27 @@ export class MindmapRenderer {
     if (!card) return;
 
     const docPath = card.docPath;
-    const rootId = this.ensureRoot(docPath);
     if (this.scopedNodes().some((n) => n.cardId === card!.id)) {
       new Notice("该卡片已在当前脑图中；可复制节点后粘贴引用或独立克隆");
       return;
     }
 
     if (!this.world) return;
+    const store = this.plugin.store;
+    const canvasId = this.currentCanvasId();
+    const studySetId = this.currentCanvas()?.studySetId ?? store.activeStudySetId;
+    const parentId = store.isFreeExcerptMode?.(studySetId) ? null : this.ensureRoot(docPath);
     const point = this.viewCoordinates(e.clientX, e.clientY);
     const x = point.worldX;
     const y = point.worldY;
 
-    this.plugin.store.addNode({
+    store.addNode({
       id: uid("node"),
-      parentId: rootId,
+      parentId,
       title: card.front,
       cardId: card.id,
       docPath,
-      canvasId: this.currentCanvasId(),
+      canvasId,
       reference: true,
       image: card.image,
       collapsed: false,

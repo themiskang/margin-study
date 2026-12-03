@@ -1,4 +1,9 @@
-/** A06 功能搜索验收：合成插件 + 命令间谍 + 真实 settings.ts 渲染；绝不读取真实 vault。 */
+/**
+ * [INPUT]: 使用合成插件、命令记录和真实插件设置面板。
+ * [OUTPUT]: 核对功能索引、搜索、执行与定位的验收结果。
+ * [POS]: 检查每个桌面设置项都能在功能索引中定位。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { FEATURE_INDEX, openFeatureSearch, runFeature, queryFeatures, installFeatureSearchHotkey, openSettingAndReveal } from "__PROJECT__/src/search/featureSearch";
 import { MarginStudySettingTab } from "__PROJECT__/src/settings";
 
@@ -96,7 +101,7 @@ check("every settings feature names an existing rendered setting", () => {
   tab.display();
   settingHost.append(tab.containerEl);
   const names = [...settingHost.querySelectorAll(".setting-item-name")].map((node) => (node as HTMLElement).textContent!.trim());
-  assert(names.length === 24, "expected 24 desktop settings, got " + names.length + ": " + names.join(","));
+  assert(names.length === 25, "expected 25 desktop settings, got " + names.length + ": " + names.join(","));
   const settingEntries = FEATURE_INDEX.filter((entry) => entry.kind === "setting");
   assert(settingEntries.length === names.length, "settings entries " + settingEntries.length + " != rendered " + names.length);
   for (const entry of settingEntries) assert(names.includes(entry.setting!), "setting missing: " + entry.setting);
@@ -107,6 +112,9 @@ check("every settings feature names an existing rendered setting", () => {
   assert(queryFeatures("blockSidebarSwipe").some((entry) => entry.id === "settings.block-sidebar-swipe" && entry.setting === "阅读区禁止左右滑动开侧栏"), "blockSidebarSwipe setting not found");
   for (const query of ["拖选", "autoHighlightOnSelect"]) {
     assert(queryFeatures(query).some((entry) => entry.id === "settings.auto-highlight-select" && entry.setting === "拖选文本自动高亮"), "auto-highlight-select setting not found: " + query);
+  }
+  for (const query of ["自由摘录", "excerptAutoConnect"]) {
+    assert(queryFeatures(query).some((entry) => entry.id === "settings.excerpt-auto-connect" && entry.setting === "摘录自动连到中心节点"), "excerpt-auto-connect setting not found: " + query);
   }
 });
 

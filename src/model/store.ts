@@ -1,13 +1,14 @@
 /**
  * [INPUT]: 依赖 Obsidian 存储适配器、模型、标注、升级备份、macOS 主数据交换和保存反馈。
  * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。限制保存心跳数量，保留审计事件。
+ * [OUTPUT]: 提供自由摘录模式判定与连线原子编辑。用同一契约校验加载与编辑。
  * [POS]: 串行提交主数据和侧车。迁移内联图片并去除卡片节点的重复图片。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, TFile, Notice } from "obsidian";
 import { sha256Hex } from "../utils/sha256";
 import {
-  Annotation, Card, CardState, DEFAULT_HANDWRITING_PRESETS, DEFAULT_SETTINGS, DocMeta, Edge,
+  Annotation, Card, CardState, DEFAULT_HANDWRITING_PRESETS, DEFAULT_SETTINGS, DocMeta, Edge, EdgeStyleSpec,
   MarginStudySettings, MindNode, PluginData, StudySet, MindCanvas, MindSubmap,
   MindmapFragment, PasteOptions, CardSource, DocumentRecord, ReviewDeck, HandwritingPresetSpec, StudySceneId, StudySceneSelection, StudySceneTemplate, LocalEvent, LocalEventKind, SyncStatusItem,
 } from "../types";
@@ -60,6 +61,63 @@ const SERIALIZE_CHUNK = 64 * 1024;
 const MAIN_SCHEMA_VERSION = 3;
 const SIDECAR_SCHEMA_VERSION = 2;
 const LOCAL_HEARTBEAT_LIMIT = 10;
+export const EDGE_LINE_STYLES = ["solid", "dashed", "dotted"] as const;
+export const EDGE_ARROWS = ["none", "end", "start", "both"] as const;
+export const EDGE_PORTS = ["auto", "top", "right", "bottom", "left"] as const;
+const EXCERPT_DESTINATION_MODES = ["default", "mindmap", "free", "document", "contents", "selection", "fixed"] as const;
+const EDGE_STYLE_KEYS = ["color", "lineStyle", "width", "arrow", "fromPort", "toPort"] as const;
+type ParentEdge = NonNullable<MindNode["parentEdge"]>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function isSafeEdgeColor(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length <= 32 &&
+    /^(?:#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})|(?:rgb|hsl)a?\([\d.,%\s/]+\)|var\(--[a-z0-9-]+\))$/i.test(value.trim());
+}
+
+export function isValidEdgeStyleSpec(value: unknown): value is ParentEdge {
+  return isRecord(value) &&
+    (value.color === undefined || isSafeEdgeColor(value.color)) &&
+    (value.lineStyle === undefined || EDGE_LINE_STYLES.some(style => style === value.lineStyle)) &&
+    (value.width === undefined || typeof value.width === "number" && Number.isFinite(value.width) && value.width >= 1 && value.width <= 8) &&
+    (value.arrow === undefined || EDGE_ARROWS.some(arrow => arrow === value.arrow)) &&
+    (value.fromPort === undefined || EDGE_PORTS.some(port => port === value.fromPort)) &&
+    (value.toPort === undefined || EDGE_PORTS.some(port => port === value.toPort)) &&
+    (value.label === undefined || typeof value.label === "string");
+}
+
+function isValidExcerptDestination(value: unknown): boolean {
+  return value === undefined || isRecord(value) &&
+    (value.mode === undefined || EXCERPT_DESTINATION_MODES.some(mode => mode === value.mode)) &&
+    (value.canvasId === undefined || typeof value.canvasId === "string") &&
+    (value.nodeId === undefined || typeof value.nodeId === "string");
+}
+
+function setNodeParent(node: MindNode, parentId: string | null): void {
+  if (node.parentId !== parentId) delete node.parentEdge;
+  node.parentId = parentId;
+}
+
+function mergeEdgeMetadata(first: Edge, second: Edge): void {
+  for (const key of EDGE_STYLE_KEYS) {
+    if (first[key] === undefined && second[key] !== undefined) Object.assign(first, { [key]: second[key] });
+  }
+  const labels = [...new Set([...(first.label ?? "").split("\n"), ...(second.label ?? "").split("\n")].filter(Boolean))];
+  if (labels.length || first.label !== undefined) first.label = labels.join("\n");
+}
+
+const edgeKey = (edge: Edge): string => JSON.stringify([edge.from, edge.to]);
+
+function patchedEdgeMetadata(current: ParentEdge, patch: ParentEdge): ParentEdge {
+  const metadata: ParentEdge = {};
+  for (const key of [...EDGE_STYLE_KEYS, "label"] as const) {
+    const value = Object.prototype.hasOwnProperty.call(patch, key) ? patch[key] : current[key];
+    if (value !== undefined) Object.assign(metadata, { [key]: value });
+  }
+  return metadata;
+}
 
 function retainLocalEvents(events: readonly LocalEvent[]): LocalEvent[] {
   const remaining = { pending: LOCAL_HEARTBEAT_LIMIT, saved: LOCAL_HEARTBEAT_LIMIT };
@@ -353,8 +411,10 @@ export class Store {
       if (typeof c.front !== "string" || typeof c.docPath !== "string" || (c.links != null && (!Array.isArray(c.links) || c.links.some((v: unknown) => typeof v !== "string"))) || (c.tags != null && (!Array.isArray(c.tags) || c.tags.some((v: unknown) => typeof v !== "string")))) throw new Error("卡片内容格式无效");
     }
     for (const n of data.nodes ?? []) if (typeof n.title !== "string" || !Number.isFinite(n.x) || !Number.isFinite(n.y) || (n.parentId != null && typeof n.parentId !== "string")) throw new Error("脑图节点格式无效");
-    for (const e of data.edges ?? []) if (!e || typeof e.from !== "string" || typeof e.to !== "string") throw new Error("脑图连线格式无效");
+    for (const n of data.nodes ?? []) if (n.parentEdge !== undefined && !isValidEdgeStyleSpec(n.parentEdge)) throw new Error("父子连线格式无效");
+    for (const e of data.edges ?? []) if (!isValidEdgeStyleSpec(e) || typeof (e as Edge).from !== "string" || typeof (e as Edge).to !== "string") throw new Error("脑图连线格式无效");
     for (const s of data.studySets ?? []) if (typeof s.name !== "string" || !Array.isArray(s.docPaths) || s.docPaths.some((p: unknown) => typeof p !== "string")) throw new Error("学习集格式无效");
+    for (const s of data.studySets ?? []) if (!isValidExcerptDestination(s.excerptDestination)) throw new Error("摘录落点格式无效");
     for (const c of data.canvases ?? []) {
       if (typeof c.name !== "string" || typeof c.studySetId !== "string") throw new Error("画布格式无效");
       if (c.submaps !== undefined) {
@@ -2650,21 +2710,32 @@ export class Store {
         }
         if (nextParent !== headNode.parentId) {
           archive.movedParents!.push({id:headNode.id,before:headNode.parentId,after:nextParent});
-          headNode.parentId = nextParent;
+          setNodeParent(headNode, nextParent);
         }
       }
       for (const node of this.nodes) if (!collapse.has(node.id) && node.parentId && collapse.has(node.parentId)) {
         let parent: string | null = headNode && headNode.canvasId === node.canvasId && headNode.id !== node.id ? headNode.id : null;
         if (node.id === headNode?.id) { parent = this.getNode(node.parentId)?.parentId ?? null; while (parent && collapse.has(parent)) parent = this.getNode(parent)?.parentId ?? null; }
-        archive.movedParents!.push({id:node.id,before:node.parentId,after:parent}); node.parentId = parent;
+        archive.movedParents!.push({id:node.id,before:node.parentId,after:parent});
+        setNodeParent(node, parent);
       }
       archive.collapsedNodeIds!.push(...collapse);
       const mapped = this.edges.filter(e => collapse.has(e.from) || collapse.has(e.to)).flatMap(e => {
         if (!headNode) return [];
         return [{...e,from:collapse.has(e.from)?headNode.id:e.from,to:collapse.has(e.to)?headNode.id:e.to}].filter(x => x.from !== x.to);
       });
-      archive.mappedEdges!.push(...clone(mapped));
-      this.edges = [...this.edges.filter(e => !collapse.has(e.from) && !collapse.has(e.to)),...mapped];
+      const liveEdges = new Map(this.edges.filter(edge => !collapse.has(edge.from) && !collapse.has(edge.to))
+        .map(edge => [edgeKey(edge), edge]));
+      const mergedEdges = new Map<string, Edge>();
+      for (const edge of mapped) {
+        const key = edgeKey(edge), existing = liveEdges.get(key);
+        if (existing) mergeEdgeMetadata(existing, edge);
+        else liveEdges.set(key, edge);
+        mergedEdges.set(key, existing ?? edge);
+      }
+      // 解合并须识别去重后的连线。原连线仍保存在 archive.edges。
+      archive.mappedEdges!.push(...clone([...mergedEdges.values()]));
+      this.edges = [...liveEdges.values()];
       this.nodes = this.nodes.filter(n => !collapse.has(n.id));
       for (const set of this.studySets) if (set.cardIds?.some(id => mergedIds.has(id))) set.cardIds = [...new Set([...set.cardIds,keepId])];
       for (const source of keep.sources ?? []) if (source.anchorAnnId) this.track(this.loadAnnotations(source.docPath).then(anns => {
@@ -2704,7 +2775,14 @@ export class Store {
         if (!live && collapsed.has(node.id)) this.nodes.push({...node,hidden:false,occluded:occluded??node.occluded,updatedAt:now});
         else if (live && collapsed.has(node.id)) { live.cardId = node.cardId; live.hidden = false; live.occluded = occluded??live.occluded; live.updatedAt = now; }
       }
-      for (const move of [...(archive.movedParents ?? [])].reverse()) { const node = this.getNode(move.id); if (node?.parentId === move.after) node.parentId = move.before; }
+      const originalNodes = new Map(archive.nodes.map(node => [node.id, node]));
+      for (const move of [...(archive.movedParents ?? [])].reverse()) {
+        const node = this.getNode(move.id);
+        if (node?.parentId !== move.after) continue;
+        setNodeParent(node, move.before);
+        const original = originalNodes.get(move.id);
+        if (original?.parentId === move.before && original.parentEdge) node.parentEdge = original.parentEdge;
+      }
       this.edges = this.edges.filter(edge => !(archive.mappedEdges ?? []).some(mapped => same(mapped,edge)));
       this.edges.push(...archive.edges.filter(edge => this.getNode(edge.from) && this.getNode(edge.to)));
       for (const entry of [...(archive.cardLinks ?? [])].reverse()) {
@@ -2729,6 +2807,7 @@ export class Store {
   }
   addNode(n: MindNode): void { this.mutate("添加节点", () => {
     if (this.getNode(n.id)) throw new Error("节点 id 已存在");
+    if (n.parentEdge !== undefined && !isValidEdgeStyleSpec(n.parentEdge)) throw new Error("父子连线格式无效");
     const parent = n.parentId ? this.getNode(n.parentId) : undefined;
     n.canvasId ??= parent?.canvasId ?? this.activeCanvasId;
     n.order ??= this.nodes.filter(x => x.parentId === n.parentId && x.canvasId === n.canvasId).length;
@@ -2738,7 +2817,11 @@ export class Store {
   addNodes(nodes: MindNode[]): void { this.mutate("添加节点", () => { for (const node of nodes) this.addNode(node); }); }
   updateNode(id: string, patch: Partial<MindNode>): void { this.mutate("编辑节点", () => {
     const n = this.getNode(id); if (!n) return;
-    if (patch.parentId !== undefined) this.assertParent(id, patch.parentId);
+    if (patch.parentEdge !== undefined && !isValidEdgeStyleSpec(patch.parentEdge)) throw new Error("父子连线格式无效");
+    if (patch.parentId !== undefined) {
+      this.assertParent(id, patch.parentId);
+      setNodeParent(n, patch.parentId);
+    }
     Object.assign(n, patch, { id });
   }); }
   updateNodes(patches: { id: string; patch: Partial<MindNode> }[]): void { this.mutate("编辑节点", () => { for (const p of patches) this.updateNode(p.id, p.patch); }); }
@@ -2750,7 +2833,7 @@ export class Store {
   removeNode(id: string): void { this.removeNodes([id]); }
   removeExcerptFromMindmap(id: string): boolean {
     const node=this.getNode(id);if(!node||!node.cardId)return false;
-    this.mutate("撤出脑图",()=>{for(const child of this.nodes)if(child.parentId===id)child.parentId=node.parentId;
+    this.mutate("撤出脑图",()=>{for(const child of this.nodes)if(child.parentId===id)setNodeParent(child,node.parentId);
       this.nodes=this.nodes.filter(item=>item.id!==id);this.edges=this.edges.filter(edge=>edge.from!==id&&edge.to!==id);});return true;
   }
   removeNodes(ids: string[]): void { this.mutate("删除节点", () => {
@@ -2793,11 +2876,16 @@ export class Store {
     return this.mutate("断开脑图关联", () => {
       const source = this.getNode(from)?.cardId, target = this.getNode(to)?.cardId;
       this.removeEdge(from, to);
-      const remaining = source && target && this.edges.some(item => this.getNode(item.from)?.cardId === source && this.getNode(item.to)?.cardId === target);
-      const card = source ? this.getCard(source) : undefined;
-      if (card && target && !remaining) this.updateCard(card.id, { links: card.links.filter(id => id !== target) });
+      this.unlinkCardPairWithoutEdges(source, target);
       return true;
     });
+  }
+  private unlinkCardPairWithoutEdges(source?: string, target?: string): void {
+    const card = source ? this.getCard(source) : undefined;
+    if (!card || !target || !card.links.includes(target)) return;
+    if (!this.edges.some(edge => this.getNode(edge.from)?.cardId === source && this.getNode(edge.to)?.cardId === target)) {
+      this.updateCard(card.id, { links: card.links.filter(id => id !== target) });
+    }
   }
   private assertParent(id: string, parentId: string | null): void {
     if (parentId === null) return;
@@ -2806,19 +2894,87 @@ export class Store {
   }
   reparentNode(id: string, parentId: string | null, index?: number): void { this.mutate("移动分支", () => {
     this.assertParent(id, parentId); const n = this.getNode(id); if (!n) return;
-    n.parentId = parentId; const siblings = this.nodes.filter(x => x.id !== id && x.parentId === parentId && x.canvasId === n.canvasId).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
+    setNodeParent(n, parentId); const siblings = this.nodes.filter(x => x.id !== id && x.parentId === parentId && x.canvasId === n.canvasId).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
     siblings.splice(Math.max(0, Math.min(index ?? siblings.length, siblings.length)), 0, n); siblings.forEach((s, i) => s.order = i);
   }); }
-  addEdge(from: string, to: string, label?: string): void { this.mutate("添加关联", () => {
-    const a = this.getNode(from), b = this.getNode(to); if (!a || !b || a.canvasId !== b.canvasId || from === to) return;
-    const existing = this.edges.find(e => e.from === from && e.to === to);
-    if (existing) { existing.label = [...new Set([existing.label, label].filter(Boolean))].join("\n") || undefined; return; }
-    // A direct parent-child relationship already renders a structural edge.
-    // Keep explicit links from adding its reverse visual duplicate.
-    if (!label && (a.parentId === to || b.parentId === from)) return;
-    this.edges.push({ from, to, label });
-  }); }
+  addEdge(from: string, to: string, label?: string, style?: EdgeStyleSpec): void {
+    if ((style !== undefined && !isValidEdgeStyleSpec(style)) || (label !== undefined && typeof label !== "string")) throw new Error("脑图连线格式无效");
+    const edge = { from, to, ...patchedEdgeMetadata({}, { ...style, label }) };
+    this.mutate("添加关联", () => {
+      const a = this.getNode(from), b = this.getNode(to); if (!a || !b || a.canvasId !== b.canvasId || from === to) return;
+      const existing = this.edges.find(e => e.from === from && e.to === to);
+      if (existing) { mergeEdgeMetadata(existing, edge); return; }
+      // A direct parent-child relationship already renders a structural edge.
+      // Keep explicit links from adding its reverse visual duplicate.
+      // 导入恢复已保存的显式连线，包括后来清空标签的连线。
+      if (!this.studySetImportCanvasId && !label && (a.parentId === to || b.parentId === from)) return;
+      this.edges.push(edge);
+    });
+  }
   removeEdge(from: string, to: string): void { this.mutate("删除关联", () => { this.edges = this.edges.filter(e => !(e.from === from && e.to === to)); }); }
+
+  updateEdge(from: string, to: string, patch: ParentEdge & { nextFrom?: string; nextTo?: string }): boolean {
+    const edge = this.edges.find(item => item.from === from && item.to === to);
+    if (!edge) return false;
+    if (!isValidEdgeStyleSpec(patch) || patch.nextFrom !== undefined && typeof patch.nextFrom !== "string" ||
+      patch.nextTo !== undefined && typeof patch.nextTo !== "string") throw new Error("脑图连线格式无效");
+    const metadata = patchedEdgeMetadata(edge, patch);
+    const nextFrom = patch.nextFrom ?? from, nextTo = patch.nextTo ?? to;
+    const moved = nextFrom !== from || nextTo !== to;
+    const source = this.getNode(nextFrom), target = this.getNode(nextTo);
+    if (moved) {
+      if (!source || !target || nextFrom === nextTo || source.canvasId !== target.canvasId) throw new Error("不能建立自环或跨画布连线，连线两端必须存在");
+      if (this.edges.some(item => item !== edge && item.from === nextFrom && item.to === nextTo)) throw new Error("脑图连线已存在");
+      if (!metadata.label?.trim() && (source.parentId === nextTo || target.parentId === nextFrom)) throw new Error("连线与父子关系重复");
+    }
+    const oldSource = this.getNode(from)?.cardId, oldTarget = this.getNode(to)?.cardId;
+    return this.mutate("编辑连线", () => {
+      edge.from = nextFrom; edge.to = nextTo;
+      for (const key of [...EDGE_STYLE_KEYS, "label"] as const) {
+        if (metadata[key] === undefined) delete edge[key];
+        else Object.assign(edge, { [key]: metadata[key] });
+      }
+      if (moved) {
+        this.unlinkCardPairWithoutEdges(oldSource, oldTarget);
+        if (source?.cardId && target?.cardId && !this.getCard(source.cardId)?.links.includes(target.cardId)) this.linkCards(source.cardId, target.cardId);
+      }
+      return true;
+    });
+  }
+
+  updateParentEdge(nodeId: string, patch: ParentEdge | null): boolean {
+    const node = this.getNode(nodeId);
+    if (!node?.parentId) return false;
+    if (patch !== null && !isValidEdgeStyleSpec(patch)) throw new Error("父子连线格式无效");
+    const metadata = patch === null ? {} : patchedEdgeMetadata(node.parentEdge ?? {}, patch);
+    return this.mutate("编辑连接线", () => {
+      if (Object.keys(metadata).length) node.parentEdge = metadata;
+      else delete node.parentEdge;
+      return true;
+    });
+  }
+
+  detachParentEdge(nodeId: string): boolean {
+    if (!this.getNode(nodeId)?.parentId) return false;
+    return this.mutate("断开父子连线", () => {
+      this.reparentNode(nodeId, null);
+      return true;
+    });
+  }
+
+  convertParentEdgeToFreeEdge(nodeId: string): boolean {
+    const node = this.getNode(nodeId), parent = node?.parentId ? this.getNode(node.parentId) : undefined;
+    if (!node || !parent) return false;
+    const metadata = node.parentEdge;
+    return this.mutate("转为自由关联", () => {
+      this.reparentNode(nodeId, null);
+      const existing = this.edges.find(edge => edge.from === parent.id && edge.to === nodeId);
+      if (existing) Object.assign(existing, metadata);
+      else this.addEdge(parent.id, nodeId, metadata?.label, metadata);
+      if (parent.cardId && node.cardId && !this.getCard(parent.cardId)?.links.includes(node.cardId)) this.linkCards(parent.cardId, node.cardId);
+      return true;
+    });
+  }
 
   copySubtree(ids: string[]): MindmapFragment { const all = this.descendants(ids); const cards = new Set(this.nodes.filter(n => all.has(n.id)).map(n => n.cardId)); return clone({ nodes: this.nodes.filter(n => all.has(n.id)), edges: this.edges.filter(e => all.has(e.from) && all.has(e.to)), cards: this.cards.filter(c => cards.has(c.id)) }); }
   pasteSubtree(fragment: MindmapFragment, options: PasteOptions): string[] {
@@ -2832,7 +2988,11 @@ export class Store {
       const offset = options.offset ?? { x: 40, y: 40 };
       // Build every ID first, then parents. Fragment storage order is immaterial.
       for (const n of fragment.nodes) {
-        const copy = clone(n); copy.id = ids.get(n.id)!; copy.parentId = n.parentId && ids.has(n.parentId) ? ids.get(n.parentId)! : options.parentId ?? null;
+        const copy = clone(n);
+        copy.id = ids.get(n.id)!;
+        const copiedParentId = n.parentId ? ids.get(n.parentId) : undefined;
+        if (copiedParentId) copy.parentId = copiedParentId;
+        else setNodeParent(copy, options.parentId ?? null);
         copy.canvasId = targetCanvas; copy.x += offset.x; copy.y += offset.y; copy.sourceNodeId = options.mode === "reference" ? n.id : undefined;
         if (copy.submapId) {
           const source = this.canvases.find(canvas => canvas.id === n.canvasId)?.submaps?.find(submap => submap.id === n.submapId && submap.rootNodeId === n.id);
@@ -2880,7 +3040,7 @@ export class Store {
         (target.submaps ??= []).push(...transferring);
       }
       for (const node of this.nodes) if (moved.has(node.id)) { node.canvasId = canvasId; node.x += offset.x; node.y += offset.y; }
-      roots.forEach((node,index) => { node.parentId = parentId; node.order = siblings.length + index; });
+      roots.forEach((node,index) => { setNodeParent(node, parentId); node.order = siblings.length + index; });
       // Internal links travel with the branch; explicit links cannot cross canvases.
       this.edges = this.edges.filter(edge => this.getNode(edge.from)?.canvasId === this.getNode(edge.to)?.canvasId);
       return this.nodes.filter(node => moved.has(node.id)).map(node => node.id);
@@ -2900,8 +3060,8 @@ export class Store {
     else keep.title = [...new Set(selected.map(n => n.title))].join("\n\n");
     keep.tags = [...new Set(selected.flatMap(n => n.tags ?? []))]; keep.comments = selected.flatMap(n => n.comments ?? []);
     // A selected ancestor may be removed: walk to its first surviving parent.
-    let parent = keep.parentId; const visited = new Set<string>(); while (parent && removed.has(parent) && !visited.has(parent)) { visited.add(parent); parent = this.getNode(parent)?.parentId ?? null; } keep.parentId = parent === keep.id ? null : parent;
-    for (const n of this.nodes) if (!removed.has(n.id) && n.id !== keep.id && n.parentId && removed.has(n.parentId)) n.parentId = keep.id;
+    let parent = keep.parentId; const visited = new Set<string>(); while (parent && removed.has(parent) && !visited.has(parent)) { visited.add(parent); parent = this.getNode(parent)?.parentId ?? null; } setNodeParent(keep, parent === keep.id ? null : parent);
+    for (const n of this.nodes) if (!removed.has(n.id) && n.id !== keep.id && n.parentId && removed.has(n.parentId)) setNodeParent(n, keep.id);
     this.nodes = this.nodes.filter(n => !removed.has(n.id));
     this.edges = this.edges.map(e => ({ ...e, from: removed.has(e.from) ? keep.id : e.from, to: removed.has(e.to) ? keep.id : e.to }));
     return keep.id;
@@ -2916,19 +3076,35 @@ export class Store {
         if (!card) n.cardId = undefined;
         else if (n.image && n.image === card.image && /^data:/i.test(n.image)) delete n.image;
       }
-      if (n.parentId && (!nodes.has(n.parentId) || nodes.get(n.parentId)?.canvasId !== n.canvasId)) n.parentId = null;
+      if (n.parentId && (!nodes.has(n.parentId) || nodes.get(n.parentId)?.canvasId !== n.canvasId)) setNodeParent(n, null);
       const chain = new Set([n.id]); let p = n.parentId;
-      while (p) { if (chain.has(p)) { n.parentId = null; break; } chain.add(p); p = nodes.get(p)?.parentId ?? null; }
+      while (p) { if (chain.has(p)) { setNodeParent(n, null); break; } chain.add(p); p = nodes.get(p)?.parentId ?? null; }
+      if (!n.parentId && n.parentEdge !== undefined) delete n.parentEdge;
     }
     for (const canvas of this.canvases) if (canvas.submaps) canvas.submaps = canvas.submaps.filter(submap => {
       const root = nodes.get(submap.rootNodeId);
       return root?.canvasId === canvas.id && root.submapId === submap.id;
     });
     for (const node of this.nodes) if (node.submapId && !this.canvases.find(canvas => canvas.id === node.canvasId)?.submaps?.some(submap => submap.id === node.submapId && submap.rootNodeId === node.id)) delete node.submapId;
-    const seen = new Map<string, Edge>(); this.edges = this.edges.filter(e => { const key = e.from + ":" + e.to; if (!nodes.has(e.from) || !nodes.has(e.to) || e.from === e.to || nodes.get(e.from)?.canvasId !== nodes.get(e.to)?.canvasId) return false; const existing = seen.get(key); if (existing) { existing.label = [...new Set([...(existing.label ?? "").split("\n"), ...(e.label ?? "").split("\n")].filter(Boolean))].join("\n") || undefined; return false; } seen.set(key,e); return true; });
+    const seen = new Map<string, Edge>();
+    this.edges = this.edges.filter(edge => {
+      const from = nodes.get(edge.from), to = nodes.get(edge.to);
+      if (!from || !to || from === to || from.canvasId !== to.canvasId) return false;
+      const key = edgeKey(edge);
+      const existing = seen.get(key);
+      if (existing) { mergeEdgeMetadata(existing, edge); return false; }
+      seen.set(key, edge);
+      return true;
+    });
     if (this.activeStudySetId && !this.studySets.some(s => s.id === this.activeStudySetId)) { this.activeStudySetId = undefined; this.activeCanvasId = undefined; }
     if (this.activeCanvasId && !this.canvases.some(c => c.id === this.activeCanvasId && c.studySetId === this.activeStudySetId)) this.activeCanvasId = this.canvases.find(c => c.studySetId === this.activeStudySetId)?.id;
     if (this.activeStudySetId && !this.activeCanvasId) this.activeCanvasId = this.canvases.find(c => c.studySetId === this.activeStudySetId)?.id;
+  }
+
+  isFreeExcerptMode(studySetId = this.activeStudySetId): boolean {
+    const destination = this.studySets.find(set => set.id === studySetId)?.excerptDestination;
+    const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
+    return mode === "free" || mode === "default" && this.settings.excerptAutoConnect === false;
   }
 
   createStudySet(name: string, docPaths: string[] = []): StudySet { return this.mutate("创建学习集", () => {
@@ -2937,6 +3113,7 @@ export class Store {
   }); }
   updateStudySet(id: string, patch: Partial<StudySet>): void { this.mutate("编辑学习集", () => {
     const set = this.studySets.find(s => s.id === id); if (!set) return;
+    if (!isValidExcerptDestination(patch.excerptDestination)) throw new Error("摘录落点格式无效");
     // Removing a book changes tabs, never the already-associated card membership.
     if (patch.docPaths) set.cardIds = [...new Set([...(set.cardIds ?? []), ...this.cards.filter(c => set.docPaths.includes(c.docPath) || c.sources?.some(source => set.docPaths.includes(source.docPath))).map(c => c.id), ...this.cardsForStudySet(id).map(c => c.id)])];
     const added = (patch.docPaths ?? []).filter(p => !set.docPaths.includes(p)); Object.assign(set, patch, { id }); set.docPaths = [...new Set(set.docPaths)];

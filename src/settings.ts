@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存设置并向手写控制器提供预测开关。
+ * [POS]: 保存插件设置，包括默认摘录连线和手写预测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -274,6 +274,17 @@ export class MarginStudySettingTab extends PluginSettingTab {
         tg.setValue(s.autoNodeOnCard);
         tg.onChange((v) => {
           s.autoNodeOnCard = v;
+          this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("摘录自动连到中心节点")
+      .setDesc("关闭后，使用默认摘录落点时，新摘录在脑图上独立放置。")
+      .addToggle((tg) => {
+        tg.setValue(s.excerptAutoConnect !== false);
+        tg.onChange((v) => {
+          s.excerptAutoConnect = v;
           this.plugin.store.save();
         });
       });

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 读取 v1 学习集 ZIP。依赖 Store 的来源指纹和 SRS 日期规范化。
  * [OUTPUT]: 提供包校验、学习集导入和导入对话框。
- * [POS]: 重映射资料引用。主数据有待处理冲突时保留候选引用的文件。
+ * [POS]: 重映射资料与连线端点，保留连线样式。主数据有待处理冲突时保留候选引用的文件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice } from "obsidian";
@@ -327,7 +327,7 @@ export async function importStudySetPackage(plugin: MarginStudyPlugin, bytes: Ar
         for (const node of payload.nodes) store.addNode(nodeCopy(node));
         for (const edge of payload.edges) {
           const from = nodeIds.get(edge.from), to = nodeIds.get(edge.to);
-          if (from && to) store.addEdge(from, to, edge.label);
+          if (from && to) store.addEdge(from, to, edge.label, edge);
         }
         set.docPaths = [...new Set([...set.docPaths, ...mappedDocumentPaths])];
         if (Object.keys(documentAttachments).length) {

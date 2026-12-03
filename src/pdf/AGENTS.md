@@ -23,7 +23,7 @@
 - `outline.ts` 将 PDF 大纲映射到阅读器目录。
 - `regionFolds.ts` 维护区域折叠与页面坐标映射。
 - `textColumns.ts` 从行内相邻间距识别双栏。返回可在同一文本布局复用的选取顺序。
-- `extendNotes.ts` 提交留白内容与几何，更新卡片字段，异步生成卡片预览。
+- `extendNotes.ts` 提交留白内容与几何，更新卡片字段，异步生成卡片预览。按摘录去向将留白放入脑图。
 - `extendTextBoxes.ts` 以留白纸面坐标编辑和绘制文字框。
 - `extendText.ts` 定义留白文字带的文本缩放。
 - `extendCardText.ts` 转换留白富文本与卡片文本。
