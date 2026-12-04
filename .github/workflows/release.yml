@@ -25,7 +25,7 @@ jobs:
         run: |
           set -e
           mkdir -p release
-          for f in manifest.json main.js styles.css pdf.worker.js; do
+          for f in manifest.json main.js styles.css; do
             test -f "$f" && cp "$f" release/ || { echo "missing $f"; exit 1; }
           done
           ls -l release

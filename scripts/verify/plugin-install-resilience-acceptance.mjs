@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用生产构建的 main.js 和 pdf.worker.js、公开 PDF、Obsidian 宿主夹具和浏览器验收后端。
- * [OUTPUT]: 报告 FB-01 安装容错、原生 Worker 恢复与 CSP 降级断言。
+ * [INPUT]: 使用生产三件套、内置 Worker、公开 PDF、Obsidian 宿主夹具和浏览器验收后端。
+ * [OUTPUT]: 报告 BRAT 初装、升级残留隔离、原生 Worker 与 CSP 降级断言。
  * [POS]: 在 Node 隔离宿主和真实 Chromium 中启动插件并打开 PDF。限制生产入口可加载的模块。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,11 +15,12 @@ import builtins from "builtin-modules";
 import { runBrowser } from "./ego-harness.mjs";
 
 const root = new URL("../../", import.meta.url);
-const [main, workerCode, sample, hostSource] = await Promise.all([
+const [main, sample, hostSource, manifest, styles] = await Promise.all([
   readFile(new URL("main.js", root), "utf8"),
-  readFile(new URL("pdf.worker.js", root), "utf8"),
   readFile(new URL("src/documents/acceptance-fixtures/synthetic.pdf", root)),
   readFile(new URL("src/workspace/obsidian-fixture.txt", root), "utf8"),
+  readFile(new URL("manifest.json", root), "utf8"),
+  readFile(new URL("styles.css", root), "utf8"),
 ]);
 const { code: host } = await transform(hostSource, { loader: "ts", format: "cjs" });
 // 保留生产构建的模块边界，并额外导出公开的 loadPdf 供 A–C 调用。
@@ -27,7 +28,7 @@ const { outputFiles: [fixture] } = await build({
   stdin: {
     contents: [
       'export { default } from "./src/main";',
-      'export { loadPdf } from "./src/pdf/pdfjs";',
+      'export { loadPdf, setPdfWorkerSourceTransformForTest } from "./src/pdf/pdfjs";',
       'export { DesktopChatTransport } from "./src/ai/transport";',
     ].join("\n"),
     resolveDir: fileURLToPath(root),
@@ -41,7 +42,12 @@ const { outputFiles: [fixture] } = await build({
 
 const manifestDir = ".obsidian/plugins/MarginStudy";
 const manifestWorker = `${manifestDir}/pdf.worker.js`;
-const fallbackWorker = ".custom-config/plugins/margin-study/pdf.worker.js";
+const bratFiles = [
+  [`${manifestDir}/main.js`, main],
+  [`${manifestDir}/manifest.json`, manifest],
+  [`${manifestDir}/styles.css`, styles],
+];
+const staleWorker = "/* PDF.js 2.16.105 WorkerMessageHandler */ throw new Error('stale Worker executed');";
 const noop = () => {};
 
 function loadCommonJs(source, context, require, filename) {
@@ -60,7 +66,7 @@ function createHost() {
   });
   const context = createContext({
     window, document, console, AbortController, DOMException, structuredClone,
-    TextEncoder, TextDecoder, URL, fetch, Response, ReadableStream, atob, setTimeout, clearTimeout,
+    TextEncoder, TextDecoder, URL, fetch, Blob, Response, ReadableStream, atob, setTimeout, clearTimeout,
   });
   const obsidian = loadCommonJs(host, context, undefined, "obsidian-fixture.js");
   const requestedModules = [];
@@ -74,21 +80,29 @@ function createHost() {
 
 async function startPlugin(dir, files) {
   const host = createHost();
-  // A–C 独立验证 PDF 安装。修复前的桌面传输导入用空模块隔离，由 D 单独检验。
-  const require = name => name === "http" || name === "https" ? {} : host.require(name);
-  const { default: Plugin, loadPdf } = loadCommonJs(fixture.text, host.context, require, "pdf-install-fixture.js");
-  return { ...await mountPlugin(Plugin, dir, files), loadPdf };
+  const { default: Plugin, loadPdf, setPdfWorkerSourceTransformForTest } =
+    loadCommonJs(fixture.text, host.context, host.require, "pdf-install-fixture.js");
+  let version;
+  setPdfWorkerSourceTransformForTest((source, embeddedVersion) => {
+    version = embeddedVersion;
+    return source;
+  });
+  return { ...await mountPlugin(Plugin, dir, files), loadPdf, getWorkerVersion: () => version };
 }
 
 async function mountPlugin(Plugin, dir, files) {
   const noop = () => {};
   const reads = [];
+  const workerLookups = [];
   const app = {
     vault: {
       configDir: ".custom-config",
       on: () => ({ off: noop }),
       adapter: {
-        exists: async path => files.has(path),
+        async exists(path) {
+          if (path.endsWith("/pdf.worker.js")) workerLookups.push(path);
+          return files.has(path);
+        },
         list: async () => ({ files: [], folders: [] }),
         async read(path) {
           reads.push(path);
@@ -103,16 +117,27 @@ async function mountPlugin(Plugin, dir, files) {
   plugin.manifest = { id: "margin-study", name: "MarginStudy", dir };
   plugin.disk = null;
   await plugin.onload();
-  return { plugin, reads };
+  return { plugin, reads, workerLookups };
 }
 
 const pdfBytes = () => new Uint8Array(sample).buffer;
-async function readSample(loadPdf, bytes) {
+async function readSample(loadPdf, bytes, render = false) {
   const doc = await loadPdf(bytes);
   try {
     const page = await doc.getPage(1);
     const { items } = await page.getTextContent();
-    return { pages: doc.numPages, text: items.map(item => item.str).join("") };
+    const result = { pages: doc.numPages, text: items.map(item => item.str).join("") };
+    if (render) {
+      const viewport = page.getViewport({ scale: 1 });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const canvasContext = canvas.getContext("2d");
+      await page.render({ canvasContext, viewport }).promise;
+      const pixels = canvasContext.getImageData(0, 0, canvas.width, canvas.height).data;
+      result.hasInk = pixels.some((value, i) => i % 4 === 0 && value < 128 && pixels[i + 3] === 255);
+    }
+    return result;
   } finally {
     await doc.destroy();
   }
@@ -123,64 +148,47 @@ async function assertSampleOpens(loadPdf) {
   assert.deepEqual(await readSample(loadPdf, pdfBytes()), expectedSample);
 }
 
-function diagnostic(path, reason) {
-  return error => {
-    assert.match(error.message, reason);
-    assert.ok(error.message.includes(path), error.message);
-    assert.match(error.message, /GitHub Release.*完整 4 个文件.*勿仅用 BRAT/);
-    return true;
-  };
+async function assertBratInstall(dir, files) {
+  const { plugin, loadPdf, reads, workerLookups, getWorkerVersion } = await startPlugin(dir, files);
+  try {
+    assert.deepEqual(reads, [], "onload 期间发生读取");
+    assert.equal(getWorkerVersion(), undefined, "onload 期间组装了 Worker");
+    await assertSampleOpens(loadPdf);
+    assert.equal(getWorkerVersion(), "3.11.174");
+    assert.deepEqual(reads, []);
+    assert.deepEqual(workerLookups, []);
+  } finally {
+    plugin.onunload();
+  }
 }
 
 const cases = {
   async A() {
-    const { plugin, loadPdf, reads } = await startPlugin(manifestDir, new Map([[manifestWorker, workerCode]]));
-    try {
-      await assertSampleOpens(loadPdf);
-      assert.deepEqual(reads, [manifestWorker]);
-    } finally {
-      plugin.onunload();
-    }
+    await assertBratInstall(manifestDir, new Map(bratFiles));
   },
   async B() {
-    const files = new Map();
-    const { plugin, loadPdf, reads } = await startPlugin(undefined, files);
-    try {
-      assert.deepEqual(reads, [], "onload 期间发生读取");
-      await assert.rejects(loadPdf(pdfBytes()), diagnostic(fallbackWorker, /缺少 PDF Worker/));
-      files.set(fallbackWorker, workerCode);
-      await assertSampleOpens(loadPdf);
-      assert.deepEqual(reads, [fallbackWorker, fallbackWorker]);
-    } finally {
-      plugin.onunload();
-    }
+    const files = new Map(bratFiles);
+    // 旧宿主未报告 manifest.dir，自定义插件目录中仍有旧版文件。
+    files.set(".custom-config/plugins/margin-study/pdf.worker.js", staleWorker);
+    await assertBratInstall(undefined, files);
   },
   async C() {
-    const brokenFiles = [
-      "<!doctype html><html><title>404</title></html>",
-      "/* WorkerMessageHandler */ const broken = ;",
-      "const page = 'valid JavaScript, wrong file';",
-    ];
-    const files = new Map();
-    const { plugin, loadPdf, reads } = await startPlugin(manifestDir, files);
-    try {
-      for (const contents of brokenFiles) {
-        files.set(manifestWorker, contents);
-        await assert.rejects(loadPdf(pdfBytes()), diagnostic(manifestWorker, /PDF Worker 文件无效/));
-      }
-      files.set(manifestWorker, workerCode);
-      await assertSampleOpens(loadPdf);
-      assert.deepEqual(reads, Array(brokenFiles.length + 1).fill(manifestWorker));
-    } finally {
-      plugin.onunload();
-    }
+    const files = new Map(bratFiles);
+    files.set(manifestWorker, "<!doctype html><html><title>404</title></html>");
+    await assertBratInstall(manifestDir, files);
   },
   async D() {
     const host = createHost();
     const { default: Plugin } = loadCommonJs(main, host.context, host.require, "main.js");
     assert.equal(typeof Plugin, "function");
     assert.ok(Plugin.prototype instanceof host.obsidian.Plugin);
-    assert.deepEqual(host.requestedModules, []);
+    const { plugin, reads } = await mountPlugin(Plugin, manifestDir, new Map(bratFiles));
+    try {
+      assert.deepEqual(host.requestedModules, []);
+      assert.deepEqual(reads, []);
+    } finally {
+      plugin.onunload();
+    }
 
     const { DesktopChatTransport } = loadCommonJs(fixture.text, host.context, host.require, "pdf-install-fixture.js");
     const transport = new DesktopChatTransport();
@@ -193,7 +201,7 @@ const cases = {
 };
 
 // 由页面的外部脚本触发，确保页面 CSP 对 Worker 和动态求值生效。
-async function probeChromium({ Plugin, loadPdf, mountPlugin, readSample, manifestDir, mode }) {
+async function probeChromium({ Plugin, loadPdf, mountPlugin, readSample, manifestDir, mode, staleWorker }) {
   const workerPath = `${manifestDir}/pdf.worker.js`;
   const originalFetch = window.fetch;
   const originalHandler = window.pdfjsWorker;
@@ -202,9 +210,11 @@ async function probeChromium({ Plugin, loadPdf, mountPlugin, readSample, manifes
     violations.push({ directive: event.effectiveDirective, blocked: event.blockedURI });
   });
   let readyWorkers = 0;
+  const workerUrls = [];
   const NativeWorker = window.Worker;
   window.Worker = class extends NativeWorker {
     constructor(...args) {
+      workerUrls.push(args[0]);
       super(...args);
       const onMessage = event => {
         if (event.data?.action !== "ready") return;
@@ -214,32 +224,20 @@ async function probeChromium({ Plugin, loadPdf, mountPlugin, readSample, manifes
       this.addEventListener("message", onMessage);
     }
   };
-  const [workerResponse, sampleResponse] = await Promise.all([fetch("/worker.js"), fetch("/sample.pdf")]);
-  const worker = await workerResponse.text();
-  const sample = await sampleResponse.arrayBuffer();
-  const marker = "WorkerMessageHandler";
-  const broken = mode === "syntax" ? `/* ${marker} */ const broken = ;`
-    : mode === "truncated" ? worker.slice(0, worker.indexOf(marker) + marker.length)
-    : null;
-  const files = new Map([[workerPath, broken ?? worker]]);
-  const { plugin, reads } = await mountPlugin(Plugin, manifestDir, files);
-  const attempt = async () => {
-    try {
-      return { sample: await readSample(loadPdf, sample.slice(0)), readyWorkers };
-    } catch (error) {
-      return { error: error.message, isEvalError: error instanceof EvalError, readyWorkers };
-    }
-  };
+  const sample = await (await fetch("/sample.pdf")).arrayBuffer();
+  const files = new Map();
+  if (mode === "syntax") files.set(workerPath, "const broken = ;");
+  if (mode === "stale") files.set(workerPath, staleWorker);
+  const { plugin, reads, workerLookups } = await mountPlugin(Plugin, manifestDir, files);
   try {
-    const first = await attempt();
-    let retry;
-    if (broken !== null) {
-      files.set(workerPath, worker);
-      retry = await attempt();
+    let first;
+    try {
+      first = { sample: await readSample(loadPdf, sample, true), readyWorkers };
+    } catch (error) {
+      first = { error: error.message, isEvalError: error instanceof EvalError, readyWorkers };
     }
     return {
-      browser: navigator.userAgent, first, retry, reads, violations,
-      truncatedBytes: mode === "truncated" ? new TextEncoder().encode(broken).byteLength : undefined,
+      browser: navigator.userAgent, first, reads, workerLookups, workerUrls, violations,
       hostGlobalsIntact: window.fetch === originalFetch && window.pdfjsWorker === originalHandler,
     };
   } finally {
@@ -248,8 +246,9 @@ async function probeChromium({ Plugin, loadPdf, mountPlugin, readSample, manifes
 }
 
 const chromiumCases = {
+  "C-chromium-brat": "brat",
   "C-chromium-syntax": "syntax",
-  "C-chromium-truncated": "truncated",
+  "C-chromium-stale": "stale",
   "C-chromium-csp-worker": "csp-worker",
   "C-chromium-csp-eval": "csp-eval",
 };
@@ -273,15 +272,15 @@ const require = name => {
 (${probeChromium})({
   Plugin: module.exports.default, loadPdf: module.exports.loadPdf,
   mountPlugin: ${mountPlugin}, readSample: ${readSample},
-  manifestDir: ${JSON.stringify(manifestDir)}, mode: location.pathname.slice(1),
+  manifestDir: ${JSON.stringify(manifestDir)}, staleWorker: ${JSON.stringify(staleWorker)}, mode: location.pathname.slice(1),
 }).then(report => { window.installReport = report; }, error => { window.installReport = { fatal: error.stack }; });
 `;
 
 function serveChromium(req, res) {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
-  if (path === "/fixture.js" || path === "/worker.js") {
+  if (path === "/fixture.js") {
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
-    res.end(path === "/fixture.js" ? chromiumFixture : workerCode);
+    res.end(chromiumFixture);
     return;
   }
   if (path === "/sample.pdf") {
@@ -310,24 +309,19 @@ async function assertChromiumCase(browser, origin, mode) {
   assert.ok(!report.fatal, report.fatal);
   assert.match(report.browser, /Chrom(?:e|ium)\//);
   assert.ok(report.hostGlobalsIntact, "Worker 降级改写了宿主全局对象");
-  assert.equal(report.first.readyWorkers, 0);
-  if (mode === "syntax" || mode === "truncated") {
-    assert.deepEqual(report.reads, [manifestWorker, manifestWorker]);
-    diagnostic(manifestWorker, /PDF Worker 文件无效/)(new Error(report.first.error));
-    assert.deepEqual(report.retry, { sample: expectedSample, readyWorkers: 1 });
-    if (mode === "truncated") {
-      assert.ok(report.truncatedBytes > 0 && report.truncatedBytes < Buffer.byteLength(workerCode));
-    }
-    return;
-  }
-  assert.deepEqual(report.reads, [manifestWorker]);
-  assert.ok(report.violations.some(({ directive }) => directive === "worker-src"), "CSP 未拦截 Worker");
+  assert.deepEqual(report.reads, []);
+  assert.deepEqual(report.workerLookups, []);
+  const blocked = mode.startsWith("csp-");
+  assert.equal(report.workerUrls.length, 1);
+  assert.match(report.workerUrls[0], /^blob:/);
+  assert.equal(report.first.readyWorkers, blocked ? 0 : 1);
+  assert.equal(report.violations.some(({ directive }) => directive === "worker-src"), blocked);
   if (mode === "csp-eval") {
     assert.ok(report.first.isEvalError, report.first.error);
     assert.ok(report.violations.some(({ blocked }) => blocked === "eval"), "CSP 未拦截动态求值");
     return;
   }
-  assert.deepEqual(report.first.sample, expectedSample);
+  assert.deepEqual(report.first.sample, { ...expectedSample, hasInk: true });
 }
 
 const ids = process.argv.slice(2);

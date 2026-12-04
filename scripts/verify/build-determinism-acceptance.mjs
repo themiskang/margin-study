@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 esbuild.config.mjs、仓库当前构建产物（main.js/styles.css/pdf.worker.js）与本地 node_modules。
+ * [INPUT]: 依赖 esbuild.config.mjs、离线 PDF 载荷生成器、三件套产物与本地 node_modules。
  * [OUTPUT]: 在仓库内隔离镜像中无头校验构建产物零路径泄露、realpath 边界、原生能力探测与跨路径 symlink 构建一致性。
  * [POS]: scripts/verify/ 下的构建确定性回归套件，由 scripts/verify.mjs 在 build 之后调用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { prepareSwiftBuildEnv } from "../build/swift-env.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const artifacts = ["main.js", "styles.css", "manifest.json"];
 
 function sha256File(filePath) {
   const buf = readFileSync(filePath);
@@ -131,7 +132,7 @@ await test("Static path leak scan & CJS module key normalization", () => {
     patterns.push([`parent-dir:${dirName}`, re]);
   }
 
-  for (const artifact of ["main.js", "styles.css", "pdf.worker.js"]) {
+  for (const artifact of artifacts) {
     const text = readFileSync(join(root, artifact), "utf8");
     for (const [label, re] of patterns) {
       const hits = text.match(re) || [];
@@ -140,6 +141,10 @@ await test("Static path leak scan & CJS module key normalization", () => {
   }
 
   const mainText = readFileSync(join(root, "main.js"), "utf8");
+  assert.ok(Buffer.byteLength(mainText) <= 5_300_000, "main.js 超过 5,300,000 B");
+  const { workerCodeGz, workerVersion } = JSON.parse(readFileSync(join(root, "src/pdf/cmaps.json"), "utf8"));
+  assert.ok(mainText.includes(workerCodeGz), "生产 main.js 未内置压缩 PDF Worker");
+  console.log(`  BRAT bundle: main.js ${Buffer.byteLength(mainText)} B, PDF.js ${workerVersion}`);
   // 生产构建开启压缩后，esbuild 会省略 CJS 模块键（仅调试用信息），因此以两条等价护栏为准：
   //   ① 产物内零绝对/越界路径（上面的 patterns 扫描，覆盖 /Users、/home、Documents、../ 与盘符）；
   //   ② 若存在模块键，则必须是仓库内相对路径且不含 `..`。
@@ -172,11 +177,17 @@ await test("In-repo isolated mirror cross-path symlink rebuild matches current a
     for (const dir of [fakeHome, fakePrefix, fakeBin, fakeTmp, workDir]) {
       mkdirSync(dir, { recursive: true });
     }
+    // macOS Swift 需要 ASCII 路径。文件 ID 入口指向镜像内同一个目录。
+    const { dev, ino } = lstatSync(fakeTmp);
+    const swiftTmp = process.platform === "darwin" && /[^\x00-\x7f]/.test(fakeTmp)
+      ? `/.vol/${dev}/${ino}`
+      : fakeTmp;
+    assert.equal(lstatSync(swiftTmp).ino, ino);
 
     const isolatedEnv = {
       PATH: `${fakeBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       HOME: fakeHome,
-      TMPDIR: fakeTmp,
+      TMPDIR: swiftTmp,
       npm_config_prefix: fakePrefix,
       LANG: process.env.LANG || "en_US.UTF-8",
     };
@@ -231,6 +242,12 @@ await test("In-repo isolated mirror cross-path symlink rebuild matches current a
       }
 
       const buildStartMs = Date.now();
+      execFileSync(process.execPath, ["scripts/build/gen-cmaps.mjs"], {
+        cwd: workDir,
+        env: mirrorEnv,
+        stdio: "pipe",
+      });
+      assert.deepEqual(sha256File(join(workDir, "src/pdf/cmaps.json")), sha256File(join(root, "src/pdf/cmaps.json")));
       execFileSync(process.execPath, ["esbuild.config.mjs", "production"], {
         cwd: workDir,
         env: mirrorEnv,
@@ -251,7 +268,9 @@ await test("In-repo isolated mirror cross-path symlink rebuild matches current a
         console.log(`PASS Native cold-build verified (3 targets codesign --verify ok in ${buildElapsedMs}ms)`);
       }
 
-      for (const artifact of ["main.js", "styles.css", "pdf.worker.js"]) {
+      const installAssets = readdirSync(workDir).filter(name => artifacts.includes(name) || name === "pdf.worker.js");
+      assert.deepEqual(installAssets, [...artifacts].sort(), "生产镜像应只生成 BRAT 三件套");
+      for (const artifact of artifacts) {
         const current = sha256File(join(root, artifact));
         const rebuilt = sha256File(join(workDir, artifact));
         assert.equal(rebuilt.bytes, current.bytes, `${artifact} byte length mismatch: ${rebuilt.bytes} vs ${current.bytes}`);

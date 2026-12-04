@@ -26,9 +26,9 @@
 - `ego-harness.mjs` 统一隔离浏览器会话与命令接口（默认 `ego-browser`，`MARGINSTUDY_BROWSER=agent-browser` 回退；含 `resolveBrowserExecutable`、会话级持久 `ego-browser nodejs` 单进程桥接、DPR=1/light/focus 仿真与全命令兼容层）。
 - `check-browser-backend.mjs` 复用 `browser-backend.mjs` 与 `ego-harness.mjs` 的 `resolveBrowserExecutable` 打印并校验当前浏览器后端路径与稳定性。
 - `ego-harness-parity-acceptance.mjs` 零私有夹具公开契约套件（GAP-EGO-01a），在默认 `ego-browser` 与回退 `MARGINSTUDY_BROWSER=agent-browser` 双后端校验仿真初始化、非严格选择器、`find role/label`、`check/uncheck`、`console/errors`、`snapshot -i`、跨调用鼠标拖拽、单进程复用与 `runBrowserSync` 零泄漏。
-- `regress.mjs` 运行验收并比对断言数和构建指纹。
+- `regress.mjs` 运行验收并比对断言数和三件套构建指纹。
 - `pdf-save-acceptance.mjs` 验证 PDF 保存行为。
-- `pdf-worker-lazy-assets-acceptance.mjs` 核对离线资产完整性。用内嵌字体 PDF 和定向请求验证原生 Worker、CSP 隔离和 gzip 回退。
+- `pdf-worker-lazy-assets-acceptance.mjs` 核对内置 Worker 与离线资产字节。用内嵌字体 PDF 和定向请求验证三槽懒解压、CSP 隔离和 gzip 回退。
 - `apkg-verify.py` 独立检查 APKG 文件与 SQLite 内容。
 - `tab-width-guard.mjs` 检查文档标签宽度。
 - `compare-document-more-evidence.py` 复核文档菜单实机证据。
@@ -61,7 +61,7 @@
 - `workspace-aux-cards.mjs` 为 C11 提供真实宿主下的配色、鼠标与键盘状态及染色隔离检查。
 - `workspace-top-glass.mjs` 为 T10 提供浏览器采样与断言。验证玻璃材质、真实滚动与焦点、点击命中和跨主题对比度。
 - `pdf-render-cache-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PDF-01），验证同页多倍率缩放与空闲高清升级的 `imageRects`/`textContent` 去重与 `textLayer` 复用、切文档/页编辑（旋转·删页·插页）/`onClose()` 彻底失效、40 页连续渲染下 `textContent` LRU 缓存 ≤16 页且不突破硬像素预算，以及双留白页连续 3 次升级零漂移、`orderTextColumns` 幂等与未复用基线坐标一致（A1–A7）。
-- `startup-lazy-worker-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PERF-01），验证冷启动 0 读取 `pdf.worker.js`（注入 300ms 延迟下 `onloadMs < 150ms`）、首次并发 `loadPdf` 单飞加载、首次读取失败可重试恢复、卸载中止指纹补齐扫描、主动扫描不被后台补指纹阻塞、布局就绪前调用恢复命令不误报无待办、以及关闭最后一份 PDF 释放 Worker 源码与 Promise（A1–A7）。
-- `plugin-install-resilience-acceptance.mjs` 用公开 PDF 和生产 Worker 验证安装诊断与恢复。真实 Chromium 验证损毁后重试原生 Worker、CSP 降级与动态求值错误。Node 隔离宿主验证生产入口可加载。
+- `startup-lazy-worker-acceptance.mjs` 验证冷启动零解压且低于 150 ms。核对 PDF 并发解压、失败重试、末份关闭释放、来源指纹扫描与恢复延迟标签页（A1–A8）。
+- `plugin-install-resilience-acceptance.mjs` 核对 BRAT 三件套初装和旧 Worker 残留隔离。Chromium 验证 Blob Worker、CSP 降级与动态求值错误。Node 隔离宿主验证生产插件冷启动无需内建模块。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

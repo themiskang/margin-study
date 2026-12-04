@@ -17,7 +17,9 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const evidenceRoot = process.env.MARGINSTUDY_EVIDENCE_DIR;
 if (!evidenceRoot || resolve(evidenceRoot).startsWith(root)) throw Error("需要仓库外的 MARGINSTUDY_EVIDENCE_DIR");
 const out = resolve(evidenceRoot, "gap-06");
-const scratch = await mkdtemp(join(root, "node_modules", ".desktop-import-"));
+const scratchRoot = join(root, ".tmp");
+await mkdir(scratchRoot, { recursive: true });
+const scratch = await mkdtemp(join(scratchRoot, "desktop-import-"));
 const workspace = join(root, "src/workspace");
 const server = createServer();
 const browser = (...args) => runBrowser(`marginstudy-desktop-import-${process.pid}`, ...args);
@@ -59,7 +61,6 @@ try {
   const staticFiles = new Map([
     ["/", ["index.html", "text/html"]], ["/fixture.js", ["fixture.js", "text/javascript"]],
     ["/styles.css", ["styles.css", "text/css"]],
-    ["/pdf.worker.js", [join(root, "pdf.worker.js"), "text/javascript"]],
   ]);
   server.on("request", async (request, response) => {
     try {

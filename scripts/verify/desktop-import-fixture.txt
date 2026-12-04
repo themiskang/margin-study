@@ -4,7 +4,6 @@
  * [POS]: 由 desktop-import-acceptance.mjs 拼接至工作区夹具。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { initPdfWorker } from "__PROJECT__/src/pdf/pdfjs";
 
 type Sample = { path: string; name: string; sha256: string };
 const noticePrefix = "导入未完成：";
@@ -116,7 +115,6 @@ async function readExcerpt(p: Awaited<ReturnType<typeof desktopVault>>, doc: any
 }
 
 (window as any).runDesktopImportAcceptance = async (samples: Record<string, Sample>, home: string) => {
-  await initPdfWorker({ vault: { configDir: ".obsidian", adapter: { read: () => fetch("/pdf.worker.js").then(response => response.text()) } } } as any);
   const host = window as any;
   let selected: string[] = [];
   let canceled = false;

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 生产 PDF Worker、pdfjs-dist 资产与 Chromium 公共验收后端。
+ * [INPUT]: 内置 PDF Worker 探针、pdfjs-dist 资产与 Chromium 公共验收后端。
  * [OUTPUT]: 核对体量、完整资产字节、按需解压与单飞缓存。
  * [POS]: 通过内嵌字体 PDF 和探针覆盖原生 Worker、CSP 隔离与旧宿主 gzip 回退。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -22,7 +22,6 @@ import { runBrowser } from "./ego-harness.mjs";
 const root = new URL("../../", import.meta.url);
 const require = createRequire(import.meta.url);
 const pdfjs = dirname(require.resolve("pdfjs-dist/package.json"));
-const worker = await readFile(new URL("pdf.worker.js", root), "utf8");
 const packed = JSON.parse(await readFile(new URL("src/pdf/cmaps.json", root), "utf8"));
 const sampleText = "Offline embedded font";
 const samples = [
@@ -51,14 +50,13 @@ function unpackSlot(base64) {
 }
 
 async function assertInventory() {
-  const workerBytes = Buffer.byteLength(worker);
-  assert.ok(workerBytes <= 2_970_000, `生产 Worker 字节数 ${workerBytes}`);
-  assert.match(worker, /WorkerMessageHandler/);
+  const worker = gunzipSync(Buffer.from(packed.workerCodeGz, "base64"));
+  assert.equal(packed.workerVersion, "3.11.174");
+  assert.deepEqual(worker, await readFile(join(pdfjs, "build", "pdf.worker.min.js")));
   assert.equal(new Set(Object.values(slotLengths)).size, samples.length);
   const cmapZh = new RegExp(packed.cmapZhPattern);
   const inventories = samples.map(({ slot, directory }) => [slot, directory, unpackSlot(packed[slot])]);
   for (const [slot, directory, files] of inventories) {
-    assert.ok(worker.includes(packed[slot]), `Worker 未内联 ${slot} 载荷`);
     const upstream = (await readdir(join(pdfjs, directory))).sort();
     const names = slot === "fonts" ? upstream.filter(name => /\.(?:ttf|otf|pfb|woff2?)$/.test(name))
       : upstream.filter(name => name.endsWith(".bcmap") && cmapZh.test(name) === (slot === "cmapZh"));
@@ -70,7 +68,7 @@ async function assertInventory() {
   }
   // PDF.js 3.11.174 随包附带 168 个 .bcmap。目录的第 169 个文件是 LICENSE。
   assert.deepEqual(inventories.map(([, , files]) => files.size), [77, 91, 14]);
-  console.log(`PASS 资源往返 168/168 CMap、14/14 字体、0 个许可文件。Worker ${workerBytes} B，SHA-256 ${sha256(worker)}`);
+  console.log(`PASS 资源往返 168/168 CMap、14/14 字体、0 个许可文件。PDF.js ${packed.workerVersion} Worker 原始字节一致，SHA-256 ${sha256(worker)}`);
 }
 
 async function makeEmbeddedFontPdf(font) {
@@ -94,10 +92,10 @@ async function makeEmbeddedFontPdf(font) {
   return pdf.save();
 }
 
-// 仅在验收服务器返回的 Worker 源码中插入观测探针。
-function instrumentWorker({ code, legacy }) {
+// 探针与实际内置 Worker 共用解压、原生启动和 CSP 隔离路径。
+function instrumentWorker(code, legacy, lengths) {
   return `(function (decode, NativeDecompressionStream) {
-    const lengths = ${JSON.stringify(slotLengths)};
+    const lengths = ${JSON.stringify(lengths)};
     const decodes = { cmapZh: 0, cmapOther: 0, fonts: 0 };
     let nativeGunzips = 0;
     const atob = base64 => {
@@ -138,7 +136,7 @@ function instrumentWorker({ code, legacy }) {
   })(atob, DecompressionStream);`;
 }
 
-async function runPdfProbe(registerPdfWorkerApp, loadPdf, urls) {
+async function runPdfProbe(loadPdf, setPdfWorkerSourceTransformForTest, instrumentWorker, urls, lengths) {
   const hostFetch = window.fetch;
   const hostHandler = window.pdfjsWorker;
   const violations = [];
@@ -157,9 +155,9 @@ async function runPdfProbe(registerPdfWorkerApp, loadPdf, urls) {
       });
     }
   };
-  const [workerResponse, pdfResponse] = await Promise.all([fetch("/pdf.worker.js" + location.search), fetch("/embedded.pdf")]);
-  const code = await workerResponse.text();
-  registerPdfWorkerApp({ vault: { configDir: ".obsidian", adapter: { read: async () => code } } });
+  const legacy = new URLSearchParams(location.search).has("legacy");
+  setPdfWorkerSourceTransformForTest(code => instrumentWorker(code, legacy, lengths));
+  const pdfResponse = await fetch("/embedded.pdf");
   const pdf = await loadPdf(await pdfResponse.arrayBuffer());
   try {
     const page = await pdf.getPage(1);
@@ -205,8 +203,8 @@ const testPdf = await makeEmbeddedFontPdf(upstreamSamples[2]);
 const { outputFiles: [fixture] } = await build({
   stdin: {
     contents: `
-      import { registerPdfWorkerApp, loadPdf } from "./src/pdf/pdfjs";
-      (${runPdfProbe})(registerPdfWorkerApp, loadPdf, ${JSON.stringify(urls)})
+      import { loadPdf, setPdfWorkerSourceTransformForTest } from "./src/pdf/pdfjs";
+      (${runPdfProbe})(loadPdf, setPdfWorkerSourceTransformForTest, ${instrumentWorker}, ${JSON.stringify(urls)}, ${JSON.stringify(slotLengths)})
         .then(result => { window.report = result; }, error => { window.report = { error: error.stack }; });
     `,
     resolveDir: fileURLToPath(root),
@@ -217,10 +215,6 @@ const { outputFiles: [fixture] } = await build({
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   switch (url.pathname) {
-    case "/pdf.worker.js":
-      res.writeHead(200, { "Content-Type": "text/javascript" });
-      res.end(instrumentWorker({ code: worker, legacy: url.searchParams.has("legacy") }));
-      break;
     case "/fixture.js":
       res.writeHead(200, { "Content-Type": "text/javascript" });
       res.end(fixture.contents);

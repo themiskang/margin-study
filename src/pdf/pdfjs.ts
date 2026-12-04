@@ -1,30 +1,27 @@
 /**
- * [INPUT]: 依赖 pdfjs-dist、Obsidian 安装目录和 vault.adapter。
- * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf、getPdfWorkerMemoryState 与 pdfjsLib。
- * [POS]: 合并 Worker 首次读取并诊断安装错误。CSP 拦截 Worker 时在私有容器执行。最后一份 PDF 关闭时释放 Worker 源码和 Promise。
+ * [INPUT]: 依赖 pdfjs-dist、cmaps.json 的内置离线载荷与 fflate gzip 回退。
+ * [OUTPUT]: 导出 registerPdfWorkerApp、initPdfWorker、loadPdf、pdfjsLib 与 Worker 验收探针。
+ * [POS]: 首次打开 PDF 时共享 Worker 解压。CSP 拦截 Worker 时在私有容器执行。最后一份 PDF 关闭时释放 Worker 源码和 Promise。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { gunzipSync } from "fflate";
+import workerAssets from "./cmaps.json";
 import * as pdfjsLib from "pdfjs-dist";
 import type { App } from "obsidian";
 
-let registeredApp: App | null = null;
-let registeredWorkerPath = "";
 let workerCode: string | null = null;
 let workerLoadPromise: Promise<string> | null = null;
 let activePdfCount = 0;
 let workerSupported: boolean | null = null;
 let isolatedHandler: unknown = null;
-let isolatedFallbackPrepared = false;
+let transformWorkerSourceForTest: ((source: string, version: string) => string) | undefined;
 
-/** 登记宿主和安装路径。首次 loadPdf 时再读取 pdf.worker.js。 */
-export function registerPdfWorkerApp(app: App, manifestDir?: string): void {
-  const path = `${manifestDir || `${app.vault.configDir}/plugins/margin-study`}/pdf.worker.js`;
-  if (registeredApp === app && registeredWorkerPath === path) return;
-  registeredApp = app;
-  registeredWorkerPath = path;
-  workerCode = null;
-  workerLoadPromise = null;
-  activePdfCount = 0;
+/** 保留登记入口。内置 Worker 与宿主、安装目录无关。 */
+export function registerPdfWorkerApp(_app: App, _manifestDir?: string): void {}
+
+/** 验收专用。仅显式传入探针时，在新建 Worker 源码中插入观测逻辑。 */
+export function setPdfWorkerSourceTransformForTest(transform?: typeof transformWorkerSourceForTest): void {
+  transformWorkerSourceForTest = transform;
 }
 
 /** 只读诊断快照：确认无活跃 PDF 时已释放 workerCode 与 workerLoadPromise。 */
@@ -36,38 +33,96 @@ export function getPdfWorkerMemoryState(): { hasWorkerCode: boolean; hasLoadProm
   };
 }
 
-function workerInstallError(path: string, reason: "缺少 PDF Worker" | "PDF Worker 文件无效"): Error {
-  return new Error(`${reason}（${path}）。请从 GitHub Release 下载完整 4 个文件（main.js、manifest.json、styles.css、pdf.worker.js），并勿仅用 BRAT 同步。`);
+// 内联三个 gzip 载荷，供原生 Worker 和隔离执行共用。
+function buildWorkerInject({ cmapZhPattern, cmapZh, cmapOther, fonts, gzipFallback }: typeof workerAssets): string {
+  return `
+(function () {
+  const chineseCMap = new RegExp(${JSON.stringify(cmapZhPattern)});
+  const chineseSlot = { base64: ${JSON.stringify(cmapZh)}, promise: null };
+  const otherSlot = { base64: ${JSON.stringify(cmapOther)}, promise: null };
+  const fontSlot = { base64: ${JSON.stringify(fonts)}, promise: null };
+
+  function gunzipFallback(bytes) {
+    ${gzipFallback}
+    return gzip.gunzipSync(bytes);
+  }
+
+  async function unpack(base64) {
+    const binary = atob(base64);
+    const compressed = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) compressed[i] = binary.charCodeAt(i);
+    let bytes;
+    if (typeof DecompressionStream === "function") {
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else {
+      bytes = gunzipFallback(compressed);
+    }
+
+    const index = new Map();
+    const lengths = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const decoder = new TextDecoder();
+    for (let offset = 0; offset < bytes.length;) {
+      const nameLength = lengths.getUint8(offset);
+      const dataLength = lengths.getUint32(offset + 1, true);
+      const nameStart = offset + 5;
+      const dataStart = nameStart + nameLength;
+      offset = dataStart + dataLength;
+      const name = decoder.decode(bytes.subarray(nameStart, dataStart));
+      index.set(name, bytes.subarray(dataStart, offset));
+    }
+    return index;
+  }
+
+  function loadSlot(slot) {
+    if (!slot.promise) {
+      slot.promise = unpack(slot.base64).then(index => {
+        slot.base64 = null;
+        return index;
+      }).catch(error => {
+        slot.promise = null;
+        throw error;
+      });
+    }
+    return slot.promise;
+  }
+
+  const originalFetch = self.fetch.bind(self);
+  self.fetch = async function (input, init) {
+    const url = typeof input === "string" ? input : input?.url ?? input?.href ?? "";
+    const name = url.slice(url.lastIndexOf("/") + 1);
+    const slot = /\\.bcmap$/i.test(name) ? (chineseCMap.test(name) ? chineseSlot : otherSlot)
+      : /\\.(?:ttf|otf|pfb|woff2?)$/i.test(name) ? fontSlot : null;
+    if (slot) {
+      const bytes = (await loadSlot(slot)).get(name);
+      if (bytes) return new Response(bytes);
+    }
+    return originalFetch(input, init);
+  };
+})();
+`;
 }
 
-/** 并发安全的单飞惰性读取：首次调用读盘一次，失败自动清空 Promise 允许后续重试。 */
-async function ensureWorkerCode(app?: App): Promise<string> {
-  if (app && registeredApp !== app) registerPdfWorkerApp(app);
-  if (workerCode) return workerCode;
-  if (!registeredApp) throw new Error("PDF worker 尚未加载，请检查插件安装文件");
+async function buildEmbeddedWorkerSource(): Promise<string> {
+  const binary = atob(workerAssets.workerCodeGz);
+  const compressed = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) compressed[i] = binary.charCodeAt(i);
+  let bytes: Uint8Array;
+  if (typeof DecompressionStream === "function") {
+    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  } else {
+    bytes = gunzipSync(compressed);
+  }
+  const source = buildWorkerInject(workerAssets) + "\n" + new TextDecoder().decode(bytes);
+  return transformWorkerSourceForTest?.(source, workerAssets.workerVersion) ?? source;
+}
+
+/** 并发打开共用一次解压。失败后清空 Promise，允许下次打开时重试。 */
+function ensureWorkerCode(): Promise<string> {
   if (!workerLoadPromise) {
-    const owner = registeredApp;
-    const workerPath = registeredWorkerPath;
-    const pending = Promise.resolve().then(async () => {
-      const adapter = owner.vault.adapter;
-      let code: string;
-      try {
-        code = await adapter.read(workerPath);
-      } catch (error) {
-        // 移动端适配器可能只报告文件不存在，不附带 ENOENT。
-        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
-          || await adapter.exists(workerPath).catch(() => true) === false) {
-          throw workerInstallError(workerPath, "缺少 PDF Worker");
-        }
-        throw error;
-      }
-      if (/^\s*</.test(code) || !code.includes("WorkerMessageHandler")) {
-        throw workerInstallError(workerPath, "PDF Worker 文件无效");
-      }
-      if (workerLoadPromise === pending) {
-        workerCode = code;
-        isolatedFallbackPrepared = false;
-      }
+    const pending = buildEmbeddedWorkerSource().then(code => {
+      if (workerLoadPromise === pending) workerCode = code;
       return code;
     }).catch(error => {
       if (workerLoadPromise === pending) workerLoadPromise = null;
@@ -78,9 +133,9 @@ async function ensureWorkerCode(app?: App): Promise<string> {
   return workerLoadPromise;
 }
 
-/** 仅读取插件自己的 worker，不在 Obsidian 主窗口注册 pdfjsWorker 或改写 fetch。 */
-export async function initPdfWorker(app: App): Promise<void> {
-  await ensureWorkerCode(app);
+/** 兼容显式预加载入口。插件启用时只调用同步登记。 */
+export async function initPdfWorker(_app: App): Promise<void> {
+  await ensureWorkerCode();
 }
 
 function abortError(): Error { return new DOMException("文档加载已取消", "AbortError"); }
@@ -129,8 +184,8 @@ async function tryWorker(signal?: AbortSignal): Promise<Worker | null> {
  * 旧版 Obsidian 的 CSP 可能禁止 Worker。兼容降级在私有容器内解释固定版本的
  * PDF.js worker：self/window/globalThis/fetch/module 全部局部化，字体 fetch 钩子也不泄漏。
  */
-function prepareIsolatedFallback(workerPath: string): void {
-  if (isolatedFallbackPrepared) return;
+function prepareIsolatedFallback(): void {
+  if (isolatedHandler) return;
   if (!workerCode) throw new Error("PDF worker 尚未加载，请检查插件安装文件");
   const sandbox = Object.create(globalThis) as Record<string, any>;
   // 定义自有属性，避免赋值触发 Window 原型上的访问器。
@@ -152,17 +207,14 @@ function prepareIsolatedFallback(workerPath: string): void {
   } catch (error) {
     if (error instanceof EvalError) throw error; // 宿主 CSP 可能禁用动态求值。
     workerSupported = null;
-    throw workerInstallError(workerPath, "PDF Worker 文件无效");
+    throw new Error(`内置 PDF Worker（${workerAssets.workerVersion}）无法运行。请重新安装 MarginStudy 并重启 Obsidian。`);
   }
-  // 固定 PDF.js 3.11 的私有降级 Seam，只作用于本插件打包的 PDFWorker 类。
-  if (!isolatedHandler) {
-    isolatedHandler = handler;
-    Object.defineProperty(pdfjsLib.PDFWorker, "_mainThreadWorkerMessageHandler", {
-      get: () => isolatedHandler, configurable: true,
-    });
-    pdfjsLib.GlobalWorkerOptions.workerSrc = "ms-isolated://margin-study-worker";
-  }
-  isolatedFallbackPrepared = true;
+  // 固定 PDF.js 3.11 的私有降级接口，只作用于本插件打包的 PDFWorker 类。
+  isolatedHandler = handler;
+  Object.defineProperty(pdfjsLib.PDFWorker, "_mainThreadWorkerMessageHandler", {
+    get: () => isolatedHandler, configurable: true,
+  });
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "ms-isolated://margin-study-worker";
 }
 
 export async function loadPdf(data: ArrayBuffer, signal?: AbortSignal): Promise<pdfjsLib.PDFDocumentProxy> {
@@ -191,12 +243,11 @@ export async function loadPdf(data: ArrayBuffer, signal?: AbortSignal): Promise<
     }
   };
   try {
-    const workerPath = registeredWorkerPath;
     await ensureWorkerCode();
     if (signal?.aborted) throw abortError();
     nativeWorker = await tryWorker(signal);
     if (signal?.aborted) throw abortError();
-    if (!nativeWorker) prepareIsolatedFallback(workerPath);
+    if (!nativeWorker) prepareIsolatedFallback();
     // 3.11 随包声明把 port 错误地推断为 null，运行时支持标准 Worker。
     const WorkerConstructor = pdfjsLib.PDFWorker as unknown as new (options: { port?: Worker }) => pdfjsLib.PDFWorker;
     worker = nativeWorker ? new WorkerConstructor({ port: nativeWorker }) : new WorkerConstructor({});

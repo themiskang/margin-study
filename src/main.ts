@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务和插件各视图。
  * [OUTPUT]: 注册 MarginStudy 插件、界面和命令。
- * [POS]: 将宿主生命周期接入 Store。启用时登记 PDF Worker 的安装目录。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
+ * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Plugin, WorkspaceLeaf, TFile, TFolder, Notice, Menu, Platform } from "obsidian";
@@ -83,6 +83,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.localCliUnloaded = false;
     this.sourceRecoveryLoaded = false;
     this.fingerprintAbort = new AbortController();
+    // 保留同步登记入口，内置 Worker 等到首次打开 PDF 才解压。
     pdfjs.registerPdfWorkerApp?.(this.app, this.manifest?.dir);
     this.store = new Store(this);
     await this.store.load();
@@ -690,12 +691,21 @@ export default class MarginStudyPlugin extends Plugin {
   async openStudyWorkspace(file?: TFile): Promise<StudyWorkspaceView> {
     const { workspace } = this.app;
     let leaf = workspace.getLeavesOfType(VIEW_TYPE_STUDY_WORKSPACE)[0];
-    if (!leaf) {
-      leaf = workspace.getLeaf(true);
+    if (leaf) await (leaf as WorkspaceLeaf & { loadIfDeferred?: () => Promise<void> }).loadIfDeferred?.();
+    else leaf = workspace.getLeaf(true);
+    let view = leaf.view;
+    if (!(view instanceof StudyWorkspaceView)) {
       await leaf.setViewState({ type: VIEW_TYPE_STUDY_WORKSPACE, active: true });
+      const readyBy = Date.now() + 3000;
+      view = leaf.view;
+      while (!(view instanceof StudyWorkspaceView) && Date.now() < readyBy) {
+        await new Promise<void>(resolve => window.setTimeout(resolve, Math.min(40, readyBy - Date.now())));
+        view = leaf.view;
+      }
     }
-    const view = leaf.view;
-    if (!(view instanceof StudyWorkspaceView)) throw new Error("学习工作区未完成加载");
+    if (!(view instanceof StudyWorkspaceView)) {
+      throw new Error("学习工作区未完成加载。请关闭该标签页，再通过「打开学习工作区」命令重试。");
+    }
     this.studyWorkspace = view;
     if (file) await view.openFile(file);
     else view.showStudyHome();

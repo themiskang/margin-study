@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 生产 PDF Worker、合成 PDF、阅读器与 Chromium 帧时钟。
+ * [INPUT]: 内置 PDF Worker、合成 PDF、阅读器与 Chromium 帧时钟。
  * [OUTPUT]: ZF-01 至 ZF-08 的逐帧几何、内存降级与性能断言。
  * [POS]: 公开验收缩放预览、提交空窗和双缓冲落地。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -18,7 +18,6 @@ const source = String.raw`
 import { TFile } from "obsidian";
 import { Store } from "./src/model/store";
 import { ReaderView } from "./src/pdf/readerView";
-import { registerPdfWorkerApp } from "./src/pdf/pdfjs";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
 const errors: string[] = [];
@@ -49,8 +48,8 @@ async function mount({ margin = false, extend = false, page = 1, scale = 1.4 } =
       getAbstractFileByPath: (path: string) => path === file.path ? file : null,
       readBinary: async () => bytes.slice(0), on: () => ({ off() {} }),
       adapter: {
-        exists: async (path: string) => path.endsWith("/pdf.worker.js") || writes.has(path),
-        read: async (path: string) => path.endsWith("/pdf.worker.js") ? (await fetch("/pdf.worker.js")).text() : writes.get(path),
+        exists: async (path: string) => writes.has(path),
+        read: async (path: string) => writes.get(path),
         write: async (path: string, value: string) => { writes.set(path, value); },
         mkdir: async () => {},
         remove: async (path: string) => { writes.delete(path); },
@@ -95,7 +94,6 @@ async function mount({ margin = false, extend = false, page = 1, scale = 1.4 } =
   const leaf: any = { app, getRoot: () => rootSplit, updateHeader() {} };
   app.workspace.activeLeaf = leaf;
   app.workspace.getMostRecentLeaf = () => leaf;
-  registerPdfWorkerApp(app);
   const view: any = new ReaderView(leaf, plugin);
   leaf.view = view;
   view.containerEl.style.width = "720px";
@@ -446,7 +444,6 @@ const assets = new Map([
   ["/", ["text/html", html]],
   ["/fixture.js", ["application/javascript", fixture.outputFiles[0].contents]],
   ["/styles.css", ["text/css", await readFile(resolve(project, "styles.css"))]],
-  ["/pdf.worker.js", ["application/javascript", await readFile(resolve(project, "pdf.worker.js"))]],
   ["/zoom.pdf", ["application/pdf", await pdf.save()]],
 ]);
 const server = createServer((request, response) => {

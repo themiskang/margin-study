@@ -20,7 +20,6 @@ const source = `
 import { TFile } from "obsidian";
 import { Store } from "${project}src/model/store";
 import { ReaderView } from "${project}src/pdf/readerView";
-import { registerPdfWorkerApp } from "${project}src/pdf/pdfjs";
 import { orderTextColumns } from "${project}src/pdf/textColumns";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
@@ -40,8 +39,8 @@ async function openReader(name: string) {
       readBinary: async () => bytes.slice(0),
       on: () => ({ off() {} }),
       adapter: {
-        exists: async (path: string) => path.endsWith("/pdf.worker.js") || writes.has(path),
-        read: async (path: string) => path.endsWith("/pdf.worker.js") ? (await fetch("/pdf.worker.js")).text() : writes.get(path),
+        exists: async (path: string) => writes.has(path),
+        read: async (path: string) => writes.get(path),
         write: async (path: string, value: string) => { writes.set(path, value); },
         mkdir: async () => {},
         remove: async (path: string) => { writes.delete(path); },
@@ -62,7 +61,6 @@ async function openReader(name: string) {
   const leaf: any = { app, getRoot: () => rootSplit, updateHeader() {} };
   app.workspace.activeLeaf = leaf;
   app.workspace.getMostRecentLeaf = () => leaf;
-  registerPdfWorkerApp(app);
 
   const reader = new ReaderView(leaf, plugin);
   leaf.view = reader;
@@ -339,7 +337,7 @@ try {
   const css = await Promise.all(styles.map(name => readFile(join(project, "src/styles", `styles-${name}.css`), "utf8")));
   assets.set("/styles.css", { type: "text/css", body: css.join("\n") });
   for (const [name, type, directory] of [
-    ["fixture.js", "application/javascript", temporary], ["pdf.worker.js", "application/javascript", project],
+    ["fixture.js", "application/javascript", temporary],
     ["zoom.pdf", "application/pdf", temporary], ["scroll.pdf", "application/pdf", temporary],
   ]) assets.set("/" + name, { type, body: await readFile(join(directory, name)) });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

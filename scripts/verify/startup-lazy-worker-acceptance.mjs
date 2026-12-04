@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 依赖 MarginStudyPlugin、src/pdf/pdfjs.ts（真实 PDF.js Worker）、Store 与默认浏览器验收后端，零私有夹具依赖。
- * [OUTPUT]: 执行 OPT-PERF-01 4 项冷启动与惰性加载二值断言（A1–A4），支持 --out 输出 JSON 证据并按结果返回退出码。
- * [POS]: 常驻公开验收套件 startup-lazy-worker，验证冷启动 0 读取 pdf.worker.js、并发单飞加载、首次失败可恢复与卸载中止指纹扫描。
+ * [OUTPUT]: 执行 OPT-PERF-01 8 项冷启动、惰性加载与标签页恢复断言（A1–A8），支持 --out 输出 JSON 证据并按结果返回退出码。
+ * [POS]: 常驻公开验收套件 startup-lazy-worker，验证冷启动零解压、并发单飞解压、失败重试、卸载清理与延迟标签页恢复。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { readFile, writeFile, copyFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ const outPath = outArgIndex >= 0 && process.argv[outArgIndex + 1]
 const fixtureSource = `
 import { TFile, notices } from "obsidian";
 import MarginStudyPlugin from "${project}/src/main";
+import { StudyWorkspaceView, VIEW_TYPE_STUDY_WORKSPACE } from "${project}/src/workspace/studyWorkspace";
 import { loadPdf, getPdfWorkerMemoryState } from "${project}/src/pdf/pdfjs";
 import { sha256Hex } from "${project}/src/utils/sha256";
 
@@ -35,14 +36,21 @@ const runtimeErrors: string[] = [];
 window.addEventListener("error", (e) => runtimeErrors.push(String(e.error ?? e.message)));
 window.addEventListener("unhandledrejection", (e) => runtimeErrors.push(String(e.reason)));
 
-let cachedWorkerText: string | null = null;
-async function fetchWorkerText(): Promise<string> {
-  if (cachedWorkerText === null) {
-    const resp = await fetch("/pdf.worker.js");
-    if (!resp.ok) throw new Error("Failed to fetch /pdf.worker.js: " + resp.status);
-    cachedWorkerText = await resp.text();
-  }
-  return cachedWorkerText;
+function watchWorkerInflation(failFirst = false) {
+  const NativeDecompressionStream = window.DecompressionStream;
+  let attempts = 0;
+  window.DecompressionStream = class extends NativeDecompressionStream {
+    constructor(format: CompressionFormat) {
+      super(format);
+      if (format === "gzip" && ++attempts === 1 && failFirst) {
+        throw new Error("Simulated transient Worker gzip failure");
+      }
+    }
+  };
+  return {
+    attempts: () => attempts,
+    restore: () => { window.DecompressionStream = NativeDecompressionStream; },
+  };
 }
 
 function makeSimplePdf(label: string): ArrayBuffer {
@@ -68,7 +76,6 @@ function makeSimplePdf(label: string): ArrayBuffer {
 }
 
 function createHarness(options: {
-  workerReadHandler?: (attempt: number) => Promise<string>;
   files?: Record<string, Uint8Array>;
   documents?: Array<{ id: string; path: string; kind: string; sha256?: string; byteSize?: number; missing?: boolean }>;
   onReadBinary?: (path: string, count: number, plugin: MarginStudyPlugin) => Promise<void> | void;
@@ -105,13 +112,11 @@ function createHarness(options: {
       on() { return { off() {} }; },
       adapter: {
         async exists(p: string) {
-          return adapterFiles.has(p) || sources.has(p) || folders.has(p) || p.endsWith("/pdf.worker.js");
+          return adapterFiles.has(p) || sources.has(p) || folders.has(p);
         },
         async read(p: string) {
           if (p.endsWith("/pdf.worker.js")) {
             workerReadCount++;
-            if (options.workerReadHandler) return await options.workerReadHandler(workerReadCount);
-            return await fetchWorkerText();
           }
           if (adapterFiles.has(p)) return adapterFiles.get(p)!;
           if (sources.has(p)) return new TextDecoder().decode(sources.get(p)!.bytes);
@@ -200,47 +205,45 @@ function createHarness(options: {
 }
 
 async function runA1() {
-  await fetchWorkerText(); // warm HTTP cache so network fetch does not skew disk-read simulation
-  const h = createHarness({
-    workerReadHandler: async () => {
-      await wait(300);
-      return await fetchWorkerText();
-    },
-  });
+  const h = createHarness();
+  const inflation = watchWorkerInflation();
   const t0 = performance.now();
   await h.plugin.onload();
   const onloadMs = Math.round((performance.now() - t0) * 10) / 10;
   const workerReads = h.getWorkerReadCount();
+  const workerInflations = inflation.attempts();
+  const state = getPdfWorkerMemoryState();
+  inflation.restore();
   h.plugin.onunload();
-  const passed = workerReads === 0 && onloadMs < 150;
+  const passed = workerReads === 0 && workerInflations === 0 && !state.hasWorkerCode && !state.hasLoadPromise && onloadMs < 150;
   return {
     id: "A1",
-    name: "cold-start-zero-worker-read",
+    name: "cold-start-zero-worker-decompression",
     passed,
     workerReads,
+    workerInflations,
+    state,
     onloadMs,
     thresholdMs: 150,
   };
 }
 
 async function runA2() {
-  const h = createHarness({
-    workerReadHandler: async () => {
-      await wait(40);
-      return await fetchWorkerText();
-    },
-  });
+  const h = createHarness();
+  const inflation = watchWorkerInflation();
   await h.plugin.onload();
-  const workerReadsAfterOnload = h.getWorkerReadCount();
+  const inflationsAfterOnload = inflation.attempts();
   const bytes1 = makeSimplePdf("SingleFlightDocOne");
   const bytes2 = makeSimplePdf("SingleFlightDocTwo");
   const [doc1, doc2] = await Promise.all([loadPdf(bytes1), loadPdf(bytes2)]);
   try {
     const t1 = (await (await doc1.getPage(1)).getTextContent()).items.map((i: any) => i.str).join("");
     const t2 = (await (await doc2.getPage(1)).getTextContent()).items.map((i: any) => i.str).join("");
-    const workerReadsAfterLoad = h.getWorkerReadCount();
-    const passed = workerReadsAfterOnload === 0
-      && workerReadsAfterLoad === 1
+    const inflationsAfterLoad = inflation.attempts();
+    const workerReads = h.getWorkerReadCount();
+    const passed = inflationsAfterOnload === 0
+      && inflationsAfterLoad === 1
+      && workerReads === 0
       && doc1.numPages === 1
       && doc2.numPages === 1
       && t1.includes("SingleFlightDocOne")
@@ -249,34 +252,33 @@ async function runA2() {
       id: "A2",
       name: "first-pdf-concurrent-single-flight",
       passed,
-      workerReadsAfterOnload,
-      workerReadsAfterLoad,
+      inflationsAfterOnload,
+      inflationsAfterLoad,
+      workerReads,
       numPages: [doc1.numPages, doc2.numPages],
       texts: [t1, t2],
     };
   } finally {
     await doc1.destroy().catch(() => {});
     await doc2.destroy().catch(() => {});
+    inflation.restore();
     h.plugin.onunload();
   }
 }
 
 async function runA3() {
-  const h = createHarness({
-    workerReadHandler: async (attempt) => {
-      if (attempt === 1) throw new Error("Simulated transient pdf.worker.js read failure");
-      return await fetchWorkerText();
-    },
-  });
+  const h = createHarness();
+  const inflation = watchWorkerInflation(true);
   await h.plugin.onload();
   const bytes = makeSimplePdf("RetryRecoveryDoc");
-  let firstError = "";
-  try {
-    await loadPdf(bytes.slice(0));
-  } catch (error) {
-    firstError = String(error);
+  const firstLoads = await Promise.allSettled([loadPdf(bytes.slice(0)), loadPdf(bytes.slice(0))]);
+  const firstErrors = [];
+  for (const result of firstLoads) {
+    if (result.status === "rejected") firstErrors.push(String(result.reason));
+    else await result.value.destroy();
   }
-  const readsAfterFirst = h.getWorkerReadCount();
+  const inflationsAfterFailure = inflation.attempts();
+  const stateAfterFailure = getPdfWorkerMemoryState();
   let retryNumPages = 0;
   let retryText = "";
   let retryError = "";
@@ -291,21 +293,29 @@ async function runA3() {
   } catch (error) {
     retryError = String(error);
   }
-  const readsAfterRetry = h.getWorkerReadCount();
+  const inflationsAfterRetry = inflation.attempts();
+  const workerReads = h.getWorkerReadCount();
+  inflation.restore();
   h.plugin.onunload();
-  const passed = firstError.includes("Simulated transient")
-    && readsAfterFirst === 1
-    && readsAfterRetry === 2
+  const passed = firstErrors.length === 2 && firstErrors.every(error => error.includes("Simulated transient"))
+    && inflationsAfterFailure === 1
+    && !stateAfterFailure.hasWorkerCode
+    && !stateAfterFailure.hasLoadPromise
+    && stateAfterFailure.activePdfCount === 0
+    && inflationsAfterRetry === 2
+    && workerReads === 0
     && !retryError
     && retryNumPages === 1
     && retryText.includes("RetryRecoveryDoc");
   return {
     id: "A3",
-    name: "first-read-failure-recoverable",
+    name: "first-decompression-failure-recoverable",
     passed,
-    firstError,
-    readsAfterFirst,
-    readsAfterRetry,
+    firstErrors,
+    inflationsAfterFailure,
+    stateAfterFailure,
+    inflationsAfterRetry,
+    workerReads,
     retryNumPages,
     retryText,
     retryError,
@@ -475,15 +485,14 @@ async function runA6() {
 }
 
 async function runA7() {
-  const h = createHarness({
-    workerReadHandler: async () => await fetchWorkerText(),
-  });
+  const h = createHarness();
+  const inflation = watchWorkerInflation();
   await h.plugin.onload();
   const [doc1, doc2] = await Promise.all([
     loadPdf(makeSimplePdf("MultiDocOne")),
     loadPdf(makeSimplePdf("MultiDocTwo")),
   ]);
-  const readsAfterOpenTwo = h.getWorkerReadCount();
+  const inflationsAfterOpenTwo = inflation.attempts();
   const stateBothOpen = getPdfWorkerMemoryState();
 
   // Close first PDF while second stays open -> must NOT clear workerCode
@@ -495,15 +504,18 @@ async function runA7() {
   await doc2.destroy();
   const stateAfterLastClose = getPdfWorkerMemoryState();
 
-  // Reopen another PDF -> MUST re-read pdf.worker.js exactly once and work normally
+  // 重开 PDF 时重新解压一次内置 Worker。
   const doc3 = await loadPdf(makeSimplePdf("ReopenedDocThree"));
-  const readsAfterReopen = h.getWorkerReadCount();
+  const inflationsAfterReopen = inflation.attempts();
   const doc3Text = (await (await doc3.getPage(1)).getTextContent()).items.map((i: any) => i.str).join("");
   await doc3.destroy();
   const stateAfterThirdClose = getPdfWorkerMemoryState();
+  const workerReads = h.getWorkerReadCount();
+  inflation.restore();
   h.plugin.onunload();
 
-  const passed = readsAfterOpenTwo === 1
+  const passed = workerReads === 0
+    && inflationsAfterOpenTwo === 1
     && stateBothOpen.hasWorkerCode === true
     && stateBothOpen.activePdfCount === 2
     && stateAfterFirstClose.hasWorkerCode === true
@@ -513,7 +525,7 @@ async function runA7() {
     && stateAfterLastClose.hasWorkerCode === false
     && stateAfterLastClose.hasLoadPromise === false
     && stateAfterLastClose.activePdfCount === 0
-    && readsAfterReopen === 2
+    && inflationsAfterReopen === 2
     && doc3Text.includes("ReopenedDocThree")
     && stateAfterThirdClose.hasWorkerCode === false
     && stateAfterThirdClose.hasLoadPromise === false
@@ -523,15 +535,60 @@ async function runA7() {
     id: "A7",
     name: "release-worker-code-on-last-pdf-close",
     passed,
-    readsAfterOpenTwo,
+    workerReads,
+    inflationsAfterOpenTwo,
     stateBothOpen,
     stateAfterFirstClose,
     doc2TextAfterFirstClose,
     stateAfterLastClose,
-    readsAfterReopen,
+    inflationsAfterReopen,
     doc3Text,
     stateAfterThirdClose,
   };
+}
+
+async function runA8() {
+  const h = createHarness();
+  await h.plugin.onload();
+  try {
+    const scenarios = [];
+    for (const materializesOnWake of [true, false]) {
+      const events: string[] = [];
+      const leaf = {
+        app: h.app,
+        isDeferred: true,
+        view: { getViewType: () => VIEW_TYPE_STUDY_WORKSPACE },
+        async loadIfDeferred() {
+          events.push("wake");
+          await wait();
+          if (materializesOnWake) materialize();
+        },
+        async setViewState(state: { type: string; active: boolean }) {
+          if (state.type !== VIEW_TYPE_STUDY_WORKSPACE || !state.active) throw new Error("错误的视图状态");
+          events.push("reset");
+          window.setTimeout(materialize, 10);
+        },
+      };
+      const materialize = () => {
+        const view = new StudyWorkspaceView(leaf as any, h.plugin);
+        view.showStudyHome = () => { events.push("home"); };
+        leaf.view = view;
+        leaf.isDeferred = false;
+      };
+      h.app.workspace.getLeavesOfType = (type: string) => type === VIEW_TYPE_STUDY_WORKSPACE ? [leaf] : [];
+      h.app.workspace.revealLeaf = async (revealed: unknown) => { if (revealed === leaf) events.push("reveal"); };
+      h.app.workspace.setActiveLeaf = (active: unknown) => { if (active === leaf) events.push("activate"); };
+
+      const view = await h.plugin.openStudyWorkspace();
+      const expected = materializesOnWake ? "wake,home,reveal,activate" : "wake,reset,home,reveal,activate";
+      const passed = view instanceof StudyWorkspaceView && view === leaf.view && !leaf.isDeferred && events.join(",") === expected;
+      scenarios.push({ materializesOnWake, passed, events });
+      view.containerEl.remove();
+    }
+    return { id: "A8", name: "restore-deferred-study-workspace", passed: scenarios.every(s => s.passed), scenarios };
+  } finally {
+    h.plugin.onunload();
+  }
 }
 
 (window as any).runAll = async () => {
@@ -543,6 +600,7 @@ async function runA7() {
     await runA5(),
     await runA6(),
     await runA7(),
+    await runA8(),
   ];
   return {
     passed: results.every((r) => r.passed) && runtimeErrors.length === 0,
@@ -564,7 +622,6 @@ try {
     join(temporary, "crypto.ts"),
     `import { sha256Hex } from "${project}/src/utils/sha256";\nexport function createHash(){let buf=new Uint8Array(0);return{update(v:any){const chunk=typeof v==="string"?new TextEncoder().encode(v):new Uint8Array(v);const next=new Uint8Array(buf.length+chunk.length);next.set(buf,0);next.set(chunk,buf.length);buf=next;return this;},digest(){return sha256Hex(buf);}};}\nexport function randomBytes(n:number){return{toString(){return "0".repeat(n*2);}};}\n`,
   );
-  await copyFile(join(project, "pdf.worker.js"), join(temporary, "pdf.worker.js"));
   await writeFile(
     join(temporary, "index.html"),
     '<!doctype html><meta charset="utf-8"><title>MarginStudy OPT-PERF-01 acceptance</title><main id="fixtures"></main><script type="module" src="/fixture.js"></script>',
@@ -589,7 +646,7 @@ try {
     }],
   });
 
-  const allowed = new Set(["index.html", "fixture.js", "pdf.worker.js"]);
+  const allowed = new Set(["index.html", "fixture.js"]);
   const server = createServer(async (req, res) => {
     const name = new URL(req.url, "http://127.0.0.1").pathname.slice(1) || "index.html";
     if (!allowed.has(name)) { res.statusCode = 404; res.end(); return; }

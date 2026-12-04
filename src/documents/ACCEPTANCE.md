@@ -1,6 +1,6 @@
 # 阅读器与批注验收
 
-在开发副本根目录运行 `node src/documents/acceptance.mjs`。需要已安装依赖、已构建的 `pdf.worker.js` 和可用的 `agent-browser`。
+在开发副本根目录运行 `node src/documents/acceptance.mjs`。需要已安装依赖、已构建的 `styles.css` 和可用的浏览器验收后端。离线 PDF Worker 随夹具打包。
 
 脚本在系统临时目录创建合成 PDF、EPUB、HTML、Markdown、Word 数据及空内存存储，启动仅监听本机的临时服务和独立浏览器会话。不会连接真实 Obsidian，不会读写真实笔记或安装版插件；完成后自动关闭浏览器和服务，保留结果路径供核查。
 

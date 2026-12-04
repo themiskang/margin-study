@@ -2,9 +2,11 @@
 
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
+BRAT 安装和自动更新使用 `main.js`、`manifest.json`、`styles.css`。PDF Worker 随 `main.js` 更新。旧版遗留的 `pdf.worker.js` 可删除或保留，插件始终使用内置 Worker。
+
 - `readerView.ts` 挂载 PDF 阅读器和独立目录。滚轮与捏合按可达边界预览。以已提交尺寸对齐叠加层，随双缓冲提交清锁。按页缓存文本列顺序。每帧合并滚动定位。
-- `pdfjs.ts` 按安装目录惰性读取 PDF Worker。诊断安装错误并允许重试。CSP 拦截原生 Worker 时隔离执行。
-- `cmaps.json` 提供中文 CMap、其余 CMap 和标准字体三个 gzip 载荷。构建将载荷内联。Worker 收到对应请求时解压并缓存。
+- `pdfjs.ts` 首次打开 PDF 时共享一次内置 Worker 解压。失败后允许重试。CSP 拦截原生 Worker 时隔离执行。
+- `cmaps.json` 随 `main.js` 提供离线 Worker、版本、gzip 回退及三个资源槽。Worker 按需解压中文 CMap、其余 CMap 和标准字体。
 - `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。刷新缩放中的活动套索选区。为带批注文字的标注绘制提示。以 `--ms-hl-color` 注入高亮色。
 - `cropEditor.ts` 提供页面裁剪交互。
 - `pageCrop.ts` 转换裁剪前后的页面坐标。

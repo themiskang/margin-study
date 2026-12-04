@@ -1,13 +1,15 @@
 /**
- * [INPUT]: 固定版本 pdfjs-dist 的 CMap 与标准字体文件。
- * [OUTPUT]: 生成 src/pdf/cmaps.json，含路由规则与三个 gzip 载荷。
- * [POS]: 定义离线 PDF Worker 的资源索引格式。构建入口内联载荷，Worker 按槽读取索引。
+ * [INPUT]: 固定版本 pdfjs-dist 的 Worker、CMap、标准字体与 fflate。
+ * [OUTPUT]: 生成 src/pdf/cmaps.json，内含版本、压缩 Worker、三个资源槽与 gzip 回退代码。
+ * [POS]: 生成插件随 main.js 发布的离线 PDF 载荷。Worker 按槽读取资源索引。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { buildSync } from "esbuild";
 
 const require = createRequire(import.meta.url);
 const pkgDir = dirname(require.resolve("pdfjs-dist/package.json"));
@@ -18,6 +20,14 @@ const cmaps = assetNames(cmapsDir, /\.bcmap$/);
 const fonts = assetNames(fontsDir, /\.(?:ttf|otf|pfb|woff2?)$/);
 const cmapZh = cmaps.filter(name => cmapZhPattern.test(name));
 const cmapOther = cmaps.filter(name => !cmapZhPattern.test(name));
+const { outputFiles: [fallback] } = buildSync({
+  stdin: { contents: 'export { gunzipSync } from "fflate";', resolveDir: fileURLToPath(new URL("../../", import.meta.url)) },
+  bundle: true,
+  format: "iife",
+  globalName: "gzip",
+  minify: true,
+  write: false,
+});
 
 function assetNames(dir, extension) {
   return readdirSync(dir, { withFileTypes: true })
@@ -46,5 +56,8 @@ writeFileSync(output, JSON.stringify({
   cmapZh: pack(cmapsDir, cmapZh),
   cmapOther: pack(cmapsDir, cmapOther),
   fonts: pack(fontsDir, fonts),
+  workerCodeGz: gzipSync(readFileSync(join(pkgDir, "build", "pdf.worker.min.js")), { level: 9 }).toString("base64"),
+  gzipFallback: fallback.text,
+  workerVersion: require("pdfjs-dist/package.json").version,
 }));
 console.log(`Generated cmaps.json: ${cmapZh.length} Chinese CMaps, ${cmapOther.length} other CMaps, ${fonts.length} standard fonts.`);

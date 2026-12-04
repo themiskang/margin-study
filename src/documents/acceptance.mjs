@@ -64,7 +64,6 @@ await copyFile(join(fixtureRoot, "index.html"), join(temporary, "index.html"));
 await copyFile(join(fixtureRoot, "synthetic.pdf"), join(temporary, "synthetic.pdf"));
 await copyFile(join(project, "styles.css"), join(temporary, "styles.css"));
 await copyFile(join(project, "src/styles/styles-reader.css"), join(temporary, "styles-reader.css"));
-await copyFile(join(project, "pdf.worker.js"), join(temporary, "pdf.worker.js"));
 await writeFile(join(temporary,"unused-network.ts"), "export function request(){throw new Error('AI network is outside isolated reader fixture');}");
 await build({ entryPoints: [join(temporary, "harness.ts")], bundle: true, platform: "browser", format: "iife", target: "chrome120",
   define: { __ONLY_PEN_ERASER__: JSON.stringify(onlyPenEraser), __PDF_ERASER__: JSON.stringify(pdfEraser), __WORD_ERASER__: JSON.stringify(wordEraser), __VANISH_DELAY_MS__: JSON.stringify(vanishDelayMs) },
@@ -80,7 +79,7 @@ await build({ entryPoints: [join(temporary, "harness.ts")], bundle: true, platfo
   } }] });
 
 const requests = [];
-const allowed = new Set(["index.html", "harness.js", "styles.css", "styles-reader.css", "pdf.worker.js", "synthetic.pdf"]);
+const allowed = new Set(["index.html", "harness.js", "styles.css", "styles-reader.css", "synthetic.pdf"]);
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, "http://127.0.0.1").pathname;
   requests.push(pathname);

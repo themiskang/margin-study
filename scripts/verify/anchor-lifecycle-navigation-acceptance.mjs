@@ -4,7 +4,7 @@
  * [POS]: 公开浏览器验收套件 anchor-lifecycle-navigation，在 1200×800 视口与真实 PDF.js Worker 下验证阅读器回源定位、折叠展开、前进后退、改名迁移、冷启动恢复与缺源保护。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { readFile, writeFile, copyFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, realpath, mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -24,7 +24,6 @@ import { zipSync, strToU8 } from "${project}/node_modules/fflate/esm/browser.js"
 import { Store } from "${project}/src/model/store";
 import { StudyWorkspaceView } from "${project}/src/workspace/studyWorkspace";
 import { jumpToCardSource } from "${project}/src/cards/cardView";
-import { initPdfWorker } from "${project}/src/pdf/pdfjs";
 import { sha256Hex } from "${project}/src/utils/sha256";
 import type { Card, ExcerptBlock } from "${project}/src/types";
 
@@ -208,7 +207,6 @@ class SyntheticVault {
             return self.adapterFiles.has(p) || self.files.has(p) || self.folders.has(p);
           },
           async read(p: string) {
-            if (p.endsWith("/pdf.worker.js")) return await (await fetch("/pdf.worker.js")).text();
             if (self.adapterFiles.has(p)) return self.adapterFiles.get(p)!;
             const entry = self.files.get(p);
             if (entry) return entry.text ?? new TextDecoder().decode(entry.bytes!);
@@ -265,7 +263,6 @@ class SyntheticVault {
     fixturesHost.replaceChildren();
     if (initialDisk !== undefined) this.disk = JSON.parse(JSON.stringify(initialDisk));
     const app = this.makeApp();
-    await initPdfWorker(app);
     const self = this;
     const host: any = {
       app,
@@ -1057,7 +1054,6 @@ try {
     join(temporary, "crypto.ts"),
     `import { sha256Hex } from "${project}/src/utils/sha256";\nexport function createHash(){let buf=new Uint8Array(0);return{update(v:any){const chunk=typeof v==="string"?new TextEncoder().encode(v):new Uint8Array(v);const next=new Uint8Array(buf.length+chunk.length);next.set(buf,0);next.set(chunk,buf.length);buf=next;return this;},digest(){return sha256Hex(buf);}};}\n`,
   );
-  await copyFile(join(project, "pdf.worker.js"), join(temporary, "pdf.worker.js"));
 
   const styles = await Promise.all([
     "styles.css",
@@ -1092,7 +1088,7 @@ try {
     }],
   });
 
-  const allowed = new Set(["index.html", "fixture.js", "styles.css", "pdf.worker.js"]);
+  const allowed = new Set(["index.html", "fixture.js", "styles.css"]);
   const server = createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://127.0.0.1").pathname;
     if (pathname.startsWith("/synthetic-resource/")) {

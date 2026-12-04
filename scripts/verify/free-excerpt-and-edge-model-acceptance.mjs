@@ -55,14 +55,14 @@ async function checkArtifacts(baseline) {
     const [digest, path] = line.split(/\s+/);
     return [path, digest];
   }));
-  const actual = Object.fromEntries(await Promise.all(["main.js", "styles.css", "pdf.worker.js", "manifest.json"].map(async path => {
+  const actual = Object.fromEntries(await Promise.all(["main.js", "styles.css", "manifest.json"].map(async path => {
     const bytes = await readFile(join(project, path));
     return [path, { bytes: bytes.length, sha256: hash(bytes) }];
   })));
   assert.equal(actual["styles.css"].bytes, 334711);
   assert.equal(actual["styles.css"].sha256, "ac743661848f8fc1d6ff453ab3c8f00af31615b0012077ae6313e011ed748d97");
-  if (reference) for (const path of ["styles.css", "pdf.worker.js", "manifest.json"]) assert.equal(actual[path].sha256, reference[path], path);
-  assert.ok(actual["main.js"].bytes > 0 && actual["pdf.worker.js"].bytes > 0);
+  if (reference) for (const path of ["styles.css", "manifest.json"]) assert.equal(actual[path].sha256, reference[path], path);
+  assert.ok(Object.values(actual).every(({ bytes }) => bytes > 0));
   return actual;
 }
 

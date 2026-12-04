@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 验收入口、冻结基线与三件套构建产物。
+ * [OUTPUT]: 汇总验收断言、产物指纹与基线差异。
+ * [POS]: 打包前记录并比对公开验收结果。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 // 回归门控：跑验证套件 → 记录断言与构建指纹 → 与冻结基线比对。
 // 默认模式：跑套件并与 tests/baseline/last-green.json 比对，不一致即非零退出。
 // --freeze ：要求工作区干净 + 全集跑通，把当前指纹写进基线（需人工提交）。
@@ -17,7 +23,7 @@ const noBaseline = argv.includes("--no-baseline");
 const suiteAt = argv.indexOf("--suites");
 const suites = suiteAt >= 0 && argv[suiteAt + 1] ? argv[suiteAt + 1].split(",").map(s => s.trim()).filter(Boolean) : [];
 const BASELINE = "tests/baseline/last-green.json";
-const ARTIFACTS = ["main.js", "styles.css", "pdf.worker.js"];
+const ARTIFACTS = ["main.js", "styles.css", "manifest.json"];
 
 function run(cmd, args, opts = {}) {
   return new Promise(done => {

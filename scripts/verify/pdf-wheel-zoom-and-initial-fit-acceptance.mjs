@@ -25,7 +25,6 @@ const source = `
 import { TFile } from "obsidian";
 import { Store } from "${project}src/model/store";
 import { ReaderView } from "${project}src/pdf/readerView";
-import { registerPdfWorkerApp } from "${project}src/pdf/pdfjs";
 import { StudyWorkspaceView } from "${project}src/workspace/studyWorkspace";
 
 (HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
@@ -45,7 +44,7 @@ async function open(width: number, workspace = false, hidden = false) {
       on: () => ({ off() {} }),
       adapter: {
         exists: async (path: string) => writes.has(path),
-        read: async (path: string) => path.endsWith("/pdf.worker.js") ? (await fetch("/pdf.worker.js")).text() : writes.get(path),
+        read: async (path: string) => writes.get(path),
         write: async (path: string, value: string) => { writes.set(path, value); },
         mkdir: async () => {},
         remove: async (path: string) => { writes.delete(path); },
@@ -70,7 +69,6 @@ async function open(width: number, workspace = false, hidden = false) {
   const leaf: any = { app, getRoot: () => rootSplit, updateHeader() {} };
   app.workspace.activeLeaf = leaf;
   app.workspace.getMostRecentLeaf = () => leaf;
-  registerPdfWorkerApp(app);
 
   const shell = workspace ? new StudyWorkspaceView(leaf, plugin) : new ReaderView(leaf, plugin);
   leaf.view = shell;
@@ -160,10 +158,10 @@ const wheel = (...args) => evaluate(`reader.wheel(...${JSON.stringify(args)})`);
 const near = (actual, expected, tolerance) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} vs ${expected} (±${tolerance})`);
 const server = createServer(async (request, response) => {
   const name = request.url === "/" ? "/index.html" : request.url;
-  const mime = { "/index.html": "text/html", "/fixture.js": "text/javascript", "/styles.css": "text/css", "/a4.pdf": "application/pdf", "/pdf.worker.js": "text/javascript" };
+  const mime = { "/index.html": "text/html", "/fixture.js": "text/javascript", "/styles.css": "text/css", "/a4.pdf": "application/pdf" };
   if (!Object.hasOwn(mime, name)) { response.writeHead(404).end(); return; }
   try {
-    const content = await readFile(join(name === "/pdf.worker.js" ? project : temporary, name));
+    const content = await readFile(join(temporary, name));
     response.writeHead(200, { "content-type": mime[name] }).end(content);
   } catch {
     response.writeHead(500).end();

@@ -29,7 +29,6 @@ import { TFile } from "obsidian";
 import { ReaderView } from "../../src/pdf/readerView";
 import { WordReaderView } from "../../src/word/wordReader";
 import { DocumentReaderView } from "../../src/documents/documentReader";
-import { registerPdfWorkerApp } from "../../src/pdf/pdfjs";
 import { Store } from "../../src/model/store";
 import { fixtureDocx } from "../../scripts/verify/docx-fixture.mjs";
 
@@ -55,7 +54,7 @@ const app: any = {
     on: () => ({ off() {} }),
     adapter: {
       exists: async (path: string) => sidecars.has(path),
-      read: async (path: string) => path.endsWith("/pdf.worker.js") ? (await fetch("/pdf.worker.js")).text() : sidecars.get(path),
+      read: async (path: string) => sidecars.get(path),
       write: async (path: string, data: string) => { sidecars.set(path, data); },
       mkdir: async () => {},
       remove: async (path: string) => { sidecars.delete(path); },
@@ -64,7 +63,6 @@ const app: any = {
   },
   workspace: { requestSaveLayout() {} },
 };
-registerPdfWorkerApp(app);
 
 async function close() {
   const current = reader ?? documentReader;
@@ -154,7 +152,6 @@ const files = {
   "/": ["index.html", "text/html"],
   "/fixture.js": ["fixture.js", "text/javascript"],
   "/styles.css": ["../../styles.css", "text/css"],
-  "/pdf.worker.js": ["../../pdf.worker.js", "text/javascript"],
   "/chapters.pdf": ["chapters.pdf", "application/pdf"],
   "/plain.pdf": ["plain.pdf", "application/pdf"],
 };
