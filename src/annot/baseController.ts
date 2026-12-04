@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储和脑图落位计算。
- * [OUTPUT]: 提供阅读器共用的标注控制器和文档批注编辑入口。
- * [POS]: 将阅读器摘录作为一个编辑提交。自由摘录从脑图视口落位。
+ * [OUTPUT]: 提供阅读器标注控制器、文档批注编辑入口和摘录连线落点。
+ * [POS]: 将阅读器摘录作为一个编辑提交。阅读器和脑图拖放共享落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
@@ -33,7 +33,7 @@ import { isPointerMicroDrag, isValidSelectionRect, meetsExcerptMinLength } from 
 import type { InkLayerState } from "./inkLayers";
 import { annotationNotebook, documentNotebookState, DocumentNotebookControls, notebookMeta, updateNotebookMeta } from "./documentNotebooks";
 import type { DocumentNotebookState } from "./documentNotebooks";
-import type { DocMeta } from "../types";
+import type { DocMeta, StudySet } from "../types";
 import { openExtendImageCrop } from "../pdf/extendImageCrop";
 import { openMediaPlayer, mediaFileKind, saveMediaFile } from "../audio/voice";
 import { createFreeOverlay, loadOverlayImage } from "./overlay";
@@ -41,6 +41,51 @@ import { openInlineTextEditor } from "./inlineTextEditor";
 import { annotationTextRuns } from "./textRuns";
 import type { OverlayBox, OverlaySurface } from "./overlay";
 import { imageUrl } from "../review/content";
+
+export function connectedExcerptPlacement(
+  store: MarginStudyPlugin["store"],
+  destination: StudySet["excerptDestination"],
+  canvasId: string | undefined,
+  card: Pick<Card, "docPath" | "page">,
+  selectedId: string | undefined,
+  ensureRoot: () => string,
+  addChapter: (node: MindNode) => void,
+): { parentId: string; pinned?: MindNode } {
+  const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
+  if (mode === "fixed" && destination?.nodeId && destination.canvasId === canvasId) {
+    const pinned = store.getNode(destination.nodeId);
+    if (pinned && pinned.canvasId === canvasId) return { parentId: pinned.parentId ?? pinned.id, pinned };
+  }
+  const selected = mode === "selection" && selectedId ? store.getNode(selectedId) : undefined;
+  if (selected && selected.canvasId === canvasId) return { parentId: selected.id };
+  const rootId = ensureRoot();
+  if (mode !== "contents" || (destination?.canvasId && destination.canvasId !== canvasId)) return { parentId: rootId };
+  const outline = store.getDocMeta(card.docPath).documentOutline ?? [];
+  let chapter: (typeof outline)[number] | undefined;
+  for (const item of outline) if (item.page > 0 && item.page <= (card.page ?? 0)) chapter = item;
+  if (!chapter) return { parentId: rootId };
+  const existing = store.nodes.find(node => node.canvasId === canvasId && node.parentId === rootId && node.title === chapter.title);
+  if (existing) return { parentId: existing.id };
+  const id = uid("node");
+  addChapter({ id, parentId: rootId, title: chapter.title, docPath: card.docPath,
+    canvasId, collapsed: false, x: 200, y: 40 });
+  return { parentId: id };
+}
+
+export function insertExcerptNode(store: MarginStudyPlugin["store"], node: MindNode, pinned?: MindNode): void {
+  if (!pinned || pinned.parentId === null) {
+    store.addNode(node);
+    return;
+  }
+  const parentId = pinned.parentId;
+  const siblings = store.nodes.filter(item => item.parentId === parentId && item.canvasId === node.canvasId)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const index = siblings.findIndex(item => item.id === pinned.id) + 1;
+  store.libraryTransaction("添加摘录到固定落点", () => {
+    store.addNode(node);
+    store.reparentNode(node.id, parentId, index);
+  });
+}
 
 /** 选区经子类解析后的标注定位信息（PDF 用坐标矩形，Word 用字符偏移） */
 export type SelTarget =
@@ -54,6 +99,9 @@ export type VoiceTarget = { x: number; y: number; page?: number };
 export interface CommitAnnotationOptions {
   forceCard?: boolean;
   showPopup?: boolean;
+}
+export interface AnnotationMenuOptions {
+  syncDocumentSelection?: boolean;
 }
 export type AssistiveCandidate = {box:DOMRect;text:string;target:SelTarget;range?:Range;image?:string|(()=>string|undefined)};
 
@@ -1536,7 +1584,7 @@ export abstract class BaseAnnotationController {
   protected showExcerptMenu(ann: Annotation):void {
     if(this.plugin.store.getEffectiveSceneSettings().excerptPopup!==true)return;const revision=this.documentRevision;
     queueMicrotask(()=>{if(revision!==this.documentRevision||this.disposed||this.releasing||!this.cache.includes(ann))return;
-      this.onAnnClick(ann,new MouseEvent("click",{clientX:this.lastPoint.x,clientY:this.lastPoint.y}));
+      this.onAnnClick(ann,new MouseEvent("click",{clientX:this.lastPoint.x,clientY:this.lastPoint.y}),{syncDocumentSelection:false});
     });
   }
   // ===== Independent text/image overlays =====
@@ -3058,10 +3106,10 @@ export abstract class BaseAnnotationController {
     this.recallHintEl = null;
   }
   // ===== 点击标注（两控制器完全相同） =====
-  protected onAnnClick(ann: Annotation, ev: MouseEvent): void {
+  protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     ev.stopPropagation();
     if (this.isNotebookReference(ann)) return;
-    if (ann.cardId) this.plugin.viewEvents?.onDocumentCardSelect?.(ann.cardId);
+    if (ann.cardId && options?.syncDocumentSelection !== false) this.plugin.viewEvents?.onDocumentCardSelect?.(ann.cardId);
     if (this.handleRecallClick(ann,ev)) return;
     this.removePop();
     document.dispatchEvent(new Event("ms-reader-menu-opening"));
@@ -3340,18 +3388,12 @@ export abstract class BaseAnnotationController {
       this.plugin.refreshMindmap();
       return;
     }
-    const candidate = mode === "fixed" && destination?.nodeId && destination.canvasId === store.activeCanvasId ? store.getNode(destination.nodeId) : undefined;
-    const pinned = candidate?.canvasId === store.activeCanvasId ? candidate : undefined;
-    let parentId: string | null = pinned ? pinned.parentId : this.ensureRoot(docPath);
-    let anchorX = 320, anchorY = 40;
-    if (mode === "selection" && !pinned) {
-      const placement = this.plugin.studyWorkspace?.excerptPlacement?.();
-      if (placement?.parentId && store.getNode(placement.parentId)?.canvasId === store.activeCanvasId) {
-        parentId = placement.parentId; anchorX = placement.x ?? anchorX; anchorY = placement.y ?? anchorY;
-      }
-    } else if (mode === "contents" && !pinned) {
-      parentId = this.ensureChapterNode(docPath, parentId!, card, destination?.canvasId);
-    }
+    const placement = mode === "selection" ? this.plugin.studyWorkspace?.excerptPlacement?.() : undefined;
+    const { parentId, pinned } = connectedExcerptPlacement(
+      store, destination, store.activeCanvasId, card, placement?.parentId, () => this.ensureRoot(docPath),
+      chapter => store.addNode(this.placeExcerptNode({ ...chapter, color: this.branchColor(1) })),
+    );
+    const anchor = placement?.parentId === parentId ? placement : undefined;
     const sibs = store.nodes.filter((n) => n.parentId === parentId && n.canvasId === store.activeCanvasId);
     const i = sibs.length;
     // 根节点在左侧，子节点单列排布到右侧；每个分支自动分配柔和底色
@@ -3364,32 +3406,12 @@ export abstract class BaseAnnotationController {
       docPath,
       image: card.image,
       collapsed: false,
-      x: pinned?.x ?? anchorX,
-      y: pinned ? pinned.y + 150 : anchorY,
+      x: pinned?.x ?? anchor?.x ?? 320,
+      y: pinned ? pinned.y + 150 : anchor?.y ?? 40,
       color: this.branchColor(i),
     });
-    if (pinned) {
-      const siblings = sibs.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), position = siblings.findIndex(item => item.id === pinned.id);
-      store.libraryTransaction("添加摘录到固定落点", () => { store.addNode(newNode); store.reparentNode(newNode.id, parentId!, position + 1); });
-    } else store.addNode(newNode);
+    insertExcerptNode(store, newNode, pinned);
     this.plugin.refreshMindmap();
-  }
-
-  /** 「跟着目录」：把摘录挂到当前页所属章节节点；没有目录时回退到文档根。 */
-  private ensureChapterNode(docPath: string, rootId: string, card: Card, canvasId?: string): string {
-    const store = this.plugin.store;
-    if (canvasId && canvasId !== store.activeCanvasId) return rootId;
-    const outline = store.getDocMeta(docPath).documentOutline ?? [];
-    const page = card.page ?? 0;
-    let chapter: { title: string; page: number } | undefined;
-    for (const item of outline) if (item.page > 0 && item.page <= page) chapter = { title: item.title, page: item.page };
-    if (!chapter) return rootId;
-    const existing = store.nodes.find(node => node.canvasId === store.activeCanvasId && node.parentId === rootId && node.title === chapter!.title);
-    if (existing) return existing.id;
-    const id = uid("node");
-    store.addNode(this.placeExcerptNode({ id, parentId: rootId, title: chapter.title, docPath,
-      canvasId: store.activeCanvasId, collapsed: false, x: 200, y: 40, color: this.branchColor(1) }));
-    return id;
   }
 
   /** 柔和分支色板（MarginNote 风格 pastel cards） */

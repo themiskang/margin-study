@@ -20,7 +20,7 @@ import type MarginStudyPlugin from "../main";
 import { handwritingPresets } from "../annot/handwritingPresets";
 import { editDocuments } from "../study/studyControls";
 import { closeCardActionMenu } from "../study/nodeActions";
-import type { HandwritingPresetId, HandwritingPresetSpec, MindNode, ReaderLike, ReadingTheme, StudySceneId, StudySceneSelection, StudySceneTemplate } from "../types";
+import type { HandwritingPresetId, HandwritingPresetSpec, MindNode, ReaderLike, ReadingTheme, StudySceneId, StudySceneSelection, StudySceneTemplate, StudySet } from "../types";
 import { CardBoardRenderer } from "../board/cardBoardRenderer";
 import { openNewNotebook } from "../documents/notebook";
 import { openStudySetImport } from "../export/studySetImport";
@@ -934,7 +934,10 @@ export class StudyWorkspaceView extends ItemView {
     contextItem("脑图",canvas?.name??"未选择","share-2",(_item,event)=>this.renderer?.openCanvasMenu(event));
     const favoritesButton=contextIcon("star","收藏",()=>this.openFavoritesMenu(favoritesButton));
     const searchButton=contextIcon("search","全局搜索",()=>openGlobalSearch(this.plugin,()=>this.reader,true));
-    const followButton=el("button",{type:"button",class:"ms-workspace-follow-selection clickable-icon","aria-label":"跟着选中",title:"跟着选中，没选中时，新卡放在当前画面"});
+    const followButton=el("button",{type:"button",class:"ms-workspace-follow-selection clickable-icon","aria-label":"跟着选中",title:this.excerptDestinationFeedback(activeSet)});
+    const refreshFollowTitle = () => { followButton.title = this.excerptDestinationFeedback(activeSet); };
+    followButton.addEventListener("pointerenter", refreshFollowTitle);
+    followButton.addEventListener("focus", refreshFollowTitle);
     const followChevron=el("span",{class:"ms-workspace-follow-selection-chevron","aria-hidden":"true"});setNativeIcon(followChevron,"chevron-down");
     followButton.append(el("span",{class:"ms-workspace-follow-selection-label",text:"跟着选中"}),followChevron);
     followButton.addEventListener("click",()=>this.openExcerptDestinationMenu(followButton));
@@ -1257,6 +1260,24 @@ export class StudyWorkspaceView extends ItemView {
     });
     modal.append(list, cancel, save);
   }
+  private excerptDestinationFeedback(set: StudySet | undefined): string {
+    if (!set) return "请先选择学习集";
+    const store = this.plugin.store;
+    const destination = set.excerptDestination;
+    const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
+    if (mode === "document") return "只留在文档 · 不自动连线";
+    if (store.isFreeExcerptMode?.(set.id)) return mode === "default" ? "跟随默认 · 自由摘录，不自动连线" : "自由摘录 · 不自动连线";
+    if (mode === "selection") return "跟着选中 · 自动连线，未选中时连到文档根节点";
+    if (mode === "contents") return "跟着目录 · 自动连线，无对应章节时连到文档根节点";
+    if (mode === "fixed" && destination?.nodeId && destination.canvasId === store.activeCanvasId) {
+      const pinned = store.getNode(destination.nodeId);
+      if (pinned && pinned.canvasId === store.activeCanvasId) {
+        return pinned.parentId === null ? `连到「${pinned.title}」 · 自动连线` : `插在「${pinned.title}」之后 · 自动连到上级`;
+      }
+    }
+    if (mode === "fixed") return "固定卡片不可用 · 自动连到文档根节点";
+    return mode === "default" ? "跟随默认 · 自动连到文档根节点" : "自动加入脑图 · 连到文档根节点";
+  }
   private async openExcerptDestinationMenu(anchor: HTMLElement): Promise<void> {
     const store = this.plugin.store, set = store.studySets.find(item => item.id === store.activeStudySetId);
     if (!set) { new Notice("请先选择学习集"); return; }
@@ -1264,30 +1285,35 @@ export class StudyWorkspaceView extends ItemView {
     const reader = this.reader instanceof ReaderView ? this.reader : null;
     const outline = reader ? await reader.getEditableOutline() : this.plugin.store.getDocMeta(this.state.activePath ?? "").documentOutline ?? [];
     const selected = this.renderer?.selectedViewNode();
+    const setDestination = (excerptDestination: StudySet["excerptDestination"]) => {
+      store.updateStudySet(set.id, { excerptDestination });
+      this.drawToolbar();
+      new Notice(this.excerptDestinationFeedback(set));
+    };
     const menu = new Menu();
     menu.addItem(item => item.setTitle("摘录去向").setIsLabel(true));
     menu.addItem(item => item.setTitle("后续摘录 · 跟随默认").setChecked(mode === "default").onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: undefined }); this.drawToolbar();
+      setDestination(undefined);
     }));
     menu.addItem(item => item.setTitle("自动加入脑图").setChecked(mode === "mindmap").onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: { mode: "mindmap" } }); this.drawToolbar();
+      setDestination({ mode: "mindmap" });
     }));
     menu.addItem(item => item.setTitle("自由摘录（不自动连线）").setChecked(mode === "free").onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: { mode: "free" } }); this.drawToolbar();
+      setDestination({ mode: "free" });
     }));
     menu.addItem(item => item.setTitle("只留在文档").setChecked(mode === "document").onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: { mode: "document" } }); this.drawToolbar();
+      setDestination({ mode: "document" });
     }));
     menu.addItem(item => item.setTitle("加入时放在哪里（保留设置）").setIsLabel(true));
     menu.addItem(item => item.setTitle(outline.length ? "跟着目录" : "跟着目录，这本书没有目录").setChecked(mode === "contents").setDisabled(!outline.length).onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: { mode: "contents" } }); this.drawToolbar();
+      setDestination({ mode: "contents" });
     }));
     menu.addItem(item => item.setTitle("跟着选中，没选中时，新卡放在当前画面").setChecked(mode === "selection").onClick(() => {
-      store.updateStudySet(set.id, { excerptDestination: { mode: "selection" } }); this.drawToolbar();
+      setDestination({ mode: "selection" });
     }));
     menu.addItem(item => item.setTitle(selected?.cardId ? `固定到「${selected.title}」` : "固定到一张卡，先在脑图上选中一张卡").setChecked(mode === "fixed").setDisabled(!selected?.cardId || selected.canvasId !== store.activeCanvasId).onClick(() => {
       if (!selected?.cardId || selected.canvasId !== store.activeCanvasId) return;
-      store.updateStudySet(set.id, { excerptDestination: { mode: "fixed", canvasId: selected.canvasId!, nodeId: selected.id } }); this.drawToolbar();
+      setDestination({ mode: "fixed", canvasId: selected.canvasId!, nodeId: selected.id });
     }));
     const box = anchor.getBoundingClientRect(); menu.showAtPosition({ x: box.left, y: box.bottom });
   }

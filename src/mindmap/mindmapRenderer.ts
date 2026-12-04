@@ -1,10 +1,11 @@
 /**
- * [INPUT]: 依赖脑图数据、连线几何与样式、卡片操作、手写控制器和节点落位计算。
+ * [INPUT]: 依赖脑图数据、连线几何与样式、阅读器摘录落点、卡片操作和手写控制器。
  * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增、视口锚点与实时尺寸读取。
- * [POS]: 批量挂载和测量节点。管理互斥选区与实例箭头。同步更新连线、热区、标签与端口手柄。
+ * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
+import { connectedExcerptPlacement, insertExcerptNode } from "../annot/baseController";
 import { Menu, Notice, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import { MindNode, Edge, BRANCH_STYLES } from "../types";
@@ -44,7 +45,7 @@ import { enrollCardsForReview } from "../review/decks";
 import { bindInlineCardLinks, cardUrl } from "../study/cardLink";
 import { findChildNodePosition, findFreeNodePosition, placeNode, type NodeBounds } from "./nodePlacement";
 import {
-  applyEdgeArrowMarkers, EDGE_ARROW_OPTIONS, EDGE_COLORS, EDGE_LINE_STYLE_OPTIONS,
+  applyEdgeArrowMarkers, BRANCH_APPEARANCE, EDGE_ARROW_OPTIONS, EDGE_COLORS, EDGE_LINE_STYLE_OPTIONS,
   EDGE_WIDTH_PRESETS, resolveEdgeAppearance,
 } from "./edgeStyle";
 import {
@@ -1792,7 +1793,21 @@ export class MindmapRenderer {
           const frame = el("div", { class: "ms-node-image-frame", style: "position:relative;width:fit-content;max-width:100%" });
           const media = card && collapsibleCardComment(card, image);
           const display = media ? cardCommentImage(this.plugin, media, { className: "ms-node-img", alt: "卡片图片" }) : img;
-          if (media) display.querySelector("img")?.addEventListener("click", event => { event.stopPropagation(); openImageLightbox(source); });
+          const renderedImage = display instanceof HTMLImageElement ? display : display.querySelector("img");
+          if (media) renderedImage?.addEventListener("click", event => { event.stopPropagation(); openImageLightbox(source); });
+          if (renderedImage && !renderedImage.complete) {
+            renderedImage.addEventListener("load", () => {
+              if (this.nodeEls.get(n.id) !== div || !div.isConnected) return;
+              this.drawEdgesFor(n.id);
+              const { x, y, width, height } = nodeRect(div);
+              const right = x + width + 80, bottom = y + height + 80;
+              if (right > this.baseW || bottom > this.baseH) {
+                this.baseW = Math.max(this.baseW, right);
+                this.baseH = Math.max(this.baseH, bottom);
+                this.applyView(false);
+              }
+            }, { once: true });
+          }
           frame.append(display);
           for (const mask of masks) {
             const key = `${n.id}:${mask.id}`, shown = this.revealedImageMasks.has(key);
@@ -2519,9 +2534,11 @@ export class MindmapRenderer {
     const target = this.plugin.store.getNode(to), source = this.plugin.store.getNode(from);
     const structural = target?.parentId === from;
     const style = structural ? target?.layout || source?.layout : undefined;
+    const defaultStructuralColor = structural && !spec?.color && !BRANCH_APPEARANCE[style ?? ""];
     const {
       stroke: baseStroke, width: baseWidth, opacity: baseOpacity, arrow: baseArrow, dasharray, linecap,
-    } = resolveEdgeAppearance({ spec, structural, layout: style, fallbackColor: b.style.backgroundColor || "var(--divider-color)" });
+    } = resolveEdgeAppearance({ spec, structural, layout: style, fallbackColor: "var(--ms-map-edge, #7b8494)",
+      opacity: defaultStructuralColor ? "1" : undefined });
     const path = svgEl("path", {
       fill: "none", stroke: baseStroke, "stroke-width": baseWidth, "stroke-opacity": baseOpacity,
       "pointer-events": "stroke", cursor: "pointer", tabindex: 0, role: "button",
@@ -3282,23 +3299,27 @@ export class MindmapRenderer {
     const store = this.plugin.store;
     const canvasId = this.currentCanvasId();
     const studySetId = this.currentCanvas()?.studySetId ?? store.activeStudySetId;
-    const parentId = store.isFreeExcerptMode?.(studySetId) ? null : this.ensureRoot(docPath);
+    const destination = store.studySets.find(set => set.id === studySetId)?.excerptDestination;
     const point = this.viewCoordinates(e.clientX, e.clientY);
-    const x = point.worldX;
-    const y = point.worldY;
-
-    store.addNode({
-      id: uid("node"),
-      parentId,
-      title: card.front,
-      cardId: card.id,
-      docPath,
-      canvasId,
-      reference: true,
-      image: card.image,
-      collapsed: false,
-      x: Math.max(10, x - 60),
-      y: Math.max(10, y - 20),
+    const excerpt = card;
+    store.libraryTransaction("摘录拖入脑图", () => {
+      const { parentId, pinned } = store.isFreeExcerptMode?.(studySetId)
+        ? { parentId: null, pinned: undefined }
+        : connectedExcerptPlacement(store, destination, canvasId, excerpt, this.selectedViewNode()?.id,
+          () => this.ensureRoot(docPath), chapter => this.addPlacedNode({ ...chapter, color: this.branchColor(1) }));
+      insertExcerptNode(store, {
+        id: uid("node"),
+        parentId,
+        title: excerpt.front,
+        cardId: excerpt.id,
+        docPath,
+        canvasId,
+        reference: true,
+        image: excerpt.image,
+        collapsed: false,
+        x: Math.max(10, point.worldX - 60),
+        y: Math.max(10, point.worldY - 20),
+      }, pinned);
     });
     this.plugin.sidebar?.setTab("mindmap");
     this.render();

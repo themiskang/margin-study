@@ -16,6 +16,7 @@ import { PenController, inkHitTest, measurePenCommit, paintInkStrokes } from "..
 import { inkLayerOpacity } from "../annot/inkLayers";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
 import { BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
+import type { AnnotationMenuOptions } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { recognizeImage, mergeOcrWords } from "../ocr/ocr";
 import { annotationGeometry, clientRectToPdfRect, uniquePdfRects } from "../anchors/pdfGeometry";
@@ -108,12 +109,12 @@ export class AnnotationController extends BaseAnnotationController {
       annotation: structuredClone(annotation), opacity: inkLayerOpacity(this.isNotebookReference(annotation) || (annotation.type === "pen" || !!annotation.overlay) && this.isInkReference(annotation)),
     }));
   }
-  protected onAnnClick(ann: Annotation, ev: MouseEvent): void {
+  protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     const source=(ann as LinkedPageAnnotation).referenceSource;
     if(source){ev.stopPropagation();if(this.handleRecallClick(ann,ev))return;void(async()=>{const file=this.plugin.app.vault.getAbstractFileByPath(source.docPath);if(!(file instanceof TFile))throw new Error("源文档已不存在");const reader=await this.plugin.openDocument(file);await (reader as any).selectDocumentNotebook?.(source.notebookId);reader.flashAnnotation(source.anchorAnnId);})().catch(error=>new Notice(String(error)));return;}
     const stored = this.cache.find(item => item.id === ann.id) ?? ann;
     const previous = this.popEl;
-    super.onAnnClick(stored,ev);
+    super.onAnnClick(stored,ev,options);
     if (this.popEl && this.popEl !== previous && this.hasExtendSource(stored.id)) {
       const action = el("button", {text:"留白"});
       action.addEventListener("click", () => { this.removePop(); void this.extendAnnotation(stored.id).catch(error => new Notice(String(error))); });
