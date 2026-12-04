@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取当前学习集的摘录落点、脑图可见状态和新摘录节点。
+ * [OUTPUT]: 提供摘录通知与定位、撤回和摘录操作入口。
+ * [POS]: 跟着选中时保留脑图选区，由用户点击通知定位新节点。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { Menu, Notice } from "obsidian";
 import type MarginStudyPlugin from "../main";
 
@@ -16,16 +22,20 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
     button.addEventListener("click", event => { event.stopPropagation(); action(button); });
     host.append(button);
   };
-  if (workspace && node && !workspace.isMindmapVisible()) {
-    addButton("打开脑图", () => {
-      notice.hide();
-      const locate = plugin.locateCard;
-      void Promise.resolve(locate ? locate.call(plugin, cardId) : workspace.revealCardInMap(cardId))
-        .then(found => { if (!found) throw new Error("no card"); })
-        .catch(() => new Notice("未能定位摘录卡"));
-    });
-  } else if (workspace && node && workspace.isMindmapVisible()) {
-    workspace.revealCardInMap(cardId);
+  if (workspace && node) {
+    const visible = workspace.isMindmapVisible();
+    const studySet = plugin.store.studySets.find(set => set.id === plugin.store.activeStudySetId);
+    if (!visible || studySet?.excerptDestination?.mode === "selection") {
+      addButton(visible ? "定位" : "打开脑图", () => {
+        notice.hide();
+        const locate = plugin.locateCard;
+        void Promise.resolve(locate ? locate.call(plugin, cardId) : workspace.revealCardInMap(cardId))
+          .then(found => { if (!found) throw new Error("no card"); })
+          .catch(() => new Notice("未能定位摘录卡"));
+      });
+    } else {
+      workspace.revealCardInMap(cardId);
+    }
   }
   addButton("撤回", () => {
     if (!node || !plugin.store.removeExcerptFromMindmap(node.id)) {

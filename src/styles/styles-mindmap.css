@@ -1,6 +1,6 @@
 /*
  * [INPUT]: MindmapRenderer 的画布、节点和控件类名，以及工作区的脑图选择器配色。
- * [OUTPUT]: 脑图布局、节点操作浮动栏、拖拽落点提示与原生画布控件样式。
+ * [OUTPUT]: 脑图布局、默认连线配色、节点浮动栏与拖拽落点样式。
  * [POS]: 隔离脑图画布的布局与样式。工作区按宿主和阅读纸覆盖选择器变量。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@
 .ms-mindmap { contain: layout style; }
 .ms-mindmap-root {
   --ms-map-canvas: #f2f2f2;
+  --ms-map-edge: #7b8494;
   --ms-map-paper: #fff;
   --ms-map-text: #252525;
   --ms-map-selection: #5060ff;
@@ -53,14 +54,7 @@
   line-height: 1.35;
   transition: none;
 }
-.ms-mindmap-root .ms-node:hover,
-.ms-mindmap-root .ms-node.is-root {
-  transform: none;
-  border-color: var(--ms-node-color, #d7d7d7);
-  color: var(--ms-map-text);
-  background: var(--ms-map-paper);
-  box-shadow: 0 1px 4px #0003;
-}
+.ms-mindmap-root .ms-node:hover { transform: none; }
 .ms-mindmap-root .ms-node.is-selected {
   outline: 2px dashed var(--ms-map-selection);
   outline-offset: 0;
@@ -310,10 +304,9 @@ body.ms-theme-dark .ms-mindmap-root {
   --ms-map-paper: #303030;
   --ms-map-text: #eee;
 }
-body.ms-theme-dark .ms-mindmap-root .ms-node-note,
-body.ms-theme-dark .ms-mindmap-root .ms-node-comment { border-top-color: #ffffff1a; }
-.ms-mindmap-root.is-native-chrome { --ms-map-canvas: #f2f2f2; }
-.ms-mindmap-root.is-native-chrome { background: var(--ms-map-canvas); }
+body.ms-theme-dark .ms-mindmap-root :is(.ms-node-note, .ms-node-comment) { border-top-color: #ffffff1a; }
+.ms-mindmap-root.is-native-chrome { --ms-map-canvas: #f2f2f2; background: var(--ms-map-canvas); }
+:is(body.ms-theme-dark, [data-reading-theme=dark]) .ms-mindmap-root { --ms-map-edge: #8d96a8; }
 /* Keep the scroll viewport below the selector so scrolling never hides a card menu under it. */
 .ms-mindmap-root.is-native-chrome > .ms-mindmap { margin-top: 64px; min-height: 0; }
 .ms-mindmap-root.is-native-chrome > button.ms-native-canvas-menu {
@@ -346,8 +339,7 @@ body.ms-theme-dark .ms-mindmap-root .ms-node-comment { border-top-color: #ffffff
   color: #7f8792; background: transparent; box-shadow: none;
 }
 .ms-native-map-icon svg { width: 23px; height: 23px; stroke-width: 1.7; }
-.ms-mindmap-root .ms-native-map-icon:hover { color: #4a95f4; background: #edf6ff; }
-.ms-mindmap-root .ms-native-map-icon.is-active { color: #4a95f4; background: #edf6ff; }
+.ms-mindmap-root .ms-native-map-icon:is(:hover, .is-active) { color: #4a95f4; background: #edf6ff; }
 .ms-native-map-rail-divider { width: 25px; height: 1px; margin: 2px 0; background: #b9b9b9; }
 .ms-mindmap-root .ms-native-map-select {
   position: absolute; z-index: 6; top: min(calc(18% + 325px), calc(100% - 64px)); right: 19px; display: flex; align-items: center; justify-content: center;
@@ -371,7 +363,6 @@ body.ms-theme-dark .ms-mindmap-root .ms-node-comment { border-top-color: #ffffff
 @media (max-width: 520px) {
   .ms-mindmap-root .ms-selection-actions { bottom: 10px; min-height: 0; border-radius: 18px; }
   .ms-mindmap-root .ms-selection-actions .ms-node-tb-item { min-width: 32px; height: 32px; padding: 2px 5px; }
-  .ms-mindmap-root .ms-selection-icon svg { width: 20px; height: 20px; }
 }
 .ms-map-ink{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:30;touch-action:none;outline:none}
 .ms-map-ink-preview{position:absolute;width:100vw;height:100vh;pointer-events:none;z-index:35;will-change:transform}
