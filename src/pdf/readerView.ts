@@ -1,11 +1,12 @@
 /**
- * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器。
+ * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器、独立阅读器的工作区入口。
  * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
  * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { pdfImageRegions } from "./imageRegions";
 import { orderTextColumns } from "./textColumns";
+import { syncStandaloneWorkspaceActions } from "../documents/markdownQuickExcerpt";
 import { recognizeImage,mergeOcrWords } from "../ocr/ocr";
 import type { OcrWord } from "../ocr/ocr";
 import { getOutline } from "./outline";
@@ -416,6 +417,7 @@ export class ReaderView extends ItemView {
   }
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
     const root = this.containerEl.children[1] as HTMLElement | undefined;
     root?.classList.toggle("ms-reader-native-chrome", enabled);
     if (this.tocButton) this.tocButton.hidden = enabled;
@@ -1149,6 +1151,7 @@ export class ReaderView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.abortNavListeners();
     window.removeEventListener("marginstudy-reading-layout", this.onGlobalReadingLayout);
     await this.finishExtendEditing(); this.extendNotes.reset();
@@ -1295,6 +1298,7 @@ export class ReaderView extends ItemView {
       spacer,
       annTools
     );
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
   }
 
   private setTocOpen(open: boolean): void {
@@ -2722,7 +2726,9 @@ export class ReaderView extends ItemView {
       this.crop = readPageCrop(this.plugin.store.getDocMeta(file.path).pdfCrop);
       this.notebook = edits ? null : notebook;
       if (this.notebookTools) renderNotebookControls(this.notebookTools, this.notebook, (patch) => this.updateNotebook(patch));
-      this.plugin.activeReader = this; this.extendNotes.acceptLoaded();
+      const activeLeaf = this.app.workspace?.activeLeaf;
+      if (!activeLeaf || activeLeaf === this.leaf) this.plugin.activeReader = this;
+      this.extendNotes.acceptLoaded();
       await this.buildPageShells({ w: base.width, h: base.height });
       if (!current()) return;
       if (this.tocEl && !this.tocEl.hidden) void this.renderToc(this.tocEl);

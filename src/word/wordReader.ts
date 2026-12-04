@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器和阅读位置跟踪器。打开 DOCX 时加载原生 OOXML 转换器。
+ * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器、阅读位置跟踪器和独立阅读器的工作区入口。打开 DOCX 时加载原生 OOXML 转换器。
  * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -12,6 +12,7 @@ import type { ReaderEditHistoryState } from "../annot/baseController";
 import { HtmlAnnotationController, HtmlReader } from "./htmlAnnot";
 import { el, clear, hasBlockingHistoryOverlay } from "../utils/dom";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
+import { syncStandaloneWorkspaceActions } from "../documents/markdownQuickExcerpt";
 import { ReadingSpeechControls, documentSpeechSections } from "../audio/speechControls";
 import { ReadingPositionTracker } from "../documents/readingPosition";
 
@@ -53,6 +54,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
   getReaderToolbar(): HTMLElement { return this.toolbarEl; }
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
     (this.containerEl.children[1] as HTMLElement | undefined)?.classList.toggle("ms-reader-native-chrome", enabled);
   }
   openHandwritingSettings(anchor?: HTMLElement): void { this.ann.openHandwritingSettings(anchor); }
@@ -168,6 +170,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
   }
 
   async onClose(): Promise<void> {
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.speech?.dispose(); this.speech = null;
     this.destroyed = true;
     this.reading.disconnect();
@@ -201,6 +204,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
     const annTools = el("div", { class: "ms-tb-ann" });
     this.ann.buildToolbar(annTools);
     this.toolbarEl.append(reload, btn("undo-2", "返回上次阅读位置", () => this.ann.goBack()), btn("redo-2", "前进到下一阅读位置", () => this.ann.goForward()), compareBtn, recallBtn, this.recallScopeEl, this.speech!.element, spacer, annTools);
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
   }
 
   /** 忆模式（对齐 MN4「沉浸·忆」）：模糊全部高亮，点击揭示，主动回忆后再看答案 */
@@ -260,7 +264,8 @@ export class WordReaderView extends ItemView implements HtmlReader {
       const html = docxToHtml(buf);
       await this.ann.loadForDoc(file.path);
       if (!current()) return;
-      this.plugin.activeReader = this;
+      const activeLeaf = this.app.workspace?.activeLeaf;
+      if (!activeLeaf || activeLeaf === this.leaf) this.plugin.activeReader = this;
       this.ann.setHtml(html); // 渲染 HTML 并叠加已存标注
       this.reading.restore();
       this.loadedPath = file.path;

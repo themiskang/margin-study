@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
  * [OUTPUT]: 导出学习集工作区视图、视图类型、自由摘录锚点和脑图节点的实时尺寸。
- * [POS]: 协调导航、面板和专注态。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡和连线设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -2966,8 +2966,9 @@ export class StudyWorkspaceView extends ItemView {
       content.replaceChildren();content.setAttribute("aria-label",name==="UI Theme"?"界面主题":name);head.lastElementChild!.textContent=name==="UI Theme"?"界面主题":name;
       categories.forEach(button=>button.setAttribute("aria-pressed",String(button.textContent===(name==="UI Theme"?"界面主题":name))));
       const heading=(text:string)=>content.append(el("h3",{text}));
-      const toggle=(label:string,key:"showFootnotesLinksOnMargin"|"hideMarginNumbers"|"tapPageEdges"|"assistiveExcerpt"|"autoHighlightOnSelect"|"excerptPopup"|"excerptLockColors"|"excerptAutoExpandRect"|"autoCardOnHighlight"|"autoCardOnRegion"|"appleOcrEngine"|"ocrSelectionCorrection")=>{
-        const row=el("label",{class:"ms-reading-preference-row"}),input=el("input",{type:"checkbox","aria-label":label});input.checked=!!this.plugin.store.settings[key];
+      const toggle=(label:string,key:"showFootnotesLinksOnMargin"|"hideMarginNumbers"|"tapPageEdges"|"assistiveExcerpt"|"autoHighlightOnSelect"|"excerptPopup"|"excerptLockColors"|"excerptAutoExpandRect"|"autoCardOnHighlight"|"autoCardOnRegion"|"autoNodeOnCard"|"excerptAutoConnect"|"appleOcrEngine"|"ocrSelectionCorrection")=>{
+        const row=el("label",{class:"ms-reading-preference-row"}),input=el("input",{type:"checkbox","aria-label":label});
+        input.checked=key==="excerptAutoConnect"?this.plugin.store.settings[key]!==false:!!this.plugin.store.settings[key];
         input.addEventListener("change",()=>{this.plugin.store.settings[key]=input.checked;this.plugin.store.save();if(key==="autoHighlightOnSelect")this.syncAutomaticTextExcerpt();if(key==="appleOcrEngine"&&this.reader instanceof ReaderView)this.reader.refreshOcr();});row.append(el("span",{text:label}),input);content.append(row);
       };
       if(name==="Card Style"){
@@ -3001,6 +3002,7 @@ export class StudyWorkspaceView extends ItemView {
           this.plugin.store.settings.colors=["#ffd54f","#ff8a80","#80cbc4","#9fa8da","#ce93d8","#a5d6a7"];this.plugin.store.settings.defaultColor="#ffd54f";this.plugin.store.save();new Notice("已重置摘录颜色快捷栏");
         });content.append(reset);toggle("Lock excerpt color shortcuts","excerptLockColors");
         heading("摘录卡片");toggle("文字摘录自动成卡","autoCardOnHighlight");toggle("区域摘录自动成卡","autoCardOnRegion");
+        toggle("生成卡片自动进脑图","autoNodeOnCard");toggle("摘录自动连到中心节点","excerptAutoConnect");
       }else if(name==="Handwriting"){
         heading("Document Handwriting");const open=el("button",{text:"文档手写设置…","aria-label":"文档手写设置"});open.disabled=!this.reader;
         open.addEventListener("click",()=>{this.dismissPopup();this.reader?.openHandwritingSettings();});content.append(open);

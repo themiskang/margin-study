@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 Obsidian 文档、静态内容解析、HTML 批注、阅读位置跟踪器与独立阅读器的工作区入口。
+ * [OUTPUT]: 导出通用文档阅读器及视图类型。
+ * [POS]: 挂载 HTML、EPUB 和 Markdown。独立阅读器提供学习工作区与摘录入口。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { HandwritingPresetId, HandwritingPresetSpec, ReaderContentsEntry } from "../types";
@@ -9,6 +15,7 @@ import { attachReaderSwipeGuard } from "../utils/swipeGuard";
 import { ReadingSpeechControls, documentSpeechSections } from "../audio/speechControls";
 import { DocumentTarget, DocumentTocEntry, StaticDocument, headingToc, parseEpub, resolveDocumentTarget, sanitizeStaticHtml, wrapSection } from "./content";
 import { markdownSnapshot } from "./markdown";
+import { syncStandaloneWorkspaceActions } from "./markdownQuickExcerpt";
 import { ReadingPositionTracker } from "./readingPosition";
 
 export const VIEW_TYPE_DOCUMENT = "margin-study-document";
@@ -62,6 +69,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   getReaderToolbar(): HTMLElement { return this.toolbarEl; }
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
     (this.containerEl.children[1] as HTMLElement | undefined)?.classList.toggle("ms-reader-native-chrome", enabled);
   }
   openHandwritingSettings(anchor?: HTMLElement): void { this.ann.openHandwritingSettings(anchor); }
@@ -177,6 +185,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   }
   private activate = () => { this.plugin.activeReader = this; };
   async onClose(): Promise<void> {
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.speech?.dispose(); this.speech = null;
     this.destroyed = true; this.loadRevision++; this.loadAbort?.abort();
     this.reading.disconnect();
@@ -224,6 +233,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       button("eye-off", "忆模式：遮住摘录，点击揭示", () => this.toggleRecall()),
       this.recallScopeEl,
       this.speech!.element, el("div", { class: "ms-tb-spacer" }), tools);
+    syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
   }
   toggleRecall(): void {
     this.setRecallMode(!this.getRecallMode());
@@ -282,7 +292,9 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       if (!current()) return;
       this.content = candidate; candidate = null;
       this.ann.setHtml(this.content.html);
-      this.loadedPath = file.path; this.plugin.activeReader = this;
+      this.loadedPath = file.path;
+      const activeLeaf = this.app.workspace?.activeLeaf;
+      if (!activeLeaf || activeLeaf === this.leaf) this.plugin.activeReader = this;
       this.renderToc(this.content.toc); this.reading.restore();
       if (this.searchInput.value.trim()) this.searchInDoc(this.searchInput.value);
       this.plugin.refreshSidebar();

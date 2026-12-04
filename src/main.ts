@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务和插件各视图。
+ * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口和插件各视图。
  * [OUTPUT]: 注册 MarginStudy 插件、界面和命令。
  * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,6 +9,10 @@ import { Store } from "./model/store";
 import { ReaderView, VIEW_TYPE_READER } from "./pdf/readerView";
 import { WordReaderView, VIEW_TYPE_WORD } from "./word/wordReader";
 import { DocumentReaderView, VIEW_TYPE_DOCUMENT } from "./documents/documentReader";
+import {
+  AUTO_EXCERPT_TO_MINDMAP, EXCERPT_MARKDOWN_SELECTION, OPEN_IN_STUDY_WORKSPACE,
+  MarkdownQuickActions, excerptMarkdownSelection, isMarkdownView, openFileInStudyWorkspace, toggleAutoExcerptToMindmap,
+} from "./documents/markdownQuickExcerpt";
 import { openCardManager, startReview } from "./cards/cardView";
 import { SidebarView, VIEW_TYPE_SIDEBAR } from "./sidebar/sidebarView";
 import { MindmapView, VIEW_TYPE_MINDMAP } from "./mindmap/mindmapView";
@@ -61,6 +65,7 @@ export default class MarginStudyPlugin extends Plugin {
   mindmapView: MindmapView | null = null;
   studyWorkspace: StudyWorkspaceView | null = null;
   private replacingLeaves = new WeakSet<WorkspaceLeaf>();
+  private markdownQuickActions = new MarkdownQuickActions(this);
   private layoutTimer: number | null = null;
   private refreshTimer: number | null = null;
   private documentRenames: Promise<void> = Promise.resolve();
@@ -105,9 +110,11 @@ export default class MarginStudyPlugin extends Plugin {
       if (file instanceof TFile && this.isReaderFile(file)) this.scheduleNativeTakeover();
     }));
     this.registerEvent(this.app.workspace.on("layout-change", () => {
+      this.markdownQuickActions.refresh();
       this.scheduleNativeTakeover();
     }));
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (isMarkdownView(leaf?.view)) this.markdownQuickActions.refresh();
       if (leaf?.view instanceof StudyWorkspaceView) {
         this.studyWorkspace = leaf.view;
         this.activeReader = leaf.view.getReader();
@@ -154,6 +161,7 @@ export default class MarginStudyPlugin extends Plugin {
     }));
     this.register(this.store.subscribe(change => {
       if (change) { this.mindmapView?.updateMovedNodes(change.movedNodeIds); return; }
+      this.markdownQuickActions.syncToggleState();
       if (this.refreshTimer !== null) return;
       this.refreshTimer = window.setTimeout(() => {
         this.refreshTimer = null;
@@ -206,6 +214,39 @@ export default class MarginStudyPlugin extends Plugin {
     });
     this.addCommand({ id: "open-document-reader", name: "在 MarginStudy 中打开当前文档（PDF / Word / EPUB / HTML / Markdown）", callback: () => this.openCurrentDocument() });
     this.addCommand({ id: "open-study-workspace", name: "打开 MarginStudy 学习工作区", callback: () => { void this.openStudyWorkspace().catch(error => new Notice("打开学习工作区失败：" + String(error))); } });
+    this.addCommand({
+      id: "open-active-in-study-workspace",
+      name: OPEN_IN_STUDY_WORKSPACE,
+      checkCallback: checking => {
+        const file = this.activeStudyDocument();
+        if (!file) return false;
+        if (!checking) openFileInStudyWorkspace(this, file);
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "excerpt-markdown-selection-to-mindmap",
+      name: EXCERPT_MARKDOWN_SELECTION,
+      checkCallback: checking => {
+        const view = this.app.workspace.activeLeaf?.view;
+        if (!isMarkdownView(view) || !view.file) return false;
+        const selection = view.editor?.getSelection?.() ?? "";
+        if (!selection.trim()) return false;
+        if (!checking) excerptMarkdownSelection(this, view.file, selection);
+        return true;
+      },
+    });
+    this.addCommand({ id: "toggle-auto-excerpt-to-mindmap", name: "切换" + AUTO_EXCERPT_TO_MINDMAP,
+      callback: () => toggleAutoExcerptToMindmap(this) });
+    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, info) => {
+      const file = info.file;
+      if (!file || file.extension.toLowerCase() !== "md") return;
+      const selection = editor.getSelection();
+      if (selection.trim()) menu.addItem(item => item.setTitle(EXCERPT_MARKDOWN_SELECTION).setIcon("git-branch")
+        .onClick(() => excerptMarkdownSelection(this, file, selection)));
+      menu.addItem(item => item.setTitle(OPEN_IN_STUDY_WORKSPACE).setIcon("book-open")
+        .onClick(() => openFileInStudyWorkspace(this, file)));
+    }));
     this.addCommand({ id: "toggle-interface-mode", name: "切换界面模式", hotkeys: [{ modifiers: ["Mod", "Alt"], key: "I" }], callback: () => {
       if (this.studyWorkspace) this.studyWorkspace.toggleInterfaceMode();
       else if (!toggleStudyInterface(this.store)) new Notice("请先选择学习集");
@@ -379,6 +420,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.addCommand({ id: "undo-library", name: "撤销最近一次学习库操作", callback: () => { if (!this.store.undoLibraryChange()) new Notice("没有可撤销的操作"); } });
     this.addCommand({ id: "redo-library", name: "重做最近一次学习库操作", callback: () => { if (!this.store.redoLibraryChange()) new Notice("没有可重做的操作"); } });
     this.app.workspace.onLayoutReady(() => {
+      this.markdownQuickActions.refresh();
       this.scheduleNativeTakeover();
       this.scheduleDeferredSourceReconcile();
       const day = todayStr();
@@ -390,6 +432,7 @@ export default class MarginStudyPlugin extends Plugin {
 
   onunload(): void {
     resetPenPerf();
+    this.markdownQuickActions.dispose();
     this.localCliUnloaded = true;
     this.cancelDeferredSourceReconcile();
     this.fingerprintAbort?.abort();
@@ -415,6 +458,15 @@ export default class MarginStudyPlugin extends Plugin {
 
   private isReaderFile(file: TFile): boolean { return ["pdf", "msref", "docx", "epub", "html", "htm"].includes(file.extension.toLowerCase()); }
   private isSupportedDocument(file: TFile): boolean { return this.isReaderFile(file) || file.extension.toLowerCase() === "md"; }
+
+  private activeStudyDocument(): TFile | null {
+    const { workspace, vault } = this.app;
+    const leaf = workspace.activeLeaf;
+    const view = leaf?.view;
+    const path = view instanceof StudyWorkspaceView ? view.getReader()?.getFilePath() : leaf && this.leafFilePath(leaf);
+    const file = path ? vault.getAbstractFileByPath(path) : null;
+    return file instanceof TFile && this.isSupportedDocument(file) ? file : null;
+  }
 
   private showLocalStatus(): void {
     openSyncStatusPanel(this.store, {
@@ -475,7 +527,14 @@ export default class MarginStudyPlugin extends Plugin {
     if (!this.store.settings.replaceNativeReader || this.ownView(leaf) || this.replacingLeaves.has(leaf)) return;
     this.replacingLeaves.add(leaf);
     const previous = leaf.getViewState();
-    try { await this.openDocument(file, { leaf, reveal: false }); }
+    try {
+      const reader = await this.openDocument(file, { leaf, reveal: false });
+      if (leaf === this.app.workspace.activeLeaf) {
+        this.activeReader = reader;
+        this.refreshSidebar();
+        this.refreshMindmap();
+      }
+    }
     catch (e) { await leaf.setViewState(previous); new Notice("阅读器加载失败，已恢复原标签页：" + String(e)); }
     finally { this.replacingLeaves.delete(leaf); }
   }
