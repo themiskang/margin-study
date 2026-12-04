@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。独立阅读器工具栏文字按钮自适应定宽并允许批注组折行，独立 PDF 目录和批注提示使用阅读器配色。PDF 高亮按纸面浓度变量混色。
+ * [OUTPUT]: 阅读器、通用控件和同步面板样式。PDF 文本层隔离选区，标注按纸面浓度混色。独立阅读器工具栏文字按钮按内容定宽并允许批注组折行。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -177,6 +177,13 @@
 .ms-page-canvas {
   display: block;
 }
+.ms-reader-pdf .ms-scroll,
+.ms-page,
+.ms-page-bar,
+.ms-text-end-of-content {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .ms-text-layer {
   position: absolute;
   top: 0;
@@ -192,16 +199,26 @@
   user-select: text;
   -webkit-user-select: text;
 }
-.ms-text-layer > span {
+.ms-text-layer :is(span, br) {
   position: absolute;
   white-space: pre;
   cursor: text;
   color: transparent;
   transform-origin: 0% 0%;
 }
+.ms-text-layer span.markedContent { top: 0; height: 0; }
 .ms-text-layer ::selection {
   background: rgba(80, 140, 255, 0.35);
 }
+.ms-text-layer br::selection { background: transparent; }
+.ms-text-end-of-content {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+}
+.ms-text-end-of-content.is-active { top: 0; }
 
 /* ---------- 标注层 ---------- */
 .ms-ann-layer {
@@ -330,7 +347,8 @@
 }
 .ms-lasso {
   position: absolute;
-  border: 2px dashed var(--interactive-accent);
+  outline: 2px dashed var(--interactive-accent);
+  outline-offset: -2px;
   background: rgba(var(--interactive-accent-rgb, 100, 120, 255), 0.12);
   pointer-events: none;
   z-index: 10;
@@ -433,20 +451,6 @@
   gap: 8px;
   margin-top: 12px;
 }
-.ms-btn {
-  border: 1px solid var(--divider-color);
-  background: var(--background-secondary);
-  color: var(--text-normal);
-  border-radius: 6px;
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.ms-btn.primary {
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  border-color: var(--interactive-accent);
-}
-
 /* ---------- 侧边栏 ---------- */
 .ms-sidebar {
   display: flex;
@@ -473,11 +477,6 @@
   color: var(--text-normal);
   border-bottom-color: var(--interactive-accent);
 }
-.ms-sidebar-body {
-  flex: 1;
-  overflow: auto;
-  padding: 8px;
-}
 
 /* 大纲 */
 .ms-outline-item {
@@ -493,14 +492,6 @@
 }
 
 /* 卡片列表 */
-.ms-card {
-  border: 1px solid var(--divider-color);
-  border-radius: 8px;
-  padding: 8px;
-  margin-bottom: 8px;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
 .ms-card:hover {
   background: var(--background-modifier-hover);
 }
@@ -531,16 +522,6 @@
   border-radius: 10px;
   padding: 1px 8px;
   color: var(--text-muted);
-}
-.ms-search {
-  width: 100%;
-  box-sizing: border-box;
-  margin-bottom: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--divider-color);
-  border-radius: 6px;
-  background: var(--background-primary);
-  color: var(--text-normal);
 }
 
 /* PDF 文档内搜索（体验增强 N） */

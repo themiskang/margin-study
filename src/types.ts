@@ -501,7 +501,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   assistiveExcerpt: true,
   excerptPopup: true,
   excerptLockColors: false,
-  excerptAutoExpandRect: true,
+  excerptAutoExpandRect: false,
   appleOcrEngine: true,
   ocrSelectionCorrection: false,
   accent: "indigo",

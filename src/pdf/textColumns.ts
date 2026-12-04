@@ -1,7 +1,7 @@
 /**
  * [INPUT]: PDF.js 文本层与页面视口。
  * [OUTPUT]: 识别双栏并返回可复用的原始 span 索引顺序。
- * [POS]: 只改变文字选取顺序，保持字形和行末元素位置。
+ * [POS]: 调整未标记文本的选取顺序。保留字形、换行与末尾选区屏障。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 type TextColumnOrder = readonly number[] | null;
@@ -15,8 +15,13 @@ export function orderTextColumns(
   viewport: { width: number; rotation?: number },
   cachedOrder?: TextColumnOrder,
 ): TextColumnOrder {
+  const boundary = layer.querySelector(":scope > .ms-text-end-of-content");
+  if (boundary && boundary !== layer.lastElementChild) layer.appendChild(boundary);
   if ((viewport.rotation ?? 0) % 180 || cachedOrder === null) return null;
-  const spans = [...layer.children].filter((node): node is HTMLElement =>
+  const children = [...layer.children];
+  // Tagged PDF 的标记容器保留来源顺序。
+  if (children.some(node => node.classList.contains("markedContent"))) return null;
+  const spans = children.filter((node): node is HTMLElement =>
     node instanceof HTMLElement && node.tagName === "SPAN" && !!node.textContent?.trim());
   if (spans.length < 6) return null;
 
@@ -25,7 +30,7 @@ export function orderTextColumns(
     // PDF.js emits line endings as sibling elements. Keep each one with its
     // glyph span so native Range selection follows the reordered lines.
     const endings = spans.map(node => node.nextElementSibling?.tagName === "BR" ? node.nextElementSibling : null);
-    if (layer.childElementCount === spans.length + endings.filter(Boolean).length) {
+    if (children.length === spans.length + endings.filter(Boolean).length + Number(!!boundary)) {
       // 已在正确位置的标题、尾注与另一列保留在原处。
       let next = layer.firstElementChild;
       for (const index of order) {
@@ -44,9 +49,10 @@ export function orderTextColumns(
         const ending = endings[index];
         if (ending) fragment.appendChild(ending);
       }
-      layer.appendChild(fragment);
+      layer.insertBefore(fragment, boundary);
     }
   }
+  if (boundary && boundary !== layer.lastElementChild) layer.appendChild(boundary);
   return order;
 }
 

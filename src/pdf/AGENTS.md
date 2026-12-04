@@ -4,10 +4,10 @@
 
 BRAT 安装和自动更新使用 `main.js`、`manifest.json`、`styles.css`。PDF Worker 随 `main.js` 更新。旧版遗留的 `pdf.worker.js` 可删除或保留，插件始终使用内置 Worker。
 
-- `readerView.ts` 挂载 PDF 阅读器和独立目录。滚轮与捏合按可达边界预览。以已提交尺寸对齐叠加层，随双缓冲提交清锁。按页缓存文本列顺序。每帧合并滚动定位。
+- `readerView.ts` 挂载 PDF 阅读器和独立目录。滚轮与捏合按可达边界预览。以已提交尺寸对齐叠加层，随双缓冲提交清锁。按页缓存文本列顺序。为 PDF 和 OCR 文本层挂载末尾选区屏障。每帧合并滚动定位。
 - `pdfjs.ts` 首次打开 PDF 时共享一次内置 Worker 解压。失败后允许重试。CSP 拦截原生 Worker 时隔离执行。
 - `cmaps.json` 随 `main.js` 提供离线 Worker、版本、gzip 回退及三个资源槽。Worker 按需解压中文 CMap、其余 CMap 和标准字体。
-- `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。刷新缩放中的活动套索选区。为带批注文字的标注绘制提示。以 `--ms-hl-color` 注入高亮色。
+- `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。区域摘录的预览与提交共用纸面与画布交集。为带批注文字的标注绘制提示。以 `--ms-hl-color` 注入高亮色。
 - `cropEditor.ts` 提供页面裁剪交互。
 - `pageCrop.ts` 转换裁剪前后的页面坐标。
 - `pageEditor.ts` 提供页面排列、旋转和增删交互。
@@ -24,7 +24,7 @@ BRAT 安装和自动更新使用 `main.js`、`manifest.json`、`styles.css`。PD
 - `pdfLongImage.ts` 将选定页面合成为长图。
 - `outline.ts` 将 PDF 大纲映射到阅读器目录。
 - `regionFolds.ts` 维护区域折叠与页面坐标映射。
-- `textColumns.ts` 从行内相邻间距识别双栏。返回可在同一文本布局复用的选取顺序。
+- `textColumns.ts` 从行内相邻间距识别未标记的双栏文本。保持标记内容顺序与末尾选区屏障。返回可在同一文本布局复用的选取顺序。
 - `extendNotes.ts` 提交留白内容与几何，更新卡片字段，异步生成卡片预览。按摘录去向将留白放入脑图。
 - `extendTextBoxes.ts` 以留白纸面坐标编辑和绘制文字框。
 - `extendText.ts` 定义留白文字带的文本缩放。

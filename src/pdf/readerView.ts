@@ -1,7 +1,7 @@
 /**
  * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器。
  * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
- * [POS]: 缓存手势起手的滚动几何。双缓冲提交前保持底图与叠加层同步。
+ * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { pdfImageRegions } from "./imageRegions";
@@ -220,6 +220,7 @@ export class ReaderView extends ItemView {
   private navigationPage: number | null = null;
   private notebookSyncPending: Promise<void> = Promise.resolve();
   private navListenerAbort: AbortController | null = null;
+  private activeTextBoundary: HTMLElement | null = null;
   private touchNavStart: { x: number; y: number } | null = null;
   private touchPointerStart: { id: number; x: number; y: number } | null = null;
   // A restored last page can be visible below an earlier page when scrolling is
@@ -984,6 +985,11 @@ export class ReaderView extends ItemView {
     this.navListenerAbort = new AbortController();
     this.register(() => this.abortNavListeners());
     const { signal } = this.navListenerAbort;
+    this.scrollEl.addEventListener("mousedown", this.activateTextBoundary, { signal });
+    for (const type of ["mouseup", "pointerup", "pointercancel"]) {
+      window.addEventListener(type, this.resetTextBoundary, { capture: true, signal });
+    }
+    window.addEventListener("blur", this.resetTextBoundary, { signal });
     const isScrollbarTrackHit = (event: PointerEvent): boolean => {
       if (event.target !== this.scrollEl) return false;
       const rect = this.scrollEl.getBoundingClientRect();
@@ -1100,9 +1106,33 @@ export class ReaderView extends ItemView {
     if (this.filePath) await this.loadFileByPath(this.filePath);
   }
 
+  private activateTextBoundary = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element)) return;
+    this.resetTextBoundary();
+    const layer = event.target.closest(".ms-text-layer");
+    if (!layer) return;
+    const end = layer.lastElementChild;
+    if (!(end instanceof HTMLElement) || !end.classList.contains("ms-text-end-of-content")) return;
+    const { top, height } = layer.getBoundingClientRect();
+    if (height <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientY - top) / height));
+    end.style.top = (ratio * 100).toFixed(2) + "%";
+    end.classList.add("is-active");
+    this.activeTextBoundary = end;
+  };
+
+  private resetTextBoundary = (): void => {
+    const end = this.activeTextBoundary;
+    if (!end) return;
+    end.style.top = "";
+    end.classList.remove("is-active");
+    this.activeTextBoundary = null;
+  };
+
   private abortNavListeners(): void {
     this.navListenerAbort?.abort();
     this.navListenerAbort = null;
+    this.resetTextBoundary();
     this.touchNavStart = null;
     this.touchPointerStart = null;
     this.cancelScrollSync();
@@ -1119,7 +1149,7 @@ export class ReaderView extends ItemView {
   }
 
   async onClose(): Promise<void> {
-    this.clearWheelZoom();
+    this.abortNavListeners();
     window.removeEventListener("marginstudy-reading-layout", this.onGlobalReadingLayout);
     await this.finishExtendEditing(); this.extendNotes.reset();
     this.clearPinchState();
@@ -1136,7 +1166,6 @@ export class ReaderView extends ItemView {
     this.readingStateListeners.clear();
     this.stopCropSync?.(); this.stopCropSync = null;
     this.speech?.dispose(); this.speech = null;
-    this.abortNavListeners();
     this.clearNavigationAnchors();
     if (this.savePositionTimer !== null) window.clearTimeout(this.savePositionTimer);
     this.savePositionTimer = null;
@@ -1428,10 +1457,10 @@ export class ReaderView extends ItemView {
     let tc = doc === this.doc && revision === this.loadRevision ? this.getCachedTextContent(pageNum) : undefined;
     if (tc === undefined) {
       const page = await doc.getPage(pageNum);
-      tc = await page.getTextContent();
+      tc = await page.getTextContent({ includeMarkedContent: true });
       if (revision === this.loadRevision && doc === this.doc) this.setCachedTextContent(pageNum, tc);
     }
-    const text = (tc.items as Array<{ str: string }>).map((it) => it.str).join(" ");
+    const text = (tc.items as Array<{ str?: string }>).flatMap(({ str }) => str === undefined ? [] : [str]).join(" ");
     if (revision === this.loadRevision && doc === this.doc) this.pageTextCache.set(pageNum, text);
     return text;
   }
@@ -2712,6 +2741,7 @@ export class ReaderView extends ItemView {
   }
 
   private async disposeDocument(): Promise<void> {
+    this.resetTextBoundary();
     this.clearWheelZoom();
     this.cancelScrollSync();
     this.setTocOpen(false);
@@ -2762,7 +2792,7 @@ export class ReaderView extends ItemView {
         await this.navigateToReference(number, [], undefined, false);
         if (signal.aborted || revision !== this.loadRevision) return;
         const layer = this.pages.get(number)?.textLayer;
-        const text = Array.from(layer?.querySelectorAll("span") ?? [])
+        const text = Array.from(layer?.querySelectorAll("span:not(.markedContent)") ?? [])
           .map(span => span.textContent ?? "").join("\n") || this.pageTextCache.get(number) || "";
         yield { text, label: `第 ${number} 页` };
       }
@@ -3037,21 +3067,31 @@ export class ReaderView extends ItemView {
           try {
             let text = this.getCachedTextContent(pageNum);
             if (text === undefined) {
-              text = await page.getTextContent();
+              text = await page.getTextContent({ includeMarkedContent: true });
               if (!current()) return;
               this.setCachedTextContent(pageNum, text);
             }
-            rec.textTask = pdfjsLib.renderTextLayer({ textContentSource: text, container: bufferTextLayer, viewport: baseViewport });
+            // PDF.js 3 的流式入口在标记容器内落地字形。复用同一份缓存。
+            const marked = text.items.some((item: { type?: string }) =>
+              item.type === "beginMarkedContent" || item.type === "beginMarkedContentProps");
+            const textContentSource = marked ? new ReadableStream({
+              start(controller) {
+                controller.enqueue(text);
+                controller.close();
+              },
+            }) : text;
+            rec.textTask = pdfjsLib.renderTextLayer({ textContentSource, container: bufferTextLayer, viewport: baseViewport });
             await rec.textTask.promise;
             const words=this.recognizedPages.get(pageNum);
-            if(current()&&!bufferTextLayer.querySelector('span')&&words){
+            if(current()&&!bufferTextLayer.querySelector('span:not(.markedContent)')&&words){
               bufferTextLayer.removeAttribute("data-main-rotation");
+              const fontFamily = "system-ui, sans-serif";
               for(const word of words){
                 const width=word.w*viewport.width,height=word.h*baseViewport.height;
                 if(!word.text.trim()||width<=0||height<=0)continue;
                 const span=el("span",{text:word.text}),fontSize=height;
-                span.style.cssText=`left:${word.x*viewport.width}px;top:${(1-word.y-word.h)*baseViewport.height}px;font-family:Helvetica,sans-serif;font-size:${fontSize}px;line-height:1;height:${height}px;transform-origin:0 0;`;
-                context.font=`${fontSize}px Helvetica`;const measured=context.measureText(word.text).width;
+                span.style.cssText=`left:${word.x*viewport.width}px;top:${(1-word.y-word.h)*baseViewport.height}px;font-family:${fontFamily};font-size:${fontSize}px;line-height:1;height:${height}px;transform-origin:0 0;`;
+                context.font=`${fontSize}px ${fontFamily}`;const measured=context.measureText(word.text).width;
                 if(measured)span.style.transform=`scaleX(${width/measured})`;
                 bufferTextLayer.append(span,document.createElement("br"));
               }
@@ -3059,6 +3099,7 @@ export class ReaderView extends ItemView {
             }
           } catch { /* 没有文字层的扫描 PDF 仍可阅读及区域摘录。 */ }
           if (!current()) return;
+          bufferTextLayer.append(el("div", { class: "ms-text-end-of-content", "aria-hidden": "true" }));
         }
         let imageRects: import("../types").PdfRect[];
         if (rec.imageRects !== undefined) {
@@ -3154,6 +3195,7 @@ export class ReaderView extends ItemView {
         this.clearPageLayerScaleSync(rec);
         prevCanvas.replaceWith(finalCanvas);
         if (bufferTextLayer) {
+          if (this.activeTextBoundary?.parentElement === prevTextLayer) this.resetTextBoundary();
           prevTextLayer.replaceWith(bufferTextLayer);
           rec.textLayer = bufferTextLayer;
           rec.textLayoutKey = textLayoutKey;
@@ -3567,6 +3609,7 @@ export class ReaderView extends ItemView {
     rec.viewport = null; rec.baseViewport = null;
     rec.wrapper.querySelectorAll(":scope > .ms-extend-layer, :scope > .ms-region-fold, :scope > .ms-margin-notes").forEach(node => node.remove());
     rec.renderingScale = null;
+    if (this.activeTextBoundary?.parentElement === rec.textLayer) this.resetTextBoundary();
     clear(rec.textLayer);
     clear(rec.annLayer);
     clear(rec.handlesLayer);

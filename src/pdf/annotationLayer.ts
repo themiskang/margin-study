@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器和存储。
- * [OUTPUT]: 提供 PDF 标注控制器与套索选区位置刷新。以 `--ms-hl-color` 注入高亮色。
+ * [OUTPUT]: 提供 PDF 标注控制器与区域摘录。预览与提交共用纸面边界。以 `--ms-hl-color` 注入高亮色。
  * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -574,19 +574,32 @@ export class AnnotationController extends BaseAnnotationController {
     window.addEventListener("blur", blur);
   };
 
+  private lassoClientRect(e: PointerEvent, page: DOMRect, canvas: DOMRect) {
+    const minX = Math.max(page.left, canvas.left), maxX = Math.min(page.right, canvas.right);
+    const minY = Math.max(page.top, canvas.top), maxY = Math.min(page.bottom, canvas.bottom);
+    if (minX >= maxX || minY >= maxY) return null;
+    const startX = Math.max(minX, Math.min(maxX, page.left + this.lassoStart.x));
+    const startY = Math.max(minY, Math.min(maxY, page.top + this.lassoStart.y));
+    const x = Math.max(minX, Math.min(maxX, e.clientX));
+    const y = Math.max(minY, Math.min(maxY, e.clientY));
+    return {
+      left: Math.min(startX, x), top: Math.min(startY, y),
+      right: Math.max(startX, x), bottom: Math.max(startY, y),
+      width: Math.abs(x - startX), height: Math.abs(y - startY),
+    };
+  }
+
   private onLassoPointerMove(e: PointerEvent, pageEl: HTMLElement): void {
     if (!this.lassoActive || !this.lassoOverlay) return;
-    const rect = pageEl.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const left = Math.min(this.lassoStart.x, x);
-    const top = Math.min(this.lassoStart.y, y);
-    const width = Math.abs(x - this.lassoStart.x);
-    const height = Math.abs(y - this.lassoStart.y);
-    this.lassoOverlay.style.left = `${left}px`;
-    this.lassoOverlay.style.top = `${top}px`;
-    this.lassoOverlay.style.width = `${width}px`;
-    this.lassoOverlay.style.height = `${height}px`;
+    const rec = this.reader.getPageRecord(this.lassoStart.page);
+    if (!rec) return;
+    const page = pageEl.getBoundingClientRect();
+    const client = this.lassoClientRect(e, page, rec.canvas.getBoundingClientRect());
+    if (!client) return;
+    this.lassoOverlay.style.left = `${client.left - page.left}px`;
+    this.lassoOverlay.style.top = `${client.top - page.top}px`;
+    this.lassoOverlay.style.width = `${client.width}px`;
+    this.lassoOverlay.style.height = `${client.height}px`;
   }
 
   private async onLassoPointerUp(e: PointerEvent, pageEl: HTMLElement): Promise<void> {
@@ -598,33 +611,21 @@ export class AnnotationController extends BaseAnnotationController {
     this.lassoOverlay = null;
     if (overlay) overlay.remove();
 
-    const rect = pageEl.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const left = Math.min(this.lassoStart.x, x);
-    const top = Math.min(this.lassoStart.y, y);
-    const width = Math.abs(x - this.lassoStart.x);
-    const height = Math.abs(y - this.lassoStart.y);
-    if (!isValidRegionSize(width, height, LASSO_MIN_SIZE_PX)) return;
-
     const pageNum = this.lassoStart.page;
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec?.viewport || rec.renderedScale !== this.reader.getScale()) return;
     const canvas = rec.canvas.getBoundingClientRect();
-    const client = { left: rect.left + left, top: rect.top + top, right: rect.left + left + width, bottom: rect.top + top + height, width, height };
+    const client = this.lassoClientRect(e, pageEl.getBoundingClientRect(), canvas);
+    if (!client || !isValidRegionSize(client.width, client.height, LASSO_MIN_SIZE_PX)) return;
     if(this.plugin.store.settings.excerptAutoExpandRect){
-      const spans=[...rec.wrapper.querySelectorAll<HTMLElement>(".ms-text-layer span")].map(span=>span.getBoundingClientRect()).filter(box=>box.bottom>client.top&&box.top<client.bottom&&box.right>client.left&&box.left<client.right);
+      const spans=[...rec.textLayer.querySelectorAll<HTMLElement>("span:not(.markedContent)")].map(span=>span.getBoundingClientRect()).filter(box=>box.bottom>client.top&&box.top<client.bottom&&box.right>client.left&&box.left<client.right);
       if(spans.length){client.left=Math.max(canvas.left,Math.min(client.left,...spans.map(box=>box.left)));client.right=Math.min(canvas.right,Math.max(client.right,...spans.map(box=>box.right)));client.width=client.right-client.left;}
     }
     const pdfRect = clientRectToPdfRect(client, canvas, rec.viewport);
     if (!pdfRect) return;
 
-    const ix1 = Math.max(client.left, canvas.left), iy1 = Math.max(client.top, canvas.top);
-    const ix2 = Math.min(client.right, canvas.right), iy2 = Math.min(client.bottom, canvas.bottom);
-    if (ix2 - ix1 <= 0 || iy2 - iy1 <= 0) return;
-
     // 截图
-    const image = this.captureRegion(pageNum, ix1 - canvas.left, iy1 - canvas.top, ix2 - ix1, iy2 - iy1);
+    const image = this.captureRegion(pageNum, client.left - canvas.left, client.top - canvas.top, client.width, client.height);
 
     const target: SelTarget = { kind: "pdf", pageNum, rects: [pdfRect], pdfGeometry: [{ page: pageNum, rects: [pdfRect] }], pdfCoordinateSpace: "pdf" };
     if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath) return;
@@ -717,7 +718,7 @@ export class AnnotationController extends BaseAnnotationController {
         const box=this.reader.projectRect(page,rect,'pdf');if(!box||box.width<3||box.height<3)continue;const canvas=rec.canvas.getBoundingClientRect();
         result.push({box:new DOMRect(canvas.left+box.left,canvas.top+box.top,box.width,box.height),text:'',target:{kind:'pdf',pageNum:page,rects:[rect],pdfGeometry:[{page,rects:[rect]}],pdfCoordinateSpace:'pdf'},image:()=>this.captureRegion(page,box.left,box.top,box.width,box.height)});
       }
-      for(const span of rec.textLayer.querySelectorAll<HTMLElement>('span')){
+      for(const span of rec.textLayer.querySelectorAll<HTMLElement>('span:not(.markedContent)')){
         const range=document.createRange();range.selectNodeContents(span);const target=this.resolveSelection(range),box=range.getBoundingClientRect();
         if(target&&range.toString().trim()&&box.width>0&&box.height>0)result.push({box,text:range.toString().trim(),target,range});if(result.length>=200)return result;
       }
