@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 151,
-  "source": "Includes cloze-workflow, the 151st public automated suite without private fixture dependencies."
+  "minimumPassed": 152,
+  "source": "Including BILI-01 and BILI-03, scripts/verify.mjs registers 152 public automated suites with zero private fixture dependencies."
 }

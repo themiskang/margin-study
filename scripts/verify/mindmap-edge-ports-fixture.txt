@@ -387,8 +387,8 @@ const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
       await frame();
       assertEndpoints(branch(), rect("parent"), rect("child"), from, to, true);
     };
-    await layout("right", "bottom", "top");
-    await layout("down", "right", "left");
+    await layout("down", "bottom", "top");
+    await layout("right", "right", "left");
     store.updateParentEdge("child", { fromPort: "left", toPort: "bottom" });
     await layout("right", "left", "bottom");
     await layout("down", "left", "bottom");

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖脑图数据、连线几何与样式、阅读器摘录落点、卡片操作和手写控制器。
- * [OUTPUT]: 提供脑图渲染器、选区操作、节点新增、视口锚点与实时尺寸读取。
+ * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。
+ * [OUTPUT]: 提供脑图渲染、事务化分支排列、选区操作、节点新增和实时尺寸读取。
  * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -44,6 +44,7 @@ import { handwritingSource } from "../documents/readingPosition";
 import { enrollCardsForReview } from "../review/decks";
 import { bindInlineCardLinks, cardUrl } from "../study/cardLink";
 import { findChildNodePosition, findFreeNodePosition, placeNode, type NodeBounds } from "./nodePlacement";
+import { findBranchChildPosition, layoutBranches } from "./branchLayout";
 import {
   applyEdgeArrowMarkers, BRANCH_APPEARANCE, EDGE_ARROW_OPTIONS, EDGE_COLORS, EDGE_LINE_STYLE_OPTIONS,
   EDGE_WIDTH_PRESETS, resolveEdgeAppearance,
@@ -892,11 +893,7 @@ export class MindmapRenderer {
     layoutSel.append(el("option", { value: "", text: "布局" }) as HTMLOptionElement);
     for (const s of BRANCH_STYLES) layoutSel.append(el("option", { value: s.id, text: s.name }) as HTMLOptionElement);
     layoutSel.value = this.plugin.store.settings.layout;
-    layoutSel.addEventListener("change", () => {
-      this.plugin.store.settings.layout = layoutSel.value;
-      this.plugin.store.save();
-      this.render();
-    });
+    layoutSel.addEventListener("change", () => this.setGlobalBranchLayout(layoutSel.value));
     toolbar.append(layoutSel);
 
     // 脑图复习
@@ -1000,22 +997,27 @@ export class MindmapRenderer {
 
   /** MN5 分支布局：列出预设样式并标出当前选中节点/画布的样式。 */
   private openBranchLayoutMenu(event: MouseEvent): void {
-    const node = this.selectedViewNode();
-    const current = node?.layout ?? this.plugin.store.settings.layout;
+    const nodes = this.selectedNodes();
+    const fallback = this.plugin.store.settings.layout;
+    const current = BRANCH_STYLES.find(style => nodes.length && nodes.every(node => (node.layout ?? fallback) === style.id))
+      ?? BRANCH_STYLES.find(style => style.id === fallback) ?? BRANCH_STYLES[0];
     const menu = new Menu();
     for (const style of BRANCH_STYLES) {
-      menu.addItem(item => item.setTitle(style.name).setChecked(style.id === current).onClick(() => {
-        if (node) this.plugin.store.updateNode(node.id, { layout: style.id });
-        else {
-          this.plugin.store.settings.layout = style.id;
-          this.plugin.store.save();
-        }
-        this.render();
-      }));
+      menu.addItem(item => item.setTitle(style.name).setChecked(style.id === current.id).onClick(() =>
+        nodes.length ? this.applyBranchStyle(nodes, style.id) : this.setGlobalBranchLayout(style.id)));
     }
     menu.addSeparator();
-    menu.addItem(item => item.setTitle("更多分支样式…").onClick(() => this.openBranchStyle()));
+    if (nodes.length === 1) menu.addItem(item => item.setTitle("更多分支样式…").onClick(() => this.openBranchStyle()));
+    menu.addItem(item => item.setTitle(`应用「${current.name}」到整张脑图并排列`).onClick(() => this.applyWholeMapStyle(current.id)));
     menu.showAtMouseEvent(event);
+  }
+
+  private setGlobalBranchLayout(style: string): void {
+    const store = this.plugin.store;
+    store.settings.layout = style;
+    store.save();
+    this.autoLayout();
+    this.render();
   }
 
   private enrollSelectedForReview(): void {
@@ -2397,8 +2399,14 @@ export class MindmapRenderer {
     for (const style of BRANCH_STYLES) select.append(el("option", { value: style.id, text: style.name }));
     select.value = node.layout ?? "";
     const apply = el("button", { type: "button", text: "应用样式" });
-    apply.addEventListener("click", () => { this.plugin.store.updateNode(node.id, { layout: select.value || undefined }); this.render(); close(); });
-    modal.append(select, apply);
+    apply.addEventListener("click", () => { if (this.applyBranchStyle([node], select.value || undefined)) close(); });
+    const wholeMap = el("button", { type: "button" }) as HTMLButtonElement;
+    const currentStyle = () => BRANCH_STYLES.find(style => style.id === (select.value || this.plugin.store.settings.layout)) ?? BRANCH_STYLES[0];
+    const updateWholeMapTitle = () => { wholeMap.textContent = `应用「${currentStyle().name}」到整张脑图并排列`; };
+    updateWholeMapTitle();
+    select.addEventListener("change", updateWholeMapTitle);
+    wholeMap.addEventListener("click", () => { if (this.applyWholeMapStyle(currentStyle().id)) close(); });
+    modal.append(select, apply, wholeMap);
   }
   private openDisplaySettings(): void {
     const canvasId = this.currentCanvasId(), canvas = this.currentCanvas();
@@ -3177,13 +3185,22 @@ export class MindmapRenderer {
       id: uid("node"), parentId, canvasId: anchor.canvasId, docPath: anchor.docPath,
       title: "新节点", color: anchor.color, x: 0, y: 0, collapsed: false,
     };
-    const occupied = this.scopedNodes().filter(item => !this.isGroupedMember(item)).map(item => this.nodeBounds(item));
-    const size = this.nodeBounds(node);
+    const scoped = this.scopedNodes().filter(item => !this.isGroupedMember(item));
+    const occupied = scoped.map(item => ({ ...item, ...this.nodeBounds(item) }));
+    if (parent && !occupied.some(item => item.id === parent.id)) occupied.push({ ...parent, ...this.nodeBounds(parent) });
+    const size = this.measureLayoutNode(node) ?? this.nodeBounds(node);
     Object.assign(node, parent
-      ? findChildNodePosition(this.nodeBounds(parent), size, occupied)
+      ? findBranchChildPosition(occupied, parent.id, size, store.settings.layout)
       : findFreeNodePosition(anchor.x, anchor.y, size, occupied));
     try {
       store.libraryTransaction(label, () => {
+        // 左侧或上方空间不足时，平移同画布坐标以保留实际分支方向。
+        const dx = Math.max(0, -node.x), dy = Math.max(0, -node.y);
+        if (dx || dy) {
+          store.updateNodes(scoped.map(item => ({ id: item.id, patch: { x: item.x + dx, y: item.y + dy } })));
+          node.x += dx;
+          node.y += dy;
+        }
         store.addNode(node);
         if (parent?.collapsed) store.updateNode(parent.id, { collapsed: false });
       });
@@ -3326,69 +3343,111 @@ export class MindmapRenderer {
     new Notice("已加入脑图");
   }
 
-  private autoLayout(): void {
-    const visible = this.visibleNodes();
-    const scoped = this.scopedNodes().filter((node) => !this.isGroupedMember(node));
-    const included = new Set(visible.map((node) => node.id));
-    let count = -1;
-    while (count !== included.size) {
-      count = included.size;
-      for (const node of scoped) if (node.parentId && included.has(node.parentId)) included.add(node.id);
+  private measureLayoutNode(node: MindNode): Pick<NodeBounds, "width" | "height"> | undefined {
+    const live = this.nodeEls.get(node.id);
+    let element = live;
+    if (!element && this.world) {
+      element = this.makeNodeDiv(node);
+      element.style.visibility = "hidden";
+      this.world.append(element);
     }
-    const nodes = scoped.filter((node) => included.has(node.id)).map((node) => ({ ...node }));
+    const width = element?.offsetWidth ?? 0, height = element?.offsetHeight ?? 0;
+    if (!live) element?.remove();
+    if (width && height) return { width, height };
+    return undefined;
+  }
+
+  private scopedBranches(seeds?: readonly MindNode[]): MindNode[] {
+    const scoped = this.scopedNodes().filter(node => !this.isGroupedMember(node));
+    if (!seeds) return scoped;
     const children = new Map<string, MindNode[]>();
-    for (const node of nodes) if (node.parentId && included.has(node.parentId)) {
+    for (const node of scoped) {
+      if (!node.parentId) continue;
       const siblings = children.get(node.parentId) ?? [];
       siblings.push(node);
       children.set(node.parentId, siblings);
     }
-    const vertical = ["down", "timeline", "org"].includes(this.plugin.store.settings.layout);
-    const gap = 40;
-    const sizes = new Map<string, { width: number; height: number }>();
+    const ids = new Set(seeds.map(node => node.id));
+    for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child.id);
+    return scoped.filter(node => ids.has(node.id));
+  }
+
+  private layoutSizes(nodes: readonly MindNode[], moving: readonly MindNode[]) {
+    const ids = new Set(moving.map(node => node.id));
+    const measured = [];
     for (const node of nodes) {
-      let element = this.nodeEls.get(node.id);
-      const temporary = !element;
-      if (!element && this.world) {
-        element = this.makeNodeDiv(node);
-        element.style.visibility = "hidden";
-        this.world.append(element);
+      const size = ids.has(node.id) ? this.measureLayoutNode(node) : this.nodeBounds(node);
+      if (!size) {
+        new Notice("无法测量节点尺寸，请显示脑图后重试自动布局");
+        return undefined;
       }
-      const width = element?.offsetWidth ?? 0, height = element?.offsetHeight ?? 0;
-      if (temporary) element?.remove();
-      if (!width || !height) { new Notice("无法测量节点尺寸，请显示脑图后重试自动布局"); return; }
-      sizes.set(node.id, { width, height });
+      measured.push({ ...node, ...size });
     }
-    const ids = new Set(nodes.map((node) => node.id));
-    const roots = nodes.filter((n) => n.parentId === null || !ids.has(n.parentId));
-    let rootY = 40;
-    for (const root of roots) {
-      const levels: number[] = [];
-      const spans = new Map<string, number>();
-      const measure = (node: MindNode, depth: number): number => {
-        const size = sizes.get(node.id)!;
-        levels[depth] = Math.max(levels[depth] ?? 0, vertical ? size.width : size.height);
-        const kids = children.get(node.id) ?? [];
-        const total = kids.reduce((sum, child) => sum + measure(child, depth + 1), 0) + Math.max(0, kids.length - 1) * gap;
-        const span = Math.max(vertical ? size.height : size.width, total);
-        spans.set(node.id, span);
-        return span;
-      };
-      const span = measure(root, 0);
-      const offsets = levels.map((_, depth) => 40 + levels.slice(0, depth).reduce((sum, level) => sum + level + gap, 0));
-      const place = (node: MindNode, depth: number, start: number): void => {
-        const size = sizes.get(node.id)!;
-        const nodeSpan = spans.get(node.id)!;
-        if (vertical) { node.x = offsets[depth]; node.y = rootY + start + (nodeSpan - size.height) / 2; }
-        else { node.x = 40 + start + (nodeSpan - size.width) / 2; node.y = rootY + offsets[depth] - 40; }
-        const kids = children.get(node.id) ?? [];
-        const total = kids.reduce((sum, child) => sum + spans.get(child.id)!, 0) + Math.max(0, kids.length - 1) * gap;
-        let cursor = start + (nodeSpan - total) / 2;
-        for (const child of kids) { place(child, depth + 1, cursor); cursor += spans.get(child.id)! + gap; }
-      };
-      place(root, 0, 0);
-      rootY += (vertical ? span : levels.reduce((sum, level) => sum + level, 0) + (levels.length - 1) * gap) + gap;
+    return measured;
+  }
+
+  private layoutRootIds(nodes: readonly MindNode[]): string[] {
+    const ids = new Set(nodes.map(node => node.id));
+    return nodes.filter(node => !node.parentId || !ids.has(node.parentId)).map(node => node.id);
+  }
+
+  private applyBranchStyle(selected: readonly MindNode[], style: string | undefined): boolean {
+    const scope = this.scopedBranches();
+    const selectedIds = new Set(selected.map(node => node.id));
+    const overrides = scope.filter(node => selectedIds.has(node.id));
+    if (!overrides.length) return false;
+    const branch = this.scopedBranches(overrides);
+    const parents = new Set(branch.map(node => node.parentId));
+    const roots = this.layoutRootIds(branch).filter(id => parents.has(id));
+    const store = this.plugin.store;
+    let positions = new Map<string, Pick<NodeBounds, "x" | "y">>();
+    if (roots.length) {
+      const rootIds = new Set(roots);
+      const moving = this.scopedBranches(branch.filter(node => rootIds.has(node.id)));
+      const measured = this.layoutSizes(scope, moving);
+      if (!measured) return false;
+      for (const node of measured) if (selectedIds.has(node.id)) node.layout = style;
+      positions = layoutBranches(measured, roots, store.settings.layout, true);
     }
-    this.plugin.store.updateNodes(nodes.map((node) => ({ id: node.id, patch: { x: node.x, y: node.y } })));
+    store.libraryTransaction("切换分支布局", () => {
+      store.updateNodes(overrides.map(node => ({ id: node.id, patch: { layout: style } })));
+      store.updateNodes([...positions].map(([id, patch]) => ({ id, patch })));
+    });
+    if (overrides.length === 1 && !parents.has(overrides[0].id)) {
+      const name = BRANCH_STYLES.find(item => item.id === style)?.name ?? "默认";
+      new Notice(`已设为「${name}」，添加子节点或在父节点切换时立即排布`);
+    }
+    this.render();
+    return true;
+  }
+
+  private applyWholeMapStyle(style: string): boolean {
+    const nodes = this.scopedBranches();
+    const measured = this.layoutSizes(nodes, nodes);
+    if (!measured) return false;
+    const roots = this.layoutRootIds(measured), rootIds = new Set(roots);
+    for (const node of measured) node.layout = rootIds.has(node.id) ? style : undefined;
+    const positions = layoutBranches(measured, roots, style);
+    this.plugin.store.libraryTransaction("切换分支布局", () => {
+      this.plugin.store.updateNodes(measured.map(node => ({
+        id: node.id, patch: { ...positions.get(node.id), layout: node.layout },
+      })));
+    });
+    this.render();
+    return true;
+  }
+
+  private autoLayout(): void {
+    const scopeRoot = this.focusId ?? this.options.subtreeRoot;
+    const root = scopeRoot ? this.plugin.store.getNode(scopeRoot) : undefined;
+    const nodes = this.scopedBranches(root ? [root] : undefined);
+    const measured = this.layoutSizes(nodes, nodes);
+    if (!measured?.length) return;
+    const store = this.plugin.store;
+    const positions = layoutBranches(measured, this.layoutRootIds(measured), store.settings.layout);
+    store.libraryTransaction("排列脑图", () => {
+      store.updateNodes([...positions].map(([id, patch]) => ({ id, patch })));
+    });
   }
 
   private clearAll(): void {
