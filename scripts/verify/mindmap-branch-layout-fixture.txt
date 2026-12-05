@@ -1,0 +1,282 @@
+/**
+ * [INPUT]: 真实 Store、脑图渲染器和内存节点树。
+ * [OUTPUT]: 记录菜单、弹窗、工具栏、右键、多选和建卡的几何断言。
+ * [POS]: 在合成 Obsidian 宿主中运行生产事件监听器。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { notices } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+import { BRANCH_STYLES, type MindNode } from "__PROJECT__/src/types";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+const report = window as any;
+const results: { name: string; passed: boolean; detail?: string; error?: string }[] = [];
+report.results = results;
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected), `${message}：实得 ${JSON.stringify(actual)}，期待 ${JSON.stringify(expected)}`);
+}
+
+function element<T extends HTMLElement = HTMLElement>(selector: string): T {
+  const target = document.querySelector<T>(selector);
+  assert(target, `缺少 ${selector}`);
+  return target;
+}
+
+function click(label: string, container: string): void {
+  const button = [...element(container).querySelectorAll("button")].find(candidate => (candidate.getAttribute("aria-label") ?? candidate.textContent) === label);
+  assert(button && !button.disabled && button.checkVisibility(), `「${label}」不可用`);
+  button.click();
+}
+
+const node = (id: string) => element(`.ms-node[data-id="${id}"]`);
+const bar = ".ms-node-toolbar";
+const menu = "#test-menu";
+const modal = ".ms-modal";
+const position = ({ x, y }: Pick<MindNode, "x" | "y">) => ({ x, y });
+const selectNode = (id: string) => node(id).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+const context = (target: HTMLElement) => target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+
+function change(select: HTMLSelectElement, value: string): void {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function noOverlap(ids: readonly string[]): void {
+  const rects = ids.map(id => ({ id, rect: node(id).getBoundingClientRect() }));
+  for (const [index, { id, rect: a }] of rects.entries()) for (const { id: other, rect: b } of rects.slice(index + 1)) {
+    assert(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${id} 与 ${other} 重叠`);
+  }
+}
+
+const rect = (id: string) => node(id).getBoundingClientRect();
+const rightOf = (parent: string, child: string) => rect(child).left > rect(parent).right;
+const leftOf = (parent: string, child: string) => rect(child).right < rect(parent).left;
+const below = (parent: string, child: string) => rect(child).top > rect(parent).bottom;
+const above = (parent: string, child: string) => rect(child).bottom < rect(parent).top;
+const branchIds = ["root", "a", "a1", "a2", "b", "b1", "c", "c1"];
+const otherIds = ["other", "other1", "other2"];
+const selectStyle = (label: string) => { click("分支布局", bar); click(label, menu); };
+
+async function fresh(nativeChrome: boolean) {
+  let disk = {};
+  const files = new Map<string, string>();
+  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: {
+    exists: async (path: string) => files.has(path),
+    mkdir: async (path: string) => { files.set(path, ""); },
+    read: async (path: string) => files.get(path),
+    write: async (path: string, content: string) => { files.set(path, content); },
+    remove: async (path: string) => { files.delete(path); },
+  } } };
+  const storage = {
+    app,
+    loadData: async () => structuredClone(disk),
+    saveData: async (value: object) => { disk = structuredClone(value); },
+  };
+  const store = new Store(storage as any);
+  await store.load();
+  store.createStudySet("BILI-01");
+  const canvasId = store.activeCanvasId!;
+  for (const [id, parentId, x, y] of [
+    ["root", null, 1150, 540], ["a", "root", 480, 120], ["a1", "a", 390, 530], ["a2", "a", 530, 740],
+    ["b", "root", 850, 130], ["b1", "b", 450, 1020], ["c", "root", 320, 450], ["c1", "c", 230, 950],
+    ["other", null, 1800, 1350], ["other1", "other", 1450, 1670], ["other2", "other", 950, 1790],
+  ] as const) store.addNode({ id, canvasId, parentId, title: id, x, y, collapsed: false });
+  const makeMap = (current: Store) => new MindmapRenderer({
+    app, store: current, refreshSidebar() {}, refreshMindmap() {},
+  } as any, { nativeChrome });
+  const map = makeMap(store);
+  map.mount(host);
+  await frame();
+  return { store, map, storage };
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const snapshot = (store: Store) => store.nodes.map(item => ({ id: item.id, ...position(item), layout: item.layout }));
+const revision = (store: Store) => store.getLibraryHistoryState().revision;
+function undo(store: Store, before: ReturnType<typeof snapshot>, previousRevision: number): void {
+  equal(revision(store), previousRevision + 1, "每次操作只记录一条撤销");
+  assert(store.undoLibraryChange(), "缺少撤销");
+  equal(snapshot(store), before, "一次撤销恢复位置和布局");
+}
+
+const checks: ((fixture: Fixture) => Promise<string>)[] = [
+  async ({ store, map, storage }) => {
+    selectNode("root");
+    const mainActions = [...element(bar).querySelectorAll("button")].map(button => button.getAttribute("aria-label"))
+      .filter(label => ["分支布局", "焦点", "链接", "添加复习", "更多"].includes(label ?? ""));
+    equal(mainActions, ["分支布局", "焦点", "链接", "添加复习", "更多"], "浮动栏按钮顺序");
+    const anchor = position(store.getNode("root")!);
+    const other = otherIds.map(id => position(store.getNode(id)!));
+    const signatures = new Set<string>();
+    for (const style of BRANCH_STYLES) {
+      const before = snapshot(store), previous = revision(store);
+      selectStyle(style.name);
+      await frame();
+      equal(store.getNode("root")!.layout, style.id, "立即保存样式");
+      equal(position(store.getNode("root")!), anchor, "保持所选锚点");
+      equal(otherIds.map(id => position(store.getNode(id)!)), other, "保持其他根树位置");
+      noOverlap(branchIds);
+      switch (style.id) {
+        case "right": case "logic": case "mini":
+          assert(["a", "b", "c"].every(id => rightOf("root", id)), "右向样式方向");
+          break;
+        case "left":
+          assert(["a", "b", "c"].every(id => leftOf("root", id)), "左向样式方向");
+          break;
+        case "down": case "org":
+          assert(["a", "b", "c"].every(id => below("root", id)), "下向样式方向");
+          break;
+        case "both": case "mind":
+          assert(rightOf("root", "a") && leftOf("root", "b"), "双侧样式方向");
+          break;
+        case "timeline":
+          assert(rightOf("root", "a") && rightOf("a", "b") && rightOf("b", "c"), "时间轴沿横向排列");
+          assert(below("a", "a1") && above("b", "b1") && below("c", "c1"), "时间轴后代上下交替");
+          break;
+        case "tree":
+          assert(above("root", "a") && below("root", "b") && above("root", "c"), "鱼骨支线沿主干交替");
+          break;
+      }
+      const geometry = branchIds.map(id => position(store.getNode(id)!));
+      for (const [index, point] of geometry.entries()) {
+        const element = node(branchIds[index]);
+        assert(Math.abs(point.x - element.offsetLeft) <= 1 && Math.abs(point.y - element.offsetTop) <= 1, "真实节点与保存坐标同步");
+      }
+      signatures.add(JSON.stringify(geometry));
+      const after = snapshot(store);
+      undo(store, before, previous);
+      assert(store.redoLibraryChange(), "样式可重做");
+      equal(snapshot(store), after, "重做恢复样式和坐标");
+      map.render();
+    }
+    equal(signatures.size, 10, "十种布局的实际坐标可区分");
+    await store.flush();
+    const reloaded = new Store(storage as any);
+    await reloaded.load();
+    equal(snapshot(reloaded), snapshot(store), "重开保留分支样式和坐标");
+    return "主工作区十种样式立即重排，锚点及其他根树坐标保留，撤重与重开保真";
+  },
+  async ({ store, map, storage }) => {
+    const before = snapshot(store), previous = revision(store);
+    selectNode("root");
+    click("更多", bar);
+    click("更多操作…", menu);
+    click("设置分支样式…", menu);
+    change(element<HTMLSelectElement>('select[aria-label="节点分支样式"]'), "down");
+    click("应用样式", modal);
+    await frame();
+    assert(below("root", "a"), "应用弹窗样式当场重排");
+    equal(position(store.getNode("root")!), position(before[0]), "弹窗保留锚点");
+    undo(store, before, previous);
+    map.render();
+    selectNode("a1");
+    const leaf = position(store.getNode("a1")!);
+    selectStyle("向左");
+    equal(position(store.getNode("a1")!), leaf, "叶节点坐标不变");
+    assert(notices.includes("已设为「向左」，添加子节点或在父节点切换时立即排布"), "叶节点提示");
+    await store.flush();
+    const reloaded = new Store(storage as any);
+    await reloaded.load();
+    equal(reloaded.getNode("a1")!.layout, "left", "重开保留叶节点样式");
+    node("a1").dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    await frame();
+    const newNode = store.nodes.find(item => item.parentId === "a1");
+    assert(newNode && leftOf("a1", newNode.id), "叶节点新子卡沿显式左向落位");
+    noOverlap(["a1", newNode.id]);
+    return "弹窗应用与撤销，叶节点坐标、提示、重开与新建方向";
+  },
+  async ({ store }) => {
+    const select = element<HTMLSelectElement>('select[title="分支样式"]');
+    change(select, "down");
+    await frame();
+    assert(below("root", "a") && below("other", "other1"), "工具栏设为向下即时重排");
+    change(select, "right");
+    await frame();
+    assert(rightOf("root", "a") && rightOf("other", "other1"), "工具栏设为向右即时重排");
+    equal(store.settings.layout, "right", "工具栏更新全局设置");
+    return "工具栏两次切换后，两个根树立即沿正确方向移动";
+  },
+  async ({ store, map }) => {
+    store.updateNode("root", { layout: "left" });
+    store.updateNode("a", { layout: "down", collapsed: true });
+    store.updateNode("other", { layout: "org", hidden: true });
+    map.render();
+    const before = snapshot(store), previous = revision(store);
+    const arrange = () => { context(element(".ms-mindmap")); click("排列", menu); };
+    arrange();
+    assert(store.nodes.every(item => item.x >= 40 && item.y >= 40), "整图坐标防负与 40px 边距");
+    assert(store.getNode("a1")!.y > store.getNode("a")!.y, "折叠的中间节点使用向下样式");
+    assert(store.getNode("other1")!.y > store.getNode("other")!.y, "隐藏的第二棵根树使用组织架构");
+    assert(leftOf("root", "a") && leftOf("root", "b"), "根样式优先于全局");
+    const arranged = snapshot(store);
+    undo(store, before, previous);
+    arrange();
+    equal(snapshot(store), arranged, "再次排列得到同样的坐标");
+    store.updateNode("a", { collapsed: false });
+    store.updateNode("other", { hidden: false });
+    map.render();
+    await frame();
+    noOverlap([...branchIds, ...otherIds]);
+    return "画布右键尊重两层覆盖、折叠和隐藏数据，可撤销且重复排列一致";
+  },
+  async ({ store }) => {
+    const before = snapshot(store), previous = revision(store);
+    const root = position(store.getNode("root")!), other = position(store.getNode("other")!);
+    click("多选", ".ms-toolbar");
+    for (const id of ["root", "a", "other"]) selectNode(id);
+    click("更多", bar);
+    click("分支布局", menu);
+    click("组织架构", menu);
+    await frame();
+    for (const id of ["root", "a", "other"]) equal(store.getNode(id)!.layout, "org", "全部选中节点保存样式");
+    equal(position(store.getNode("root")!), root, "第一棵顶层子树保持锚点");
+    equal(position(store.getNode("other")!), other, "第二棵顶层子树保持锚点");
+    assert(below("root", "a") && below("a", "a1") && below("other", "other1"), "重排顶层选中子树，嵌套选中节点跟随移动");
+    noOverlap([...branchIds, ...otherIds]);
+    undo(store, before, previous);
+    return "多选各顶层子树只排列一次，布局与坐标一起撤销";
+  },
+  async ({ store, map }) => {
+    store.updateNode("root", { layout: "down" });
+    store.updateNode("a", { layout: "left" });
+    map.render();
+    const before = snapshot(store), previous = revision(store);
+    selectNode("root");
+    click("分支布局", bar);
+    click("应用「向下」到整张脑图并排列", menu);
+    await frame();
+    assert(below("root", "a") && below("a", "a1") && below("other", "other1"), "整图应用覆盖旧局部方向");
+    noOverlap([...branchIds, ...otherIds]);
+    undo(store, before, previous);
+    return "菜单底部可应用到全部根树，单次撤销恢复原样式";
+  },
+];
+
+(async () => {
+  for (const [index, check] of checks.entries()) {
+    const name = `BILI-01.${index + 1}`;
+    const fixture = await fresh(index === 0);
+    try {
+      const detail = await check(fixture);
+      results.push({ name, passed: true, detail });
+    } catch (error) {
+      results.push({ name, passed: false, error: String(error) });
+    } finally {
+      fixture.map.destroy();
+      await fixture.store.flush();
+      document.querySelectorAll("#test-menu,.ms-modal-bg").forEach(element => element.remove());
+      host.replaceChildren();
+    }
+  }
+  host.textContent = results.map(({ name, passed, detail, error }) => `${name} ${passed ? "PASS" : "FAIL"} ${detail ?? error}`).join("\n");
+  host.style.whiteSpace = "pre-wrap";
+})().catch(error => { report.fatal = error.stack ?? String(error); })
+  .finally(() => { report.done = true; });
