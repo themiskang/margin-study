@@ -67,5 +67,6 @@
 - `pdf-render-cache-acceptance.mjs` 零私有夹具公开浏览器套件（OPT-PDF-01），验证同页多倍率缩放与空闲高清升级的 `imageRects`/`textContent` 去重与 `textLayer` 复用、切文档/页编辑（旋转·删页·插页）/`onClose()` 彻底失效、40 页连续渲染下 `textContent` LRU 缓存 ≤16 页且不突破硬像素预算，以及双留白页连续 3 次升级零漂移、`orderTextColumns` 幂等与未复用基线坐标一致（A1–A7）。
 - `startup-lazy-worker-acceptance.mjs` 验证冷启动零解压且低于 150 ms。核对 PDF 并发解压、失败重试、末份关闭释放、来源指纹扫描与恢复延迟标签页（A1–A8）。
 - `plugin-install-resilience-acceptance.mjs` 核对 BRAT 三件套初装和旧 Worker 残留隔离。Chromium 验证 Blob Worker、CSP 降级与动态求值错误。Node 隔离宿主验证生产插件冷启动无需内建模块。
+- `ai-http429-resilience-acceptance.mjs` 在纯 Node 并发池运行本地 HTTP 夹具。核对绑定与对话重试、熔断、中止、错误体上限和 HTTP/SSE 密钥脱敏。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

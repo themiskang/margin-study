@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 使用 Obsidian 宿主类型与学习库 Store 类型。
+ * [OUTPUT]: 定义 AI 配置、对话、预览和流式传输契约。
+ * [POS]: 统一服务、传输和界面的错误元数据与重试通知。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type { App } from "obsidian";
 import type { Store } from "../model/store";
 
@@ -41,8 +47,10 @@ export interface CompletionBody {
   tool_choice?: "auto" | "none" | { type: "function"; function: { name: string } };
 }
 export interface CompletionResult { text: string; toolCalls: ToolCall[]; }
+export interface StreamRetryInfo { attempt: number; maxRetries: number; delayMs: number; }
+export interface StreamOptions { onRetry?: (info: StreamRetryInfo) => void; }
 export interface ChatTransport {
-  stream(endpoint: string, apiKey: string, body: CompletionBody, signal?: AbortSignal): AsyncIterable<Uint8Array | string>;
+  stream(endpoint: string, apiKey: string, body: CompletionBody, signal?: AbortSignal, options?: StreamOptions): AsyncIterable<Uint8Array | string>;
 }
 export interface CardProposal { title: string; excerpt: string; note: string; tags: string[]; }
 export interface OutlineProposal { title: string; items: { title: string; level: number; note: string }[]; }
@@ -62,10 +70,28 @@ export interface AiRequest {
   onDraft?: (draft: AiDraft) => void;
 }
 export interface AiResponse { text: string; messages: ChatMessage[]; drafts: AiDraft[]; }
-export class AiError extends Error {
-  constructor(public readonly code: string, message: string) { super(message); this.name = "AiError"; }
+export interface AiErrorDetails {
+  status?: number;
+  upstreamCode?: string;
+  retryable?: boolean;
+  retryAfterMs?: number;
 }
-/** Never surface provider response bodies, request headers or arbitrary caught text. */
+export class AiError extends Error implements AiErrorDetails {
+  readonly status?: number;
+  readonly upstreamCode?: string;
+  readonly retryable?: boolean;
+  readonly retryAfterMs?: number;
+
+  constructor(public readonly code: string, message: string, details: AiErrorDetails = {}) {
+    super(message);
+    this.name = "AiError";
+    this.status = details.status;
+    this.upstreamCode = details.upstreamCode;
+    this.retryable = details.retryable;
+    this.retryAfterMs = details.retryAfterMs;
+  }
+}
+/** 仅显示经过 AI 请求层处理的错误文案。 */
 export function aiErrorText(error: unknown): string {
   return error instanceof AiError ? error.message : "AI 请求未完成，请检查连接后重试。";
 }

@@ -130,6 +130,7 @@ const automatedSuites=[
   ["mindmap-edge-ports","scripts/verify/mindmap-edge-ports-acceptance.mjs"],
   ["card-flow","src/export/cardFlow-acceptance.mjs"],
   ["ai","src/ai/acceptance.mjs"],
+  ["ai-http429-resilience","scripts/verify/ai-http429-resilience-acceptance.mjs"],
   ["ai-a23","src/ai/a23-acceptance.mjs"],
   ["ai-a24","src/ai/a24-acceptance.mjs"],
   ["ai-a27","src/ai/a27-acceptance.mjs"],

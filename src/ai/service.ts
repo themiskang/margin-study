@@ -1,7 +1,13 @@
+/**
+ * [INPUT]: 使用宿主本地存储、密钥存储和流式传输。
+ * [OUTPUT]: 提供自定义 AI 配置、绑定和对话入口。
+ * [POS]: 编排图片与工具探测。记录绑定进度，校验对话预览。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type { App } from "obsidian";
 import { AiError } from "./contracts";
 import type { AiConfiguration, AiDraft, AiProfile, AiRequest, AiResponse, ChatMessage, ChatTransport, CompletionBody, ProfileInput, ToolDefinition } from "./contracts";
-import { DesktopChatTransport, streamCompletion, validateEndpoint } from "./transport";
+import { containsApiKey, DesktopChatTransport, streamCompletion, validateEndpoint } from "./transport";
 import { DRAFT_TOOLS, draftFromTool, validateDraft } from "./drafts";
 import { uid } from "../utils/id";
 
@@ -65,14 +71,31 @@ export class AiService {
     // A failed recheck cannot leave a previous binding active.
     this.unbind();
     const profile = { ...this.profile }, key = this.readKey();
+    const testStep = async (tier: "Mini" | "Normal", stage: string, body: CompletionBody) => {
+      const model = containsApiKey(body.model, key) ? "模型名已隐藏" : body.model;
+      const label = `${tier}（${model}）`;
+      try {
+        return await streamCompletion(this.transport, profile.endpoint, key, body, options.signal, undefined, {
+          onRetry: ({ attempt, maxRetries, delayMs }) => {
+            options.onProgress?.(`${label}：遇到 HTTP 429 限流，等待 ${(delayMs / 1000).toFixed(1)} 秒后重试（${attempt}/${maxRetries}）…`);
+          },
+        });
+      } catch (error) {
+        if (error instanceof AiError && ["http", "provider", "network", "timeout"].includes(error.code)) {
+          throw new AiError(error.code, `${label} ${stage}失败：${error.message}`, error);
+        }
+        throw error;
+      }
+    };
     for (const tier of ["mini", "normal"] as const) {
-      options.onProgress?.(`${tier === "mini" ? "Mini" : "Normal"}：测试流式文本与图片…`);
+      const label = tier === "mini" ? "Mini" : "Normal";
+      options.onProgress?.(`${label}：测试流式文本与图片…`);
       const nonce = uid("vision"), color = Math.random() < 0.5 ? "RED" : "BLUE";
-      const result = await streamCompletion(this.transport, profile.endpoint, key, { model: tier === "mini" ? profile.miniModel : profile.normalModel, stream: true,
+      const result = await testStep(label, "流式文本与图片测试", { model: tier === "mini" ? profile.miniModel : profile.normalModel, stream: true,
         messages: [{ role: "user", content: [
           { type: "text", text: `Binding vision test. Read the attached solid-color image. Reply with exactly RED_${nonce} if red, BLUE_${nonce} if blue, or OTHER_${nonce} otherwise. No other text.` },
           { type: "image_url", image_url: { url: `data:image/png;base64,${TEST_PICTURES[color]}`, detail: "low" } },
-        ] }] }, options.signal);
+        ] }] });
       if (result.toolCalls.length || result.text.trim() !== `${color}_${nonce}`) throw new AiError("vision", `${tier === "mini" ? "Mini" : "Normal"} 的流式图片识别测试未通过，请确认模型支持图片。`);
     }
     options.onProgress?.("Normal：测试流式工具调用与结果回传…");
@@ -81,13 +104,13 @@ export class AiService {
       parameters: { type: "object", properties: { challenge: { type: "string" } }, required: ["challenge"], additionalProperties: false } } };
     const messages: ChatMessage[] = [{ role: "user", content: `Call marginstudy_binding_probe with challenge exactly ${challenge}. After receiving the tool result, reply with its reply field exactly and nothing else.` }];
     const body: CompletionBody = { model: profile.normalModel, stream: true, messages, tools: [probe], tool_choice: { type: "function", function: { name: probe.function.name } } };
-    const call = await streamCompletion(this.transport, profile.endpoint, key, body, options.signal);
+    const call = await testStep("Normal", "流式工具调用测试", body);
     let args: any;
     try { args = JSON.parse(call.toolCalls[0]?.function.arguments ?? ""); } catch { /* Report a stable compatibility error below. */ }
     if (call.toolCalls.length !== 1 || call.toolCalls[0].function.name !== probe.function.name || args?.challenge !== challenge) throw new AiError("tools", "Normal 的流式 tool_calls 测试未通过。" );
     messages.push({ role: "assistant", content: call.text || null, tool_calls: call.toolCalls },
       { role: "tool", tool_call_id: call.toolCalls[0].id, content: JSON.stringify({ reply }) });
-    const returned = await streamCompletion(this.transport, profile.endpoint, key, { ...body, messages, tool_choice: "none" }, options.signal);
+    const returned = await testStep("Normal", "工具结果回传测试", { ...body, messages, tool_choice: "none" });
     if (returned.toolCalls.length || returned.text.trim() !== reply) throw new AiError("tools", "Normal 的工具结果回传测试未通过。" );
     if (options.signal?.aborted) throw new AiError("aborted", "已停止测试。" );
     if (this.profile.revision !== profile.revision) throw new AiError("changed", "配置已修改，请重新测试当前配置。" );

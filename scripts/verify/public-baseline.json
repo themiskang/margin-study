@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 149,
-  "source": "Including ISS-04, scripts/verify.mjs registers 149 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 150,
+  "source": "Including ISS-04 and ISS-05, scripts/verify.mjs registers 150 public automated suites with zero private fixture dependencies."
 }
