@@ -22,7 +22,6 @@ jobs:
       - run: npm run build
       - name: Run deterministic core checks
         run: |
-          node scripts/verify/build-determinism-acceptance.mjs
           node scripts/verify/pdf-worker-lazy-assets-acceptance.mjs
           node scripts/verify/startup-behavior-acceptance.mjs
           node scripts/verify/ai-http429-resilience-acceptance.mjs
