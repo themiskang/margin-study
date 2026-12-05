@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 150,
-  "source": "Including ISS-04 and ISS-05, scripts/verify.mjs registers 150 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 151,
+  "source": "Includes cloze-workflow, the 151st public automated suite without private fixture dependencies."
 }

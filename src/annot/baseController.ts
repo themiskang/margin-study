@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖文档阅读器、标注模型、插件存储和脑图落位计算。
- * [OUTPUT]: 提供阅读器标注控制器、文档批注编辑入口和摘录连线落点。
+ * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情和脑图落位计算。
+ * [OUTPUT]: 提供阅读器标注控制器、批注编辑、填空制卡入口和摘录连线落点。
  * [POS]: 将阅读器摘录作为一个编辑提交。阅读器和脑图拖放共享落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -95,10 +95,11 @@ export type SelTarget =
 /** 语音落点（归一化坐标；PDF 附带页码） */
 export type VoiceTarget = { x: number; y: number; page?: number };
 
-/** 标注提交选项：支持显式「摘录卡」单事务强制建卡与控制是否再弹出标注浮窗。 */
+/** 控制选区建卡、标注浮窗与填空详情聚焦。 */
 export interface CommitAnnotationOptions {
   forceCard?: boolean;
   showPopup?: boolean;
+  focusCloze?: boolean;
 }
 export interface AnnotationMenuOptions {
   syncDocumentSelection?: boolean;
@@ -1242,7 +1243,7 @@ export abstract class BaseAnnotationController {
     if (this.automaticTextExcerpt && !fromBlock && !this.pointerSelecting && (this.continuousExcerpt || meetsMinLength)) {
       const unchanged = last && last.revision === this.documentRevision && last.text === selectedText && last.target === targetKey && last.range.startContainer === range.startContainer && last.range.startOffset === range.startOffset && last.range.endContainer === range.endContainer && last.range.endOffset === range.endOffset && this.cache.some(ann => ann.id === last.annotationId);
       if (!unchanged) {
-        const existing = this.cache.find(ann => ann.type === "highlight" && ann.text === selectedText && (ann.documentNotebookId ?? "default") === this.getDocumentNotebookId() && (target.kind === "pdf" ? ann.docKind === "pdf" && ann.page === target.pageNum && JSON.stringify(ann.pdfGeometry ?? [{page:ann.page,rects:ann.rects}]) === JSON.stringify(target.pdfGeometry ?? [{page:target.pageNum,rects:target.rects}]) : ann.docKind === "html" && JSON.stringify(ann.range) === JSON.stringify(target.range)));
+        const existing = this.highlightForSelection(target, selectedText);
         if (existing) {
           this.lastAutomaticSelection = { range:range.cloneRange(), target:targetKey, text:selectedText, annotationId:existing.id, revision:this.documentRevision };
         } else {
@@ -1294,6 +1295,17 @@ export abstract class BaseAnnotationController {
   }
 
   protected selectionActions(target: SelTarget, text: string): { id?: string; label: string; run: () => void | Promise<void> }[] { return []; }
+
+  private highlightForSelection(target: SelTarget, text: string): Annotation | undefined {
+    const notebookId = this.getDocumentNotebookId();
+    const geometry = target.kind === "pdf" ? JSON.stringify(target.pdfGeometry ?? [{ page: target.pageNum, rects: target.rects }]) : JSON.stringify(target.range);
+    return this.cache.find(ann => {
+      if (ann.type !== "highlight" || ann.text !== text || (ann.documentNotebookId ?? "default") !== notebookId) return false;
+      return target.kind === "pdf"
+        ? ann.docKind === "pdf" && ann.page === target.pageNum && JSON.stringify(ann.pdfGeometry ?? [{ page: ann.page, rects: ann.rects }]) === geometry
+        : ann.docKind === "html" && JSON.stringify(ann.range) === geometry;
+    });
+  }
   protected correctSelectionText(_target:SelTarget,text:string):Promise<string> {return Promise.resolve(text);}
 
   private showSelectionPop(range: Range, selectionKey?: typeof this.activePopSelection): void {
@@ -1316,6 +1328,12 @@ export abstract class BaseAnnotationController {
     actions.push({ id: "excerpt-card", label: "摘录卡", group: "excerpt", run: async () => {
       if (!target) return;
       if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false });
+    }});
+    actions.push({ id: "cloze-card", label: "填空卡", group: "excerpt", run: () => {
+      if (!target || !selectionIsCurrent()) return;
+      const existing = this.highlightForSelection(target, text);
+      if (existing) this.openAnnotationCloze(existing);
+      else this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, focusCloze: true });
     }});
     if (target) actions.push(...this.selectionActions(target, text).map((action, index) => ({
       ...action, id: action.id ?? `document-${index}`, group: "document",
@@ -1348,7 +1366,7 @@ export abstract class BaseAnnotationController {
       this.closeSelectionSpeech?.();
       this.closeSelectionSpeech = openExtendSpeech(this.getScrollContainer(), text, "选区朗读");
     }});
-    const defaultPrimary = ["highlight", "excerpt-card", "copy", ...actions.filter(action => action.group === "color").map(action => action.id), "fold", "extend-ink", "extend-text", "ask", "research"];
+    const defaultPrimary = ["highlight", "excerpt-card", "cloze-card", "copy", ...actions.filter(action => action.group === "color").map(action => action.id), "fold", "extend-ink", "extend-text", "ask", "research"];
     renderContextActionMenu(pop, actions, {
       primaryIds: this.plugin.store.getEffectiveSceneSettings().textSelectionMenuActions ?? defaultPrimary,
       savePrimaryIds: ids => { this.plugin.store.setEffectiveSceneSettings({textSelectionMenuActions:ids}); },
@@ -1420,7 +1438,7 @@ export abstract class BaseAnnotationController {
     }
     ann.documentNotebookId ??= this.activeNotebookId;
     this.prepareAnnotation(ann);
-    const session = this.continuousExcerpt;
+    const session = options?.focusCloze ? undefined : this.continuousExcerpt;
     const previous = session?.annotationId && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")
       ? this.cache.find(item => item.id === session.annotationId) : undefined;
     if (previous && session) {
@@ -1491,8 +1509,8 @@ export abstract class BaseAnnotationController {
     });
     if (ann.type !== "pen") new Notice("已添加" + this.typeLabel(ann.type));
     // 高亮/下划线后自动成卡（设置开启且尚未关联卡片时）
-    if (this.continuousExcerpt && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")) {
-      const activeSession = this.continuousExcerpt;
+    const activeSession = options?.focusCloze ? undefined : this.continuousExcerpt;
+    if (activeSession && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")) {
       activeSession.annotationId = ann.id;
       let card = activeSession.cardId ? this.plugin.store.getCard(activeSession.cardId) : undefined;
       if (!card) {
@@ -1559,8 +1577,8 @@ export abstract class BaseAnnotationController {
         meetsExcerptMinLength(ann.text ?? "", this.plugin.store.settings.autoExcerptMinChars)
       ))
     ) {
-      linkedCard = this.makeCard(ann, "excerpt", true, true);
-      new Notice(forceCard ? "已生成摘录卡（可在卡片管理中查看）" : "已自动生成摘录卡（可在卡片管理中查看）");
+      linkedCard = this.makeCard(ann, options?.focusCloze ? "flashcard" : "excerpt", true, true);
+      if (!options?.focusCloze) new Notice(forceCard ? "已生成摘录卡（可在卡片管理中查看）" : "已自动生成摘录卡（可在卡片管理中查看）");
     }
     if (
       this.docPath &&
@@ -1579,6 +1597,7 @@ export abstract class BaseAnnotationController {
         linkedCard,
       });
     }
+    if (options?.focusCloze && ann.cardId) this.openClozeCard(ann.cardId);
   }
 
   protected showExcerptMenu(ann: Annotation):void {
@@ -3132,7 +3151,8 @@ export abstract class BaseAnnotationController {
       pop.append(
         mk("摘录卡", () => this.makeCard(ann, "excerpt")),
         mk("评论卡", () => this.makeCard(ann, "comment")),
-        mk("闪卡", () => this.makeCard(ann, "flashcard"))
+        mk("闪卡", () => this.makeCard(ann, "flashcard")),
+        mk("填空卡", () => this.openAnnotationCloze(ann))
       );
       pop.append(mk("切换整卡遮挡", () => {
         if (!ann.cardId || !this.plugin.store.getCard(ann.cardId)) this.makeCard(ann,"excerpt",true);
@@ -3168,6 +3188,24 @@ export abstract class BaseAnnotationController {
     if (y + rect.height > window.innerHeight) y = ev.clientY - rect.height - 8;
     pop.style.left = `${Math.max(8, x)}px`;
     pop.style.top = `${Math.max(8, y)}px`;
+  }
+
+  private openAnnotationCloze(ann: Annotation): void {
+    const store = this.plugin.store;
+    const existing = ann.cardId ? store.getCard(ann.cardId) : undefined;
+    const id = existing?.id ?? store.libraryTransaction("生成填空卡", () => this.makeCard(ann, "flashcard", true)?.card.id);
+    if (id) this.openClozeCard(id);
+  }
+
+  private openClozeCard(cardId: string): void {
+    const revision = this.documentRevision;
+    void import("../cards/cardView").then(({ openDetail }) => {
+      if (revision !== this.documentRevision || this.disposed || this.releasing) return;
+      const card = this.plugin.store.getCard(cardId);
+      if (!card) return;
+      const refresh = () => { this.plugin.refreshMindmap(); this.plugin.refreshSidebar(); };
+      openDetail(this.plugin, card, refresh, { focusCloze: true });
+    }).catch(error => new Notice("无法打开填空卡：" + String(error)));
   }
 
   protected makeCard(ann: Annotation, type: CardType, silent = false, linkedToReaderEdit = false): LinkedCardCreationRecord | undefined {

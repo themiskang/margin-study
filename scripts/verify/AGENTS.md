@@ -8,6 +8,8 @@
 - `workspace-mindmap-perf-acceptance.mjs` 用 150 个节点和 Chromium 布局计数器验证视图保存、重绘、失焦和滚轮缩放预算。
 - `runtime-storage-bloat-acceptance.mjs` 验证旧库图片无损外置、冷启零写盘、心跳数量上限与图片跨库往返。
 - `css-containment-acceptance.mjs` 加载生产样式。核对体量、隔离、浮层命中和暗色变量。
+- `cloze-workflow-acceptance.mjs` 验证编号填空语法、草稿格式栏、快捷键、闪卡出题与阅读器直达。
+- `cloze-workflow-fixture.txt` 在内存学习库装配卡片列表、合成 PDF 和 DOCX，采集保存、复习与撤销状态。
 - `pdf-selection-boundary-acceptance.mjs` 用真实 PDF Worker 和 Chromium 指针验证空白选区、标记内容、页眉隔离、双栏顺序和区域摘录几何。
 - `lasso-ui-workflow-acceptance.mjs` 验证套索编辑、撤重、重载和导出。核对浮条零遮挡、笔迹逐点命中和命中路由拖拽位移。
 - `card-delete-and-node-menu-acceptance.mjs` 运行 FB-04 合成宿主验收。核对列表与脑图删除、合并保护和单次撤销。

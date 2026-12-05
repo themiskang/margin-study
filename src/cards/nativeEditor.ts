@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖卡片数据、编辑组件和 Obsidian 插件服务。
- * [OUTPUT]: 提供原生卡片编辑界面。
+ * [INPUT]: 依赖卡片数据、填空语法、编辑组件和 Obsidian 插件服务。
+ * [OUTPUT]: 提供原生卡片编辑界面与草稿填空操作。
  * [POS]: 连接卡片内容编辑与手写评论，并提示已解除登记的来源。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,7 @@ import type { Card } from "../types";
 import { Notice } from "obsidian";
 import { el } from "../utils/dom";
 import { uid } from "../utils/id";
-import { renderMarkdown } from "../utils/markdown";
+import { nextClozeIndex, renderMarkdown, toggleNumberedCloze, togglePlainCloze } from "../utils/markdown";
 import { VoiceRecorder, saveVoiceBlob, chooseVoiceInput } from "../audio/voice";
 import { reviewDrawingInput } from "../review/drawing";
 import { orderedCommentKeys } from "./commentOrder";
@@ -33,10 +33,40 @@ function iconButton(label: string, icon: string): HTMLButtonElement {
   return button;
 }
 
+/** 仅修改编辑器草稿。保存和预览继续走文本框原有入口。 */
+export function editDraftCloze(input: HTMLTextAreaElement, nextIndex?: number): void {
+  const { value, selectionStart: start, selectionEnd: end } = input;
+  const answer = start === end ? "答案" : value.slice(start, end);
+  const source = value.slice(0, start) + answer + value.slice(end);
+  const answerEnd = start + answer.length;
+  try {
+    const updated = nextIndex === undefined
+      ? togglePlainCloze(source, start, answerEnd)
+      : toggleNumberedCloze(source, start, answerEnd, nextIndex);
+    if (updated.length > source.length) {
+      const offset = nextIndex === undefined ? 2 : `{{c${nextIndex}::`.length;
+      input.setRangeText(updated.slice(start, updated.length - (value.length - end)), start, end);
+      input.focus();
+      input.setSelectionRange(start + offset, answerEnd + offset);
+    } else {
+      if (start === end) throw new Error("请先选择完整挖空，避免嵌套或切断标记");
+      let prefix = 0;
+      while (prefix < start && updated[prefix] === source[prefix]) prefix++;
+      let suffix = 0;
+      while (suffix < source.length - answerEnd && updated[updated.length - 1 - suffix] === source[source.length - 1 - suffix]) suffix++;
+      input.setRangeText(updated.slice(prefix, updated.length - suffix), prefix, value.length - suffix, "select");
+      input.focus();
+    }
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  } catch (error) {
+    new Notice(error instanceof Error ? error.message : String(error));
+  }
+}
+
 /** Keeps editing operations on the same title/excerpt/note controls and save path. */
 export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   modal: HTMLElement; bg: HTMLElement; card: Card; title: HTMLInputElement; front: HTMLTextAreaElement;
-  back: HTMLTextAreaElement; save: HTMLButtonElement; tags: HTMLInputElement; onChanged?: () => void;
+  back: HTMLTextAreaElement; save: HTMLButtonElement; tags: HTMLInputElement; onChanged?: () => void; focusCloze?: boolean;
 }): { typography(): Card["typography"]; commentMedia(): Card["commentMedia"]; extendText(): Card["extendText"]; commentOrder(): Card["commentOrder"]; dispose(): void } {
   const { modal, bg, card, title, front, back, save, tags } = options;
   const titleLabel = title.parentElement;
@@ -62,7 +92,7 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   if (plugin.store.hasDetachedInternalSource(card)) sheet.append(el("div", { class: "ms-card-type", text: "来源缺失", "data-missing-source": card.id }));
   title.className = "ms-native-card-title"; title.placeholder = "卡片标题";title.style.textTransform=plugin.store.settings.cardTitleUppercase?"uppercase":"none";
   const composed=card.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed);
-  if(composed&&!front.value.trim())front.style.display="none";
+  if(composed&&!front.value.trim()&&!options.focusCloze)front.style.display="none";
   front.className = "ms-native-card-excerpt"; front.style.minHeight = "54px"; front.placeholder = "摘录";
   back.className = "ms-native-card-note"; back.style.minHeight = "180px"; back.placeholder = "添加评论";
   const textComment = el("div", { class: "ms-card-text-comment" }); textComment.append(back);
@@ -196,7 +226,33 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   const style = () => { for (const target of [sheet, title, front, back,...sourceTexts.map(item=>item.input), preview]) { target.style.fontFamily = family.value; target.style.fontSize = `${size.value}px`; } };
   family.addEventListener("change", () => { styleChanged = true; style(); }); size.addEventListener("change", () => { styleChanged = true; style(); }); style();
   let active: HTMLTextAreaElement = back, markdownMode = true, disposed = false, previewGeneration = 0;
-  for (const input of [front, back,...sourceTexts.map(item=>item.input)]) input.addEventListener("focus", () => { active = input; formatBar.hidden=editingComments||!!plugin.store.settings.hideKeyboardAccessoryBar; });
+  const applyCloze = (input: HTMLTextAreaElement, numbered: boolean) => {
+    editDraftCloze(input, numbered ? nextClozeIndex(front.value, back.value, ...sourceTexts.map(item => item.input.value)) : undefined);
+  };
+  const clozeButton = (label: string, text: string, numbered: boolean) => {
+    const shortcut = numbered ? "Shift+Alt+C" : "Shift+C";
+    const button = el("button", { type: "button", text, "aria-label": label,
+      "aria-keyshortcuts": `Meta+${shortcut} Control+${shortcut}`, title: `${label}（Cmd/Ctrl+${shortcut}）` });
+    button.addEventListener("mousedown", event => event.preventDefault());
+    button.addEventListener("click", () => {
+      if (markdownMode && (active === front || active === back)) applyCloze(active, numbered);
+    });
+    return button;
+  };
+  const cloze = clozeButton("挖空", "{{…}}", false);
+  const independentCloze = clozeButton("独立空", "c+", true);
+  for (const input of [front, back, ...sourceTexts.map(item => item.input)]) input.addEventListener("focus", () => {
+    active = input;
+    formatBar.hidden = editingComments || !!plugin.store.settings.hideKeyboardAccessoryBar;
+    cloze.hidden = independentCloze.hidden = input !== front && input !== back;
+  });
+  for (const input of [front, back]) input.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey) || !event.shiftKey ||
+        (event.key.toLowerCase() !== "c" && !(event.altKey && event.code === "KeyC"))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) applyCloze(input, event.altKey);
+  });
   const insert = (before: string, after = "", fallback = "") => {
     const start = active.selectionStart, end = active.selectionEnd, selected = active.value.slice(start,end) || fallback;
     active.setRangeText(before + selected + after, start, end, "select"); active.focus(); active.setSelectionRange(start + before.length, start + before.length + selected.length); active.dispatchEvent(new Event("input"));
@@ -211,7 +267,7 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   const colorInput = el("input", { type: "color", value: "#007aff", "aria-label": "选择文字颜色", style: "display:none" });
   color.addEventListener("mousedown", event => event.preventDefault()); color.addEventListener("click", () => colorInput.click());
   colorInput.addEventListener("input", () => insert(`<span style="color:${colorInput.value}">`, "</span>", "文字"));
-  formatBar.append(markdown, family, size, bold, italic, underline, highlight, color, colorInput);
+  formatBar.append(markdown, family, size, bold, italic, underline, highlight, color, colorInput, cloze, independentCloze);
   const togglePreview = async () => {
     markdownMode = !markdownMode; const generation = ++previewGeneration;
     sheet.hidden = !markdownMode; preview.hidden = markdownMode; markdown.setAttribute("aria-pressed", String(markdownMode));
@@ -302,6 +358,7 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
     });
   }; drag(handle,false); drag(resize,true);
   modal.append(top, sheet, preview, tools, advanced, handwriting, file, resize); bg.append(formatBar); sizeComment();
+  if (options.focusCloze) front.focus();
   return {
     extendText: () => card.extendText?.map(item=>({ ...item,text:sourceTexts.find(draft=>draft.noteId===item.noteId)?.input.value??item.text })),
     commentMedia: () => orderedCommentKeys(attached.map(item=>"media:"+item.id),commentOrder).map(key=>({...attached.find(item=>"media:"+item.id===key)!})),

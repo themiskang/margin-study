@@ -1,0 +1,122 @@
+/**
+ * [INPUT]: 依赖合成 Obsidian 宿主、内存 Store 和公开文档生成器。
+ * [OUTPUT]: 提供卡片列表、PDF 与 Word 阅读器和可读取的复习状态。
+ * [POS]: 为填空流程浏览器验收装配生产入口。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { TFile } from "obsidian";
+import { Store } from "__PROJECT__/src/model/store";
+import { openDetail, renderCardList } from "__PROJECT__/src/cards/cardView";
+import { questionsForCard } from "__PROJECT__/src/review/questions";
+import { renderQuestion } from "__PROJECT__/src/review/content";
+import { nextClozeIndex, toggleNumberedCloze } from "__PROJECT__/src/utils/markdown";
+import { ReaderView } from "__PROJECT__/src/pdf/readerView";
+import { WordReaderView } from "__PROJECT__/src/word/wordReader";
+import { fixtureDocx } from "__PROJECT__/scripts/verify/docx-fixture.mjs";
+
+Object.defineProperty(HTMLElement.prototype, "empty", { value() { this.replaceChildren(); }, configurable: true });
+const cards = document.querySelector<HTMLElement>("#cards")!;
+const fixtures = document.querySelector<HTMLElement>("#fixtures")!;
+const stamp = "2026-12-01T00:00:00Z";
+const pdfPath = "cloze.pdf", wordPath = "cloze.docx";
+const text = { pdf: "Alpha beta gamma delta", word: "Word reader selection text", annotation: "Unlinked Word annotation" };
+const files = new Map<string, { file: TFile; bytes: Uint8Array }>();
+const contents = new Map<string, string>();
+const app: any = {
+  vault: {
+    configDir: ".obsidian",
+    getFiles: () => [...files.values()].map(entry => entry.file),
+    getAbstractFileByPath: (path: string) => files.get(path)?.file ?? null,
+    readBinary: async (file: TFile) => files.get(file.path)!.bytes.slice().buffer,
+    adapter: {
+      exists: async (path: string) => contents.has(path), mkdir: async () => {},
+      read: async (path: string) => contents.get(path) ?? "[]",
+      write: async (path: string, value: string) => { contents.set(path, value); },
+      rename: async (from: string, to: string) => { contents.set(to, contents.get(from)!); contents.delete(from); },
+      remove: async (path: string) => { contents.delete(path); },
+    },
+  },
+  metadataCache: { getFirstLinkpathDest: () => null },
+  workspace: {
+    activeLeaf: null, getLeavesOfType: () => [], requestSaveLayout() {},
+    getMostRecentLeaf: () => app.workspace.activeLeaf,
+  },
+};
+let disk: any = {
+  cards: [], nodes: [], edges: [], srs: {}, reviewPending: [], reviewLogs: [],
+  settings: { autoCardOnHighlight: false, autoReview: false },
+  studySets: [{ id: "study", name: "合成学习集", docPaths: [pdfPath, wordPath], cardIds: [], createdAt: stamp }],
+  canvases: [{ id: "canvas", name: "合成脑图", studySetId: "study", createdAt: stamp }],
+  activeStudySetId: "study", activeCanvasId: "canvas",
+};
+const store = new Store({ app, loadData: async () => structuredClone(disk), saveData: async value => { disk = structuredClone(value); } } as any);
+const plugin: any = {
+  manifest: { id: "margin-study" }, app, store, viewEvents: {}, activeReader: null,
+  refreshMindmap() {}, refreshSidebar() {}, ensureSplitLayout: async () => {}, ensureMindMapOpen: async () => {},
+};
+let reader: ReaderView | WordReaderView | undefined;
+
+async function openReader(kind: "pdf" | "word") {
+  await reader?.onClose();
+  fixtures.replaceChildren();
+  cards.hidden = true;
+  const leaf: any = { app, view: null, updateHeader() {}, setViewState: async () => {} };
+  app.workspace.activeLeaf = leaf;
+  const view = kind === "pdf" ? new ReaderView(leaf, plugin) : new WordReaderView(leaf, plugin);
+  leaf.view = reader = view;
+  view.containerEl.style.cssText = "position:relative;width:960px;height:760px";
+  await view.onOpen();
+  await view.loadFileByPath(kind === "pdf" ? pdfPath : wordPath);
+  view.setAutomaticTextExcerpt(false);
+  if (view instanceof ReaderView) {
+    view.setScale(1);
+    await view.renderPage(1);
+  }
+}
+
+async function main() {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([560, 720]);
+  page.drawText(text.pdf, { x: 60, y: 640, size: 20, font: await pdf.embedFont(StandardFonts.Helvetica) });
+  const pdfBytes = await pdf.save();
+  const wordBytes = fixtureDocx("<p>" + text.word + "</p><p>" + text.annotation + "</p>");
+  files.set(pdfPath, { file: new TFile(pdfPath, pdfBytes.length), bytes: pdfBytes });
+  files.set(wordPath, { file: new TFile(wordPath, wordBytes.length), bytes: wordBytes });
+  await store.load();
+  renderCardList(cards, plugin);
+  (window as any).clozeFixture = {
+    text, nextClozeIndex, toggleNumberedCloze, openReader,
+    openExcerptDraft: () => openDetail(plugin, {
+      id: "excerpt-draft", docPath: "", type: "excerpt", front: "保留选区 其余原文",
+      links: [], tags: [], createdAt: stamp,
+    }),
+    enableAutoReview: () => {
+      store.createReviewDeck("填空回归", "study");
+      store.settings.autoReview = true;
+    },
+    undo: () => reader!.undoLastEdit(),
+    snapshot: async () => ({
+      cards: store.cards.map(card => ({
+        ...card, questions: questionsForCard(card).map(question => [question.kind, question.id.split("::").pop()]),
+      })),
+      annotations: reader ? await store.loadAnnotations(reader.getFilePath()!) : [],
+      libraryRevision: store.getLibraryHistoryState().revision,
+      due: store.reviewDecks.flatMap(deck => store.pendingQuestionsForDeck(deck.id)),
+    }),
+    renderFirstQuestion: async (id: string) => {
+      const card = store.getCard(id)!;
+      const target = document.createElement("div");
+      await renderQuestion(target, plugin, card, questionsForCard(card)[0], false);
+      return { text: target.textContent, masks: target.querySelectorAll(".ms-cloze").length };
+    },
+    uploadImage: () => {
+      const input = document.querySelector<HTMLInputElement>(".ms-native-card-editor input[type=file]")!;
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100"><rect width="240" height="100" fill="white"/></svg>'], "cloze.svg", { type: "image/svg+xml" }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change"));
+    },
+  };
+}
+void main().catch(error => { (window as any).fixtureError = String(error?.stack ?? error); });

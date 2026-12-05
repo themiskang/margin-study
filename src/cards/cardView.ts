@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Store、保存反馈、卡片编辑与删除确认和 Obsidian 宿主。
+ * [INPUT]: 依赖 Store、保存反馈、卡片编辑、填空语法、删除确认和 Obsidian 宿主。
  * [OUTPUT]: 提供卡片列表、卡片详情、删除入口和来源跳转。
  * [POS]: 卡片列表提示已解除登记的来源。详情将修改交给 Store，并显示桌面停写反馈。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -21,12 +21,12 @@ import { openOcclusionEditor } from "../review/occlusionEditor";
 import { mountTemplateControls } from "../review/templates";
 import { openVocabularyLookup } from "../vocabulary/view";
 import { enrollCardsForReview, openReviewDecks, registerReviewCardEditor } from "../review/decks";
-import { renderMarkdown, parseCloze, hasCloze, clozeHint } from "../utils/markdown";
+import { renderMarkdown, parseCloze, hasCloze, clozeHint, nextClozeIndex } from "../utils/markdown";
 import { ReaderView, VIEW_TYPE_READER } from "../pdf/readerView";
 import { notebookMeta } from "../annot/documentNotebooks";
 import { VIEW_TYPE_WORD } from "../word/wordReader";
 import { reviewQuestionEditor } from "../review/questionEditor";
-import { mountNativeCardEditor } from "./nativeEditor";
+import { editDraftCloze, mountNativeCardEditor } from "./nativeEditor";
 import { displayedExcerptBlocks } from "./excerptBlocks";
 import type { ExcerptBlock } from "../types";
 import { CARD_COLORS } from "../model/cardColors";
@@ -128,7 +128,7 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
   reviewBtn.addEventListener("click", () => startReview(plugin, { cardIds: selected.size ? [...selected] : filtered().map((card) => card.id), wrong: wrongOnly }));
   const create = el("button", { class: "ms-btn", text: "新建闪卡" });
   create.addEventListener("click", () => {
-    const card: Card = { id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, docPath: plugin.activeReader?.getFilePath() ?? "", type: "flashcard", front: "", back: "", reviewQuestion: { mode: "title" }, links: [], tags: [], createdAt: new Date().toISOString() };
+    const card: Card = { id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, docPath: plugin.activeReader?.getFilePath() ?? "", type: "flashcard", front: "", back: "", links: [], tags: [], createdAt: new Date().toISOString() };
     openDetail(plugin, card, () => { count.textContent = `${plugin.store.cardsForStudySet().length} 张`; draw(); });
   });
   const vocabulary = el("button", { class: "ms-btn", text: "外刊生词" });
@@ -454,7 +454,7 @@ export function openCardManager(plugin: MarginStudyPlugin): void {
   modal.append(wrap);
 }
 
-export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: () => void): void {
+export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: () => void, options?: { focusCloze?: boolean }): void {
   let nativeEditor: ReturnType<typeof mountNativeCardEditor> | undefined;
   const { modal, bg, close } = createModal("卡片详情", () => { stopCardSpeech(); nativeEditor?.dispose(); });
   let templateId = card.templateId;
@@ -466,8 +466,9 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   const titleInput = el("input", { class: "ms-search", type: "text", "aria-label": "卡片标题", "data-card-part": "title" }) as HTMLInputElement;
   titleInput.value = card.title ?? ""; titleLabel.append(titleInput); modal.append(titleLabel);
   const savedClozeAction = (input: HTMLTextAreaElement, part: "excerpt" | "note", sync: () => void): HTMLElement => {
-    const button = el("button", { class: "ms-btn", text: "挖空/取消挖空", "data-cloze-part": part,
-      "aria-label": `${part === "excerpt" ? "正面" : "答案"}选中文字挖空或取消挖空`, title: "选中文字后操作；仅对已经保存的内容生效" }) as HTMLButtonElement;
+    const label = part === "excerpt" ? "正面" : "答案";
+    const button = el("button", { class: "ms-btn", text: `${label}挖空/取消`, "data-cloze-part": part,
+      "aria-label": `${label}选中文字挖空或取消挖空`, title: "选中文字后操作；仅对已经保存的内容生效" }) as HTMLButtonElement;
     // Formatting controls keep the textarea selection when the button is pressed.
     button.addEventListener("mousedown", event => event.preventDefault());
     button.addEventListener("click", () => {
@@ -630,27 +631,31 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   drawKw();
   modal.append(kwChips);
 
-  // Plain cloze plus independently scheduled cN questions are both supported.
-  if (card.type === "flashcard") {
-    const clozeRow = el("div", { class: "ms-cloze-row", style: "margin-top:6px" });
-    const templates: { label: string; code: string }[] = [
-      { label: "文本挖空", code: "{{答案}}" },
-      { label: "独立填空", code: "{{c1::答案}}" },
-      { label: "两个独立填空", code: "{{c1::A}} 与 {{c2::B}}" },
-      { label: "选择", code: "下列关于___的说法，{{c1::正确}}的是" },
-      { label: "判断", code: "{{c1::应当}} 由甲承担责任" },
-    ];
-    for (const t of templates) {
-      const b = el("button", { class: "ms-btn ms-cloze-tpl", text: t.label });
-      b.addEventListener("click", () => {
-        front.value = (front.value ? front.value + " " : "") + t.code;
-        syncFront();
-        new Notice("已插入填空模板：" + t.label);
-      });
-      clozeRow.append(b);
-    }
-    modal.append(el("div", { class: "ms-field-label", text: "填空卡模板" }), clozeRow);
+  // 有选区时保留原文，只套用模板的填空类型。
+  const clozeRow = el("div", { class: "ms-cloze-row", style: "margin-top:6px" });
+  const templates = [
+    { label: "文本挖空", code: "{{答案}}" },
+    { label: "独立填空", code: "{{c1::答案}}" },
+    { label: "两个独立填空", code: "{{c1::A}} 与 {{c2::B}}" },
+    { label: "选择", code: "下列关于___的说法，{{c1::正确}}的是" },
+    { label: "判断", code: "{{c1::应当}} 由甲承担责任" },
+  ];
+  for (const { label, code } of templates) {
+    const button = el("button", { type: "button", class: "ms-btn ms-cloze-tpl", text: label });
+    button.addEventListener("mousedown", event => event.preventDefault());
+    button.addEventListener("click", () => {
+      let index = nextClozeIndex(front.value, back.value, ...(card.extendText ?? []).map(item => item.text));
+      if (front.selectionStart !== front.selectionEnd) {
+        editDraftCloze(front, code.includes("{{c1::") ? index : undefined);
+        return;
+      }
+      front.value += (front.value ? " " : "") + code.replace(/\{\{c[12]::/g, () => `{{c${index++}::`);
+      front.dispatchEvent(new Event("input", { bubbles: true }));
+      new Notice("已插入填空模板：" + label);
+    });
+    clozeRow.append(button);
   }
+  modal.append(el("div", { class: "ms-field-label", text: "填空卡模板" }), clozeRow);
 
   mountTemplateControls(modal, plugin, card, front, back, () => {
     front.dispatchEvent(new Event("input")); back?.dispatchEvent(new Event("input"));
@@ -803,7 +808,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
       linksEl
     );
   }
-  nativeEditor = mountNativeCardEditor(plugin, { modal, bg, card, title: titleInput, front, back: back!, save, tags: tagsInput, onChanged });
+  nativeEditor = mountNativeCardEditor(plugin, { modal, bg, card, title: titleInput, front, back: back!, save, tags: tagsInput, onChanged, focusCloze: options?.focusCloze });
 }
 
 function openQuestionRulePicker(plugin: MarginStudyPlugin, ids: string[], onChanged: () => void): void {

@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 Obsidian Markdown 渲染器与卡片文本。
+ * [OUTPUT]: 提供 Markdown 渲染、填空解析与选区编辑。
+ * [POS]: 卡片编辑、复习与导出共用填空语法。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { MarkdownRenderer, Component, App } from "obsidian";
 
 /** 用 Obsidian 原生渲染器把 Markdown 渲染进 el（支持标题/列表/加粗/代码/公式） */
@@ -17,23 +23,29 @@ export interface ClozeToken {
   index?: number;
   hint?: string;
 }
+
+function clozeBounds(src: string, open: number) {
+  const numbered = /^c([1-9]\d*)::/.exec(src.slice(open + 2));
+  const start = open + 2 + (numbered?.[0].length ?? 0);
+  let end = start;
+  let braces = 0;
+  let divider = -1;
+  for (; end < src.length; end++) {
+    if (braces === 0 && src.startsWith("}}", end)) break;
+    if (numbered && braces === 0 && divider < 0 && src.startsWith("::", end)) divider = end;
+    if (src[end] === "{") braces++;
+    else if (src[end] === "}" && braces > 0) braces--;
+  }
+  return { numbered, start, end, divider };
+}
+
 export function parseCloze(src: string): ClozeToken[] {
   const tokens: ClozeToken[] = [];
   const re = /\{\{/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(src))) {
-    const numbered = /^c([1-9]\d*)::/.exec(src.slice(re.lastIndex));
-    const start = re.lastIndex + (numbered?.[0].length ?? 0);
-    let end = start;
-    let braces = 0;
-    let divider = -1;
-    for (; end < src.length; end++) {
-      if (braces === 0 && src.slice(end, end + 2) === "}}") break;
-      if (numbered && braces === 0 && divider < 0 && src.slice(end, end + 2) === "::") divider = end;
-      if (src[end] === "{") braces++;
-      else if (src[end] === "}" && braces > 0) braces--;
-    }
+    const { numbered, start, end, divider } = clozeBounds(src, m.index);
     if (end >= src.length) break;
     // Invalid numbered syntax is ordinary text, never silently question 0.
     if ((!numbered && /^c(?:\d*|-\d+)::/.test(src.slice(re.lastIndex))) || end === start) {
@@ -66,6 +78,49 @@ export function clozeForQuestion(src: string, index: number, revealed = false): 
 export function clozeIndices(...sources: string[]): number[] {
   return [...new Set(sources.flatMap((src) => parseCloze(src)
     .filter((token) => token.type === "cloze").map((token) => token.index!)))].sort((a, b) => a - b);
+}
+
+/** 正面与答案共用编号，新增题目排在当前最大编号之后。 */
+export function nextClozeIndex(...sources: string[]): number {
+  const indices = clozeIndices(...sources);
+  return (indices[indices.length - 1] ?? 0) + 1;
+}
+
+export function toggleNumberedCloze(src: string, start: number, end: number, nextIndex: number): string {
+  const splitsSurrogate = (index: number) => /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(src.slice(index - 1, index + 1));
+  if (![start, end].every(Number.isInteger) || start < 0 || end > src.length || start >= end || splitsSurrogate(start) || splitsSurrogate(end)) {
+    throw new Error("请选择完整的文本范围");
+  }
+  const selected = src.slice(start, end);
+  if (!selected.trim()) throw new Error("空白不能用作挖空答案");
+  const markerError = "请先选择完整挖空，避免嵌套或切断标记";
+  const markers = /\{\{|\}\}/g;
+  for (let marker = markers.exec(src); marker && marker.index < end; marker = markers.exec(src)) {
+    const open = marker.index;
+    if (marker[0] === "}}") {
+      if (markers.lastIndex > start) throw new Error(markerError);
+      continue;
+    }
+    const bounds = clozeBounds(src, open);
+    if (bounds.end === src.length) throw new Error(markerError);
+    const close = bounds.end + 2;
+    markers.lastIndex = close;
+    if (close <= start) continue;
+    const answerEnd = bounds.divider < 0 ? bounds.end : bounds.divider;
+    const answer = src.slice(bounds.start, answerEnd);
+    const whole = start === open && end === close;
+    const inner = start === bounds.start && end === answerEnd;
+    if (!bounds.numbered || !(whole || inner) || src.slice(bounds.start, bounds.end).includes("{{")) {
+      throw new Error(markerError);
+    }
+    if (!answer.trim()) throw new Error("空白不能用作挖空答案");
+    return src.slice(0, open) + answer + src.slice(close);
+  }
+  if (!Number.isSafeInteger(nextIndex) || nextIndex < 1) throw new Error("挖空编号超出可用范围");
+  const wrapped = `{{c${nextIndex}::${selected}}}`;
+  const { divider, end: close } = clozeBounds(wrapped, 0);
+  if (divider >= 0 || close !== wrapped.length - 2 || src[start - 1] === "{") throw new Error(markerError);
+  return src.slice(0, start) + wrapped + src.slice(end);
 }
 
 /** Export conversion does not mutate the stored text. */
