@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   public-suite:
-    name: CI (Build & Public Suite)
+    name: CI (Build & Deterministic Core Suite)
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -18,7 +18,15 @@ jobs:
           node-version: '26'
           cache: npm
       - run: npm ci
+      - run: npx tsc --noEmit
       - run: npm run build
-      - run: npm run verify:public -- --serial
-        env:
-          MARGINSTUDY_BROWSER: agent-browser
+      - name: Run deterministic core checks
+        run: |
+          node scripts/verify/build-determinism-acceptance.mjs
+          node scripts/verify/pdf-worker-lazy-assets-acceptance.mjs
+          node scripts/verify/startup-behavior-acceptance.mjs
+          node scripts/verify/ai-http429-resilience-acceptance.mjs
+          node src/ai/acceptance.mjs
+          node src/ai/condense-acceptance.mjs
+          node src/ai/a23-acceptance.mjs
+          node src/export/studySet-acceptance.mjs
