@@ -19,6 +19,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node scripts/verify.mjs --public --serial
+      - run: npm run verify:public -- --serial
         env:
           MARGINSTUDY_BROWSER: agent-browser
