@@ -21,7 +21,10 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm run build
       - name: Run deterministic core checks
+        env:
+          MARGINSTUDY_BROWSER: agent-browser
         run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
           node scripts/verify/pdf-worker-lazy-assets-acceptance.mjs
           node scripts/verify/startup-behavior-acceptance.mjs
           node scripts/verify/ai-http429-resilience-acceptance.mjs
