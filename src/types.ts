@@ -317,7 +317,7 @@ export interface StudySet {
   category?: string;
   fixedViews?: FixedMindmapView[];
   /** 摘录去向；缺少 mode 的旧数据按 fixed 处理。 */
-  excerptDestination?: { mode?: "default" | "mindmap" | "free" | "document" | "contents" | "selection" | "fixed"; canvasId?: string; nodeId?: string };
+  excerptDestination?: { mode?: "default" | "mindmap" | "free" | "document" | "contents" | "selection" | "fixed" | "parent"; canvasId?: string; nodeId?: string };
   /** Absent in legacy data. Merely reading defaults never writes a migration. */
   scene?: StudySceneSelection;
   recallSettings?: { options: Record<RecallOptionKey, boolean>; coverAll: boolean; hintLanguage: "auto" | "zh" | "en"; mode?: "in-place" | "layered" };

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏提供内容净空。libraryTree 提供资料库目录树与筛选。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。脑图提供摘录父节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 导出学习集工作区视图、视图类型、自由摘录锚点和脑图节点的实时尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡和连线设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -33,7 +33,8 @@ import { WordReaderView } from "../word/wordReader";
 import { DocumentReaderView } from "../documents/documentReader";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
 import { isStudyDocumentPath } from "../documents/formats";
-import { MindmapRenderer } from "../mindmap/mindmapRenderer";
+import { MindmapRenderer, openMindmapNodePicker } from "../mindmap/mindmapRenderer";
+import { nodeContent } from "../study/nodeContent";
 import type { NodeBounds } from "../mindmap/nodePlacement";
 import { jumpToCardSource, openDetail, renderCardList, startReview } from "../cards/cardView";
 import { openReviewDeckBrowser, openReviewDecks } from "../review/decks";
@@ -965,7 +966,7 @@ export class StudyWorkspaceView extends ItemView {
       this.undoButton=null;
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
-      const label=destination?.mode==="free"?"自由摘录（不自动连线）":destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
+      const label=destination?.mode==="parent"?this.excerptDestinationFeedback(activeSet):destination?.mode==="free"?"自由摘录（不自动连线）":destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
       const button=el("button",{type:"button",class:"ms-excerpt-destination clickable-icon","aria-label":"摘录落点："+label,title:label});
       setNativeIcon(button,"crosshair");
       button.addEventListener("click",()=>this.openExcerptDestinationMenu(button));
@@ -1028,7 +1029,9 @@ export class StudyWorkspaceView extends ItemView {
   }
   private currentToolbarSignature():string {
     const store=this.plugin.store;
-    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
+    const activeSet = store.studySets.find(set => set.id === store.activeStudySetId);
+    const parentFeedback = activeSet?.excerptDestination?.mode === "parent" ? this.excerptDestinationFeedback(activeSet) : "";
+    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),parentFeedback,store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
   }
   /** 跟随摘录去向时的“跟着选中”定位；未选中时由调用方回退到当前画面。 */
   public isMindmapVisible(): boolean { return this.state.mindmap; }
@@ -1271,6 +1274,13 @@ export class StudyWorkspaceView extends ItemView {
     if (store.isFreeExcerptMode?.(set.id)) return mode === "default" ? "跟随默认 · 自由摘录，不自动连线" : "自由摘录 · 不自动连线";
     if (mode === "selection") return "跟着选中 · 自动连线，未选中时连到文档根节点";
     if (mode === "contents") return "跟着目录 · 自动连线，无对应章节时连到文档根节点";
+    if (mode === "parent") {
+      const target = destination?.nodeId && destination.canvasId === store.activeCanvasId
+        ? store.getNode(destination.nodeId) : undefined;
+      return target && target.canvasId === store.activeCanvasId
+        ? `固定父节点 · 连到「${nodeContent(store, target).title || "未命名节点"}」下`
+        : "固定父节点不可用 · 自动连到文档根节点";
+    }
     if (mode === "fixed" && destination?.nodeId && destination.canvasId === store.activeCanvasId) {
       const pinned = store.getNode(destination.nodeId);
       if (pinned && pinned.canvasId === store.activeCanvasId) {
@@ -1287,6 +1297,7 @@ export class StudyWorkspaceView extends ItemView {
     const reader = this.reader instanceof ReaderView ? this.reader : null;
     const outline = reader ? await reader.getEditableOutline() : this.plugin.store.getDocMeta(this.state.activePath ?? "").documentOutline ?? [];
     const selected = this.renderer?.selectedViewNode();
+    const canvasId = store.activeCanvasId;
     const setDestination = (excerptDestination: StudySet["excerptDestination"]) => {
       store.updateStudySet(set.id, { excerptDestination });
       this.drawToolbar();
@@ -1316,6 +1327,22 @@ export class StudyWorkspaceView extends ItemView {
     menu.addItem(item => item.setTitle(selected?.cardId ? `固定到「${selected.title}」` : "固定到一张卡，先在脑图上选中一张卡").setChecked(mode === "fixed").setDisabled(!selected?.cardId || selected.canvasId !== store.activeCanvasId).onClick(() => {
       if (!selected?.cardId || selected.canvasId !== store.activeCanvasId) return;
       setDestination({ mode: "fixed", canvasId: selected.canvasId!, nodeId: selected.id });
+    }));
+    const setParent = (nodeId: string | null) => {
+      const node = nodeId && store.getNode(nodeId);
+      if (!node || !canvasId || node.canvasId !== canvasId || store.activeCanvasId !== canvasId || store.activeStudySetId !== set.id) return;
+      setDestination({ mode: "parent", canvasId, nodeId: node.id });
+    };
+    const selectedParent = selected && selected.canvasId === canvasId ? selected : undefined;
+    menu.addItem(item => item.setTitle(selectedParent
+      ? `固定为父节点「${nodeContent(store, selectedParent).title || "未命名节点"}」（新摘录挂在其下）`
+      : "固定为父节点，先在脑图上选中一个节点")
+      .setChecked(mode === "parent" && !!selectedParent && destination?.nodeId === selectedParent.id && destination.canvasId === canvasId)
+      .setDisabled(!selectedParent || !canvasId)
+      .onClick(() => { if (selectedParent) setParent(selectedParent.id); }));
+    menu.addItem(item => item.setTitle("选择节点作为摘录父节点…").setDisabled(!canvasId).onClick(() => {
+      if (!canvasId || store.activeCanvasId !== canvasId || store.activeStudySetId !== set.id) return;
+      openMindmapNodePicker(store, "选择节点作为摘录父节点", store.nodes.filter(node => node.canvasId === canvasId), setParent);
     }));
     const box = anchor.getBoundingClientRect(); menu.showAtPosition({ x: box.left, y: box.bottom });
   }

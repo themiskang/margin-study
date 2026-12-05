@@ -64,7 +64,7 @@ const LOCAL_HEARTBEAT_LIMIT = 10;
 export const EDGE_LINE_STYLES = ["solid", "dashed", "dotted"] as const;
 export const EDGE_ARROWS = ["none", "end", "start", "both"] as const;
 export const EDGE_PORTS = ["auto", "top", "right", "bottom", "left"] as const;
-const EXCERPT_DESTINATION_MODES = ["default", "mindmap", "free", "document", "contents", "selection", "fixed"] as const;
+const EXCERPT_DESTINATION_MODES = ["default", "mindmap", "free", "document", "contents", "selection", "fixed", "parent"] as const;
 const EDGE_STYLE_KEYS = ["color", "lineStyle", "width", "arrow", "fromPort", "toPort"] as const;
 type ParentEdge = NonNullable<MindNode["parentEdge"]>;
 

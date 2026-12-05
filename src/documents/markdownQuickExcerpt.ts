@@ -7,7 +7,7 @@
 import { Notice, TFile } from "obsidian";
 import type { MarkdownView, View } from "obsidian";
 import type MarginStudyPlugin from "../main";
-import { connectedExcerptPlacement, insertExcerptNode } from "../annot/baseController";
+import { connectedExcerptPlacement, insertExcerptNode, placeExcerptChild } from "../annot/baseController";
 import { placeNode } from "../mindmap/nodePlacement";
 import { showExcerptNotice } from "../study/excerptNotice";
 import { todayStr } from "../srs";
@@ -111,11 +111,15 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
         store, destination, canvasId, card, selected?.parentId, ensureRoot, node => store.addNode(place(node)),
       );
       const position = free ? studyWorkspace?.freeExcerptAnchor() : placement?.pinned ?? selected;
-      insertExcerptNode(store, place({
+      const node: MindNode = {
         id: uid("node"), parentId: placement?.parentId ?? null, title: text.slice(0, 60), cardId: card.id,
         docPath: file.path, canvasId, collapsed: false,
         x: position?.x ?? (free ? 40 : 320), y: placement?.pinned ? placement.pinned.y + 150 : position?.y ?? 40,
-      }), placement?.pinned);
+      };
+      const positioned = placement?.parentAnchor
+        ? placeExcerptChild(store, node, placement.parentAnchor, studyWorkspace?.getMindmapNodeBounds(canvasId))
+        : place(node);
+      insertExcerptNode(store, positioned, placement?.pinned);
     });
   } catch (error) {
     new Notice("摘录失败：" + String(error));

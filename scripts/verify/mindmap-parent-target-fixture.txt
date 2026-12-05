@@ -1,0 +1,390 @@
+/**
+ * [INPUT]: Store、学习工作区、生产脑图、合成 PDF 和 DOCX。
+ * [OUTPUT]: 节点菜单、搜索、事务、持久化、摘录来源与零重叠断言。
+ * [POS]: 通过合成 Obsidian 宿主运行生产界面和阅读器。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { TFile, notices } from "obsidian";
+import { PDFDocument } from "pdf-lib";
+import { Store } from "__PROJECT__/src/model/store";
+import { StudyWorkspaceView } from "__PROJECT__/src/workspace/studyWorkspace";
+import { excerptMarkdownSelection } from "__PROJECT__/src/documents/markdownQuickExcerpt";
+import { fixtureDocx } from "__PROJECT__/scripts/verify/docx-fixture.mjs";
+import type { MindNode } from "__PROJECT__/src/types";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const report = window as any;
+const results: { name: string; passed: boolean; detail: string }[] = [];
+report.results = results;
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+const follow = ".ms-workspace-follow-selection";
+const menu = "#test-menu";
+const modal = ".ms-modal";
+const editParent = "指定 / 更改父节点…";
+const pdfPath = "Parent.pdf";
+const wordPath = "Parent.docx";
+const markdown = new TFile("Parent.md");
+const wordText = "这段 Word 摘录应该连到固定父节点";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}：实得 ${JSON.stringify(actual)}，预期 ${JSON.stringify(expected)}`);
+}
+
+function element<T extends HTMLElement = HTMLElement>(selector: string): T {
+  const target = document.querySelector<T>(selector);
+  assert(target, `找不到 ${selector}`);
+  return target;
+}
+
+function click(label: string, scope: string): void {
+  const button = [...element(scope).querySelectorAll("button")]
+    .find(item => (item.getAttribute("aria-label") ?? item.textContent) === label);
+  assert(button && !button.disabled && button.checkVisibility(), `「${label}」不可用`);
+  button.click();
+}
+
+const nodeElement = (id: string) => element(`.ms-node[data-id="${id}"]`);
+const context = (id: string) => nodeElement(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+const select = (id: string, ctrlKey = false) => nodeElement(id).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey }));
+const editFromContext = (id: string) => { context(id); click(editParent, menu); };
+const rows = () => [...element(modal).querySelectorAll(".ms-native-menu-row")].map(row => row.textContent);
+const snapshot = (store: Store) => structuredClone({ nodes: store.nodes, edges: store.edges });
+const history = (store: Store) => store.getLibraryHistoryState().revision;
+
+function filter(text: string): void {
+  const search = element<HTMLInputElement>(`${modal} .ms-search`);
+  assert(document.activeElement === search, "选择器打开后应聚焦搜索框");
+  search.value = text;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function assertConnection(store: Store, id: string, parent: string): void {
+  equal(store.getNode(id)?.parentId, parent, `${id} 的父节点`);
+  const edge = document.querySelector(`path[data-branch-node="${id}"]`);
+  assert(edge?.getAttribute("d"), `${id} 缺少已定位的 SVG 结构线`);
+}
+
+function assertNoOverlap(): void {
+  const nodes = [...document.querySelectorAll<HTMLElement>(".ms-node[data-id]")];
+  const rects = nodes.map(node => ({ id: node.dataset.id, rect: node.getBoundingClientRect() }));
+  for (const [index, { id, rect: a }] of rects.entries()) {
+    assert(a.width > 0 && a.height > 0, `${id} 没有可测量的矩形`);
+    for (const { id: other, rect: b } of rects.slice(index + 1)) {
+      assert(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${id} 与 ${other} 重叠`);
+    }
+  }
+}
+
+async function undo(store: Store, before: ReturnType<typeof snapshot>, revision: number): Promise<void> {
+  equal(history(store), revision + 1, "编辑只产生一笔撤销");
+  element(".ms-study-workspace").dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+  await frame();
+  equal(snapshot(store), before, "一次撤销恢复全部节点、坐标、顺序和连线");
+}
+
+async function boot() {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([360, 480]);
+  page.drawRectangle({ x: 48, y: 100, width: 220, height: 310 });
+  const bytes = new Map<string, Uint8Array>([
+    [pdfPath, await pdf.save()], [wordPath, fixtureDocx(`<p>${wordText}</p>`)],
+  ]);
+  const files = [...bytes].map(([path, content]) => new TFile(path, content.byteLength)).concat(markdown);
+  const disk = new Map<string, string | ArrayBuffer>();
+  let saved: unknown = { settings: { backupEnabled: false } };
+  let writes = 0;
+  const app: any = {
+    vault: {
+      configDir: ".obsidian", getFiles: () => files,
+      getAbstractFileByPath: (path: string) => files.find(file => file.path === path) ?? null,
+      readBinary: async (file: TFile) => bytes.get(file.path)!.slice().buffer,
+      read: async () => "# Markdown\nMarkdown 选区摘录",
+      on: () => ({ off() {} }),
+      adapter: {
+        exists: async (path: string) => disk.has(path), read: async (path: string) => disk.get(path),
+        write: async (path: string, value: string) => disk.set(path, value),
+        writeBinary: async (path: string, value: ArrayBuffer) => disk.set(path, value.slice(0)),
+        rename: async (from: string, to: string) => { disk.set(to, disk.get(from)!); disk.delete(from); },
+        remove: async (path: string) => disk.delete(path), mkdir: async () => {},
+      },
+    },
+    workspace: {
+      activeLeaf: null, getMostRecentLeaf: () => app.workspace.activeLeaf,
+      on: () => ({ off() {} }), onLayoutReady: (callback: () => void) => callback(), requestSaveLayout() {},
+    },
+  };
+  const storage = {
+    app, loadData: async () => structuredClone(saved),
+    saveData: async (value: unknown) => { saved = structuredClone(value); writes++; },
+  };
+  const store = new Store(storage as any);
+  await store.load();
+  const set = store.createStudySet("父节点测试", files.map(file => file.path));
+  store.setStudyInterface(set.id, "scenes");
+  const canvasId = store.activeCanvasId!;
+  const otherCanvas = store.createCanvas(set.id, "其他画布");
+  const add = (id: string, title: string, parentId: string | null, x: number, y: number, patch: Partial<MindNode> = {}) =>
+    store.addNode({ id, canvasId, title, parentId, x, y, collapsed: false, ...patch });
+  add("root", "文档根", null, 40, 40, { docPath: pdfPath });
+  add("topic", "Topic", "root", 330, 40);
+  add("obstacle", "避让障碍", "topic", 620, 40);
+  add("free", "游离节点", null, 40, 230);
+  add("leaf", "游离后代", "free", 330, 230);
+  add("child", "现有子节点", "leaf", 620, 230, { parentEdge: { label: "原连线" } });
+  add("other", "外部画布节点", null, 40, 40, { canvasId: otherCanvas.id });
+  const leaf: any = { app, updateHeader() {}, getRoot: () => ({}) };
+  app.workspace.activeLeaf = leaf;
+  const plugin: any = {
+    app, store, viewEvents: {}, manifest: { id: "margin-study" }, activeReader: null,
+    refreshMindmap() { view.refresh(); }, refreshSidebar() { view.refresh(); },
+    ensureSplitLayout: async () => {}, openDocument: (doc: TFile) => view.openFile(doc),
+  };
+  const view = new StudyWorkspaceView(leaf, plugin);
+  view.containerEl.style.height = "100%";
+  leaf.view = view;
+  plugin.studyWorkspace = view;
+  view.load();
+  await view.onOpen();
+  await frame();
+  return { store, view, plugin, set, canvasId, files, storage, writes: () => writes };
+}
+
+type Fixture = Awaited<ReturnType<typeof boot>>;
+
+async function pickDestination(label: string): Promise<void> {
+  element(follow).click();
+  await frame();
+  click(label, menu);
+  await frame();
+}
+
+async function check(name: string, run: () => Promise<string>): Promise<void> {
+  try { results.push({ name, passed: true, detail: await run() }); }
+  catch (error) { results.push({ name, passed: false, detail: String((error as Error).stack ?? error) }); }
+}
+
+async function checkReparent({ store }: Fixture): Promise<string> {
+  const before = snapshot(store);
+  let revision = history(store);
+  context("free");
+  equal([...element(menu).querySelectorAll("button")].slice(0, 4).map(button => button.textContent),
+    ["编辑卡片 / 批注", "节点评论", "仅从脑图移除", "删除卡片（含脑图引用）"], "原右键前四项");
+  click(editParent, menu);
+  assert(rows().includes("Topic") && rows().includes("设为根节点（无父节点）"), "缺少目标或根节点选项");
+  assert(["游离节点", "游离后代", "现有子节点", "外部画布节点"].every(label => !rows().includes(label)), "出现自身、后代或跨画布节点");
+  filter("tOp");
+  equal(rows(), ["设为根节点（无父节点）", "Topic"], "按关键字筛选");
+  click("Topic", modal);
+  await frame();
+  assertConnection(store, "free", "topic");
+  assertConnection(store, "leaf", "free");
+  assertConnection(store, "child", "leaf");
+  assertNoOverlap();
+  await undo(store, before, revision);
+
+  revision = history(store);
+  editFromContext("child");
+  filter("TOPIC");
+  click("Topic", modal);
+  await frame();
+  assertConnection(store, "child", "topic");
+  assertNoOverlap();
+  await undo(store, before, revision);
+
+  revision = history(store);
+  editFromContext("child");
+  filter("无匹配");
+  equal(rows(), ["设为根节点（无父节点）"], "根节点操作独立于搜索");
+  click("设为根节点（无父节点）", modal);
+  await frame();
+  equal(store.getNode("child")?.parentId, null, "切断父节点");
+  assert(!document.querySelector('[data-branch-node="child"]'), "根节点残留结构线");
+  assertNoOverlap();
+  await undo(store, before, revision);
+  return "游离节点与子节点改挂、搜索、防循环、跨画布排除、独立成根、零重叠和单次撤销";
+}
+
+async function checkBatch({ store }: Fixture): Promise<string> {
+  const before = snapshot(store);
+  const bars = ".ms-node-toolbar";
+  for (const open of [() => editFromContext("child"), () => {
+    click("更多", bars); click("更多操作…", menu); click(editParent, menu);
+  }]) {
+    select("free"); select("child", true);
+    const revision = history(store);
+    open();
+    assert(["游离节点", "游离后代", "现有子节点"].every(label => !rows().includes(label)), "多选候选包含选中树");
+    filter("topic");
+    click("Topic", modal);
+    await frame();
+    assertConnection(store, "free", "topic");
+    assertConnection(store, "child", "topic");
+    assertConnection(store, "leaf", "free");
+    assertNoOverlap();
+    await undo(store, before, revision);
+  }
+  return "右键与浮动栏均可把父代、后代一次挂到同一个父节点，分别撤销恢复";
+}
+
+async function checkDestinations({ store, set, canvasId, storage, writes }: Fixture): Promise<string> {
+  const expected = { mode: "parent", canvasId, nodeId: "topic" };
+  const current = () => store.studySets.find(item => item.id === set.id)?.excerptDestination;
+  assert(!store.getNode("topic")?.cardId, "Topic 必须为手动节点");
+  select("topic");
+  context("topic"); click("设为摘录父节点", menu);
+  equal(current(), expected, "右键固定手动节点");
+  context("topic"); click("取消摘录父节点", menu);
+  equal(current(), undefined, "右键取消");
+  click("更多", ".ms-node-toolbar"); click("更多操作…", menu); click("设为摘录父节点", menu);
+  equal(current(), expected, "浮动栏固定手动节点");
+  click("更多", ".ms-node-toolbar"); click("更多操作…", menu); click("取消摘录父节点", menu);
+  equal(current(), undefined, "浮动栏取消");
+
+  await pickDestination("固定为父节点「Topic」（新摘录挂在其下）");
+  equal(current(), expected, "顶栏固定选中节点");
+  await pickDestination("后续摘录 · 跟随默认");
+  await pickDestination("选择节点作为摘录父节点…");
+  filter("文档根");
+  click("文档根", modal);
+  equal(current()?.nodeId, "root", "顶栏选择器固定根节点");
+  await pickDestination("选择节点作为摘录父节点…");
+  filter("topic");
+  click("Topic", modal);
+  await frame();
+  const button = element(follow);
+  equal([button.textContent, button.getAttribute("aria-label")], ["跟着选中", "跟着选中"], "顶栏原标签");
+  equal(button.title, "固定父节点 · 连到「Topic」下", "顶栏悬停反馈");
+  equal(element(".ms-excerpt-destination").getAttribute("aria-label"), "摘录落点：固定父节点 · 连到「Topic」下", "摘录落点 aria-label");
+  await store.flush();
+  const before = writes();
+  const reloaded = new Store(storage as any);
+  await reloaded.load();
+  await reloaded.flush();
+  equal(reloaded.studySets.find(item => item.id === set.id)?.excerptDestination, expected, "重开 Store 的落点");
+  assert(!reloaded.isFreeExcerptMode(set.id), "固定父节点走有结构线的摘录模式");
+  equal(writes(), before, "重开不写主库");
+  return "右键、浮动栏和顶栏入口完整，重开保留父节点，主库零写入";
+}
+
+async function checkExcerptPaths({ store, view, plugin, files }: Fixture): Promise<string> {
+  const pdfFile = files.find(file => file.path === pdfPath)!;
+  const reader: any = await view.openFile(pdfFile);
+  await reader.renderPage(1);
+  await frame();
+  store.settings.autoNodeOnCard = false;
+  store.settings.autoCardOnRegion = true;
+  const pdfNodes: MindNode[] = [];
+  const page = reader.getPageRecord(1);
+  const bounds = page.canvas.getBoundingClientRect();
+  assert(bounds.width > 0 && page.canvas.width > 0, "真实 PDF 页面未绘制");
+  for (const row of [0.18, 0.34]) {
+    const existing = new Set(store.cards.map(card => card.id));
+    const x = bounds.left + bounds.width * 0.18, y = bounds.top + bounds.height * row;
+    const pointer = (type: string, clientX: number, clientY: number, buttons: number) =>
+      new PointerEvent(type, { clientX, clientY, buttons, pointerId: 1, pointerType: "mouse",
+        isPrimary: true, button: 0, bubbles: true, cancelable: true });
+    reader.setRegionMode(true);
+    page.canvas.dispatchEvent(pointer("pointerdown", x, y, 1));
+    window.dispatchEvent(pointer("pointermove", x + bounds.width * 0.42, y + 42, 1));
+    window.dispatchEvent(pointer("pointerup", x + bounds.width * 0.42, y + 42, 0));
+    await frame();
+    const card = store.cards.find(card => !existing.has(card.id));
+    const node = card && store.nodes.find(node => node.cardId === card.id);
+    assert(card?.image && node, "连续 PDF 区域摘录缺少图片或脑图节点");
+    assertConnection(store, node.id, "topic");
+    pdfNodes.push(node);
+  }
+  assertNoOverlap();
+
+  const dropSource = store.getCard(pdfNodes[0].cardId!)!;
+  store.removeNode(pdfNodes[0].id);
+  await frame();
+  const region = element(`.ms-ann-region[data-ann-id="${dropSource.anchorAnnId}"]`);
+  const transfer = new DataTransfer();
+  region.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
+  equal(transfer.getData("application/margin-study-ann-id"), dropSource.anchorAnnId, "拖放来自 PDF 标注");
+  const map = element(".ms-mindmap");
+  const area = map.getBoundingClientRect();
+  map.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer,
+    clientX: area.left + 60, clientY: area.top + 60 }));
+  await frame();
+  const dropped = store.nodes.find(node => node.cardId === dropSource.id);
+  assert(dropped?.reference, "拖放未创建引用节点");
+  assertConnection(store, dropped.id, "topic");
+  assertNoOverlap();
+
+  const word: any = await view.openFile(files.find(file => file.path === wordPath)!);
+  assert(word.getFilePath() === wordPath, "真实 DOCX 未加载");
+  const paragraph = [...word.getBodyEl().querySelectorAll("p")].find((item: HTMLElement) => item.textContent === wordText) as HTMLElement;
+  assert(paragraph, "DOCX 正文未转换");
+  const range = document.createRange();
+  range.selectNodeContents(paragraph);
+  const target = word.ann.resolveSelection(range);
+  assert(target?.kind === "html", "DOCX 未解析选区");
+  word.ann.commitAnnotation(target, "highlight", "#ff0", wordText, { forceCard: true, showPopup: false });
+  const markdownReader = await view.openFile(markdown);
+  assert(markdownReader.getFilePath() === markdown.path, "Markdown 阅读器未加载");
+  excerptMarkdownSelection(plugin, markdown, "Markdown 选区摘录");
+  await frame();
+  for (const path of [wordPath, markdown.path]) {
+    const card = store.cards.find(card => card.docPath === path);
+    const node = card && store.nodes.find(node => node.cardId === card.id);
+    assert(node, `${path} 缺少摘录节点`);
+    assertConnection(store, node.id, "topic");
+  }
+  assertNoOverlap();
+  return "实际 PDF 区域摘录两次、拖放 PDF 标注、DOCX 字符选区和 Markdown 命令均直接挂在 Topic 下，节点零重叠";
+}
+
+async function checkFallback({ store, plugin, set, canvasId }: Fixture): Promise<string> {
+  store.removeNode("topic");
+  const start = notices.length;
+  excerptMarkdownSelection(plugin, markdown, "目标删除后的摘录");
+  await frame();
+  const root = store.nodes.find(node => node.docPath === markdown.path && node.parentId === null && !node.cardId);
+  const child = store.nodes.find(node => node.title === "目标删除后的摘录");
+  assert(root && child, "目标删除后未回退文档根节点");
+  assertConnection(store, child.id, root.id);
+  assert(!notices.slice(start).some(notice => notice.includes("失败")), "失效落点触发报错");
+  equal(element(".ms-excerpt-destination").getAttribute("aria-label"), "摘录落点：固定父节点不可用 · 自动连到文档根节点", "失效落点反馈");
+
+  store.addCard({ id: "fixed-card", docPath: markdown.path, front: "已有同级卡", type: "excerpt", tags: [], links: [], createdAt: "2026-12-05" });
+  store.addNode({ id: "fixed", canvasId, parentId: root.id, title: "已有同级卡", cardId: "fixed-card", x: 330, y: 650, collapsed: false });
+  await frame();
+  select("fixed");
+  await pickDestination("固定到「已有同级卡」");
+  equal(store.studySets.find(item => item.id === set.id)?.excerptDestination?.mode, "fixed", "旧固定模式");
+  excerptMarkdownSelection(plugin, markdown, "固定卡之后");
+  await frame();
+  const sibling = store.nodes.find(node => node.title === "固定卡之后");
+  assert(sibling, "缺少同级摘录");
+  assertConnection(store, sibling.id, root.id);
+  equal(sibling.order, (store.getNode("fixed")?.order ?? -1) + 1, "旧模式插在既有卡的同级之后");
+  return "删除固定父节点后回到文档根，既有固定卡模式仍插在同级之后";
+}
+
+async function run(): Promise<void> {
+  const fixture = await boot();
+  await check("D1", () => checkReparent(fixture));
+  await check("D2", () => checkBatch(fixture));
+  await check("D3.1", () => checkDestinations(fixture));
+  await check("D3.2", () => checkExcerptPaths(fixture));
+  report.showAcceptanceScene = () => showFixedTopic(fixture);
+  await check("D3.3", () => checkFallback(fixture));
+}
+
+async function showFixedTopic({ store, view }: Fixture): Promise<void> {
+  // 恢复最后几笔夹具编辑，便于截图呈现失效回退前的父节点与摘录。
+  while (!store.getNode("topic") && store.getLibraryHistoryState().canUndo) store.undoLibraryChange();
+  await view.setState({ ...view.getState(), reader: false, mindmap: true, auxiliary: "none" });
+  element(".ms-mindmap").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+  click("缩放至合适大小", menu);
+  await frame();
+}
+
+void run().catch(error => { report.fatal = String((error as Error).stack ?? error); }).finally(() => { report.done = true; });

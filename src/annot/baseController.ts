@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情和脑图落位计算。
- * [OUTPUT]: 提供阅读器标注控制器、批注编辑、填空制卡入口和摘录连线落点。
+ * [OUTPUT]: 提供阅读器标注控制器、批注编辑、填空制卡入口、摘录连线落点和固定父节点的子节点避让。
  * [POS]: 将阅读器摘录作为一个编辑提交。阅读器和脑图拖放共享落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
-import { placeNode } from "../mindmap/nodePlacement";
+import { collectCanvasNodeBounds, estimateNodeBounds, findChildNodePosition, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
 import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
@@ -50,11 +50,14 @@ export function connectedExcerptPlacement(
   selectedId: string | undefined,
   ensureRoot: () => string,
   addChapter: (node: MindNode) => void,
-): { parentId: string; pinned?: MindNode } {
+): { parentId: string; pinned?: MindNode; parentAnchor?: MindNode } {
   const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
-  if (mode === "fixed" && destination?.nodeId && destination.canvasId === canvasId) {
-    const pinned = store.getNode(destination.nodeId);
-    if (pinned && pinned.canvasId === canvasId) return { parentId: pinned.parentId ?? pinned.id, pinned };
+  if ((mode === "fixed" || mode === "parent") && destination?.nodeId && destination.canvasId === canvasId) {
+    const target = store.getNode(destination.nodeId);
+    if (target && target.canvasId === canvasId) {
+      if (mode === "parent") return { parentId: target.id, parentAnchor: target };
+      return { parentId: target.parentId ?? target.id, pinned: target };
+    }
   }
   const selected = mode === "selection" && selectedId ? store.getNode(selectedId) : undefined;
   if (selected && selected.canvasId === canvasId) return { parentId: selected.id };
@@ -70,6 +73,20 @@ export function connectedExcerptPlacement(
   addChapter({ id, parentId: rootId, title: chapter.title, docPath: card.docPath,
     canvasId, collapsed: false, x: 200, y: 40 });
   return { parentId: id };
+}
+
+export function placeExcerptChild(
+  store: MarginStudyPlugin["store"],
+  node: MindNode,
+  parent: MindNode,
+  live?: ReadonlyMap<string, NodeBounds>,
+): MindNode {
+  const bounds = live?.get(parent.id) ?? estimateNodeBounds(store, parent);
+  return { ...node, ...findChildNodePosition(
+    { ...bounds, x: parent.x, y: parent.y },
+    estimateNodeBounds(store, node),
+    collectCanvasNodeBounds(store, node.canvasId, live),
+  ) };
 }
 
 export function insertExcerptNode(store: MarginStudyPlugin["store"], node: MindNode, pinned?: MindNode): void {
@@ -3246,7 +3263,8 @@ export abstract class BaseAnnotationController {
       store.addCard(card);
       ann.cardId = card.id;
       const destinationMode = store.studySets?.find(item => item.id === store.activeStudySetId)?.excerptDestination?.mode;
-      if (destinationMode === "mindmap" || destinationMode === "free" || destinationMode !== "document" && store.settings?.autoNodeOnCard) this.addCardToMindmap(card);
+      if (destinationMode === "mindmap" || destinationMode === "free" || destinationMode === "parent" ||
+          destinationMode !== "document" && store.settings?.autoNodeOnCard) this.addCardToMindmap(card);
       if (store.settings?.autoReview) {
         const deck = store.reviewDeckForStudySet();
         if (deck) {
@@ -3427,7 +3445,7 @@ export abstract class BaseAnnotationController {
       return;
     }
     const placement = mode === "selection" ? this.plugin.studyWorkspace?.excerptPlacement?.() : undefined;
-    const { parentId, pinned } = connectedExcerptPlacement(
+    const { parentId, pinned, parentAnchor } = connectedExcerptPlacement(
       store, destination, store.activeCanvasId, card, placement?.parentId, () => this.ensureRoot(docPath),
       chapter => store.addNode(this.placeExcerptNode({ ...chapter, color: this.branchColor(1) })),
     );
@@ -3435,7 +3453,7 @@ export abstract class BaseAnnotationController {
     const sibs = store.nodes.filter((n) => n.parentId === parentId && n.canvasId === store.activeCanvasId);
     const i = sibs.length;
     // 根节点在左侧，子节点单列排布到右侧；每个分支自动分配柔和底色
-    const newNode = this.placeExcerptNode({
+    const newNode: MindNode = {
       id: uid("node"),
       parentId,
       title: card.front.slice(0, 60),
@@ -3447,8 +3465,11 @@ export abstract class BaseAnnotationController {
       x: pinned?.x ?? anchor?.x ?? 320,
       y: pinned ? pinned.y + 150 : anchor?.y ?? 40,
       color: this.branchColor(i),
-    });
-    insertExcerptNode(store, newNode, pinned);
+    };
+    const positioned = parentAnchor
+      ? placeExcerptChild(store, newNode, parentAnchor, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(newNode.canvasId))
+      : this.placeExcerptNode(newNode);
+    insertExcerptNode(store, positioned, pinned);
     this.plugin.refreshMindmap();
   }
 
