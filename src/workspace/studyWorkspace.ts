@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏测量提供内容净空。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。底栏提供内容净空。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 导出学习集工作区视图、视图类型、自由摘录锚点和脑图节点的实时尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡和连线设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,6 +7,8 @@
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
 import { saveFeedback } from "../model/saveFeedback";
 import { setNativeIcon } from "./nativeIcons";
+import { buildLibraryTree, collectFolderPaths, filterLibraryPaths } from "./libraryTree";
+import type { LibraryTree } from "./libraryTree";
 import { builtinSceneTemplates, installableSceneTemplateIds } from "./scenes";
 import { openVocabularyLookup } from "../vocabulary/view";
 import { clearOcrBuffer } from "../ocr/ocr";
@@ -2191,6 +2193,7 @@ export class StudyWorkspaceView extends ItemView {
     const hadBottomAnchored = this.popup?.dataset.bottomAnchored === "true";
     this.popup?.remove();
     this.popup = null;
+    this.homeLibraryQuery = "";
     if (hadBottomAnchored) this.syncBottomClearance();
   }
   private popover(title:string): HTMLElement {
@@ -2202,6 +2205,8 @@ export class StudyWorkspaceView extends ItemView {
   private homeSection: "学习集" | "卡组" | "资料库" = "学习集";
   private homeSelectMode=false;
   private homeSearchQuery="";
+  private homeLibraryQuery = "";
+  private homeLibraryCollapsed = new Set<string>();
   public showStudyHome(): void { this.openStudyMenu();if(this.popup&&!this.popup.classList.contains("ms-study-home-screen"))this.enhanceStudyHome(this.popup); }
   private enhanceStudyHome(pane:HTMLElement):void {
     pane.classList.add("ms-study-home-screen");
@@ -2274,6 +2279,159 @@ export class StudyWorkspaceView extends ItemView {
     if (lower.endsWith(".md")) return { icon: "file-code", badge: "MD" };
     if (lower.endsWith(".html") || lower.endsWith(".htm")) return { icon: "globe", badge: "HTML" };
     return { icon: "file", badge: "文档" };
+  }
+  private homeLibraryIcon(name: string): HTMLElement {
+    const icon = el("span", { class: "ms-study-home-library-icon", "aria-hidden": "true" });
+    setNativeIcon(icon, name);
+    return icon;
+  }
+  private homeLibraryFileRow(path: string, isWeb: boolean, depth = 0): HTMLButtonElement {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    const meta = this.libraryFileMeta(path, isWeb);
+    const slash = path.lastIndexOf("/");
+    const item = el("button", {
+      type: "button", class: "ms-native-menu-row ms-study-home-library-row", "aria-label": `打开资料：${path}`,
+    });
+    item.disabled = !(file instanceof TFile);
+    item.style.setProperty("--ms-d", String(Math.min(depth, 6)));
+    const text = el("span", { class: "ms-study-home-library-meta" });
+    text.append(el("span", { class: "ms-study-home-library-name", text: path.slice(slash + 1) }));
+    if (slash >= 0) text.append(el("span", { class: "ms-study-home-library-path", text: path.slice(0, slash) }));
+    item.append(this.homeLibraryIcon(meta.icon), text, el("span", { class: "ms-study-home-library-badge", text: meta.badge }));
+    item.addEventListener("click", () => {
+      if (file instanceof TFile) {
+        this.dismissPopup();
+        void this.openFile(file);
+      }
+    });
+    return item;
+  }
+  private mountHomeLibrary(library: HTMLElement): void {
+    const store = this.plugin.store;
+    const paths = [...new Set([
+      ...this.app.vault.getFiles().filter(supported).map(file => file.path),
+      ...store.documents.map(doc => doc.path),
+    ])].filter(path => !path.startsWith("MarginStudyBackups/") && !path.startsWith("_marginstudy-recovery/"))
+      .sort((a, b) => a.localeCompare(b, "zh-CN"));
+    const webPaths = new Set(store.documents.filter(doc => doc.sourceUrl).map(doc => doc.path));
+    const groups = ([
+      ["local", "本地文档"], ["web", "网页来源"],
+    ] as const).map(([kind, title]) => {
+      const groupPaths = paths.filter(path => webPaths.has(path) === (kind === "web"));
+      const node = el("div", { "data-library-source": kind, class: "ms-study-home-library" });
+      return { kind, title, paths: groupPaths, tree: buildLibraryTree(groupPaths), node, list: el("div") };
+    });
+
+    const grid = el("div", { class: "ms-study-home-library-grid" });
+    const bar = el("div", { class: "ms-study-home-lbar" });
+    const search = el("input", { type: "search", "aria-label": "筛选资料库文档", placeholder: "筛选文档或文件夹…" });
+    const folderView = el("button", { type: "button", "data-library-view": "folder", text: "按文件夹" });
+    const flatView = el("button", { type: "button", "data-library-view": "flat", text: "平铺" });
+    const fold = el("button", { type: "button" });
+    bar.append(search, folderView, flatView, fold);
+    grid.append(bar, ...groups.map(group => group.node));
+    library.append(grid);
+
+    // 每次筛选从展开的命中树开始，搜索中的折展与浏览状态各自保存。
+    const searchCollapsed = new Set<string>();
+    const render = () => {
+      const query = this.homeLibraryQuery;
+      const collapsed = query ? searchCollapsed : this.homeLibraryCollapsed;
+      const inFolders = store.settings.studyHomeLibraryView !== "flat";
+      const folderKeys: string[] = [];
+      for (const group of groups) {
+        const { kind, title } = group;
+        const matches = query ? filterLibraryPaths(group.paths, query) : group.paths;
+        const tree = query && inFolders ? buildLibraryTree(matches) : group.tree;
+        const list = el("div", { class: "ms-study-home-library-list" });
+        const appendTree = (branch: LibraryTree, depth: number): void => {
+          for (const folder of branch.folders) {
+            const key = `${kind}:${folder.path}`;
+            const expanded = !collapsed.has(key);
+            const row = el("button", {
+              type: "button", class: "ms-native-menu-row ms-study-home-library-row is-folder",
+              "data-library-folder": folder.path, "aria-expanded": String(expanded),
+              "aria-label": `文件夹：${folder.path}（${folder.totalFiles}）`,
+            });
+            row.style.setProperty("--ms-d", String(Math.min(depth, 6)));
+            const label = el("span", { class: "ms-study-home-library-meta" }, [
+              el("span", { class: "ms-study-home-library-name", text: folder.name }),
+            ]);
+            row.append(this.homeLibraryIcon(expanded ? "chevron-down" : "chevron-right"),
+              this.homeLibraryIcon(expanded ? "folder-open" : "folder"), label,
+              el("span", { class: "ms-study-home-library-badge", text: folder.totalFiles }));
+            row.addEventListener("click", () => {
+              if (expanded) collapsed.add(key);
+              else collapsed.delete(key);
+              const focused = row.ownerDocument.activeElement === row;
+              render();
+              if (focused) group.list.querySelector<HTMLButtonElement>(
+                `[data-library-folder="${CSS.escape(folder.path)}"]`,
+              )?.focus({ preventScroll: true });
+            });
+            list.append(row);
+            if (expanded) appendTree(folder, depth + 1);
+          }
+          for (const path of branch.files) list.append(this.homeLibraryFileRow(path, kind === "web", depth));
+        };
+        if (inFolders) {
+          for (const path of collectFolderPaths(tree)) folderKeys.push(`${kind}:${path}`);
+          appendTree(tree, 0);
+        } else {
+          for (const path of matches) list.append(this.homeLibraryFileRow(path, kind === "web"));
+        }
+        if (!matches.length) {
+          const empty = el("div", { class: "ms-study-home-empty is-compact" });
+          const message = query ? "没有匹配的文档"
+            : kind === "web" ? "暂无网页摘录来源" : "暂无本地文档，拖拽文件或点击打开导入";
+          const icon = this.homeLibraryIcon(query ? "search" : kind === "web" ? "globe" : "file-plus");
+          icon.className = "ms-study-home-empty-icon";
+          empty.append(icon, el("p", { class: "ms-study-home-empty-text", text: message }));
+          if (!query && kind === "local") {
+            const open = el("button", { type: "button", class: "ms-study-home-empty-action", text: "打开文档…" });
+            open.addEventListener("click", () => { this.dismissPopup(); this.chooseDocument(); });
+            empty.append(open);
+          }
+          list.append(empty);
+        }
+        const next = el("div", { "data-library-source": kind, class: "ms-study-home-library" }, [
+          el("h4", { text: `${title}（${inFolders ? tree.totalFiles : matches.length}）` }), list,
+        ]);
+        const scrollTop = group.list.scrollTop;
+        group.node.replaceWith(next);
+        list.scrollTop = scrollTop;
+        group.node = next;
+        group.list = list;
+      }
+      folderView.setAttribute("aria-pressed", String(inFolders));
+      flatView.setAttribute("aria-pressed", String(!inFolders));
+      const allCollapsed = folderKeys.every(key => collapsed.has(key));
+      fold.hidden = folderKeys.length === 0;
+      fold.textContent = allCollapsed ? "全部展开" : "全部折叠";
+      fold.onclick = () => {
+        for (const key of folderKeys) {
+          if (allCollapsed) collapsed.delete(key);
+          else collapsed.add(key);
+        }
+        render();
+      };
+    };
+    search.addEventListener("input", () => {
+      const query = search.value.trim();
+      if (query === this.homeLibraryQuery) return;
+      this.homeLibraryQuery = query;
+      searchCollapsed.clear();
+      render();
+    });
+    for (const [button, mode] of [[folderView, "folder"], [flatView, "flat"]] as const) {
+      button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return;
+        store.settings.studyHomeLibraryView = mode;
+        store.save("workspaceMeta");
+        render();
+      });
+    }
+    render();
   }
   private openStudyMenu(): void {
     const homeScreen=!!this.popup?.classList.contains("ms-study-home-screen");
@@ -2413,47 +2571,7 @@ export class StudyWorkspaceView extends ItemView {
     deckListWrap.append(deckList);
     review.append(deckListWrap);
 
-    // 资料库区：按本地文档/网页来源分组，每行带 Lucide 文件图标 + 类型标签
-    const libraryPaths=[...new Set([...this.app.vault.getFiles().filter(file=>supported(file)&&!file.path.startsWith("MarginStudyBackups/")).map(file=>file.path),...store.documents.map(doc=>doc.path)])].sort((a,b)=>a.localeCompare(b,"zh-CN"));
-    const libraryGrid=el("div",{class:"ms-study-home-library-grid"});
-    for(const [kind,title] of [["local","本地文档"],["web","网页来源"]] as const){
-      const paths=libraryPaths.filter(path=>!!store.documents.find(doc=>doc.path===path)?.sourceUrl===(kind==="web"));
-      const node=el("div",{"data-library-source":kind,class:"ms-study-home-library"});
-      node.append(el("h4",{text:`${title}（${paths.length}）`}));
-      const listEl=el("div",{class:"ms-study-home-library-list"});
-      for(const path of paths){
-        const file=this.app.vault.getAbstractFileByPath(path);
-        const meta=this.libraryFileMeta(path,kind==="web");
-        const parts=path.split("/");
-        const fileName=parts.pop()??path;
-        const folderPath=parts.join("/");
-        const item=el("button",{type:"button",class:"ms-native-menu-row ms-study-home-library-row","aria-label":`打开资料：${path}`}) as HTMLButtonElement;
-        item.disabled=!(file instanceof TFile);
-        const iconEl=el("span",{class:"ms-study-home-library-icon","aria-hidden":"true"});setNativeIcon(iconEl,meta.icon);
-        const textWrap=el("span",{class:"ms-study-home-library-meta"});
-        textWrap.append(el("span",{class:"ms-study-home-library-name",text:fileName}));
-        if(folderPath)textWrap.append(el("span",{class:"ms-study-home-library-path",text:folderPath}));
-        const badge=el("span",{class:"ms-study-home-library-badge",text:meta.badge});
-        item.append(iconEl,textWrap,badge);
-        item.addEventListener("click",()=>{if(file instanceof TFile){this.dismissPopup();void this.openFile(file);}});
-        listEl.append(item);
-      }
-      if(!paths.length){
-        const emptyLib=el("div",{class:"ms-study-home-empty is-compact"});
-        const emptyLibIcon=el("span",{class:"ms-study-home-empty-icon","aria-hidden":"true"});setNativeIcon(emptyLibIcon,kind==="web"?"globe":"file-plus");
-        const emptyLibText=el("p",{class:"ms-study-home-empty-text",text:kind==="web"?"暂无网页摘录来源":"暂无本地文档，拖拽文件或点击打开导入"});
-        emptyLib.append(emptyLibIcon,emptyLibText);
-        if(kind==="local"){
-          const openBtn=el("button",{type:"button",class:"ms-study-home-empty-action",text:"打开文档…"});
-          openBtn.addEventListener("click",()=>{this.dismissPopup();this.chooseDocument();});
-          emptyLib.append(openBtn);
-        }
-        listEl.append(emptyLib);
-      }
-      node.append(listEl);
-      libraryGrid.append(node);
-    }
-    library.append(libraryGrid);
+    this.mountHomeLibrary(library);
 
     const quickAction=(iconName:string,label:string,onClick:()=>void,ariaLabel?:string)=>{
       const btn=el("button",{type:"button",class:"ms-native-menu-row ms-study-home-quick-action",...(ariaLabel?{"aria-label":ariaLabel}:{})});

@@ -55,6 +55,7 @@
 - `startup-host-chrome.css` 模拟 macOS 原生交通灯。无本机 Obsidian 时补足宿主外壳几何。
 - `reader-goto-race-acceptance.mjs` 验证连续模式跳页与分栏适配（B1）、滚动定位和非导航输入锚定（B2/B3，含输入框内 Ctrl+滚轮）、跨页滚动与键盘连击逐帧页码一致（B4）、卸载时监听器归零（B5）。
 - `study-home-visual-acceptance.mjs` 使用公开夹具验证学习集主页外观与交互（OPT-UI-HOME-01）。加载宿主样式验证窄窗导航首屏可见与点击（A4d），并输出三种桌面视口的计算几何供基线比对。A4d 验证含 43 px 左侧功能区的 320 px 窗口在双主题下导航两行、零重叠且可切换。
+- `library-folder-tree-acceptance.mjs` 验证资料库路径树、两类来源、目录折展、实时筛选、视图重载和旧库零写盘。浏览器覆盖窄屏主页与工具浮窗。
 - `html-highlight-contrast-acceptance.mjs` 加载宿主与阅读主题，对正文高亮采样截图像素。验证旧内联背景、自定义颜色、忆模式和参考笔记本覆盖层。覆盖 PDF 五纸面与独立阅读器的高亮对比度、参考层透明度和缩放锁像素不变性。
 - `docx-native-parser-acceptance.mjs` 用真实 OOXML ZIP 验证 Word 目录、结构、安全输出、批注重开与错误提示。
 - `docx-fixture.mjs` 将标题和段落夹具打包成 DOCX ZIP，供既有浏览器套件走真实转换路径。

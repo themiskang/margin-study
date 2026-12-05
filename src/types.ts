@@ -426,6 +426,7 @@ export interface MarginStudySettings {
   fixedViewPosition?: { x: number; y: number };
   studyHomeCategory?: string;
   studyHomeSort?: "name" | "recent";
+  studyHomeLibraryView?: "folder" | "flat";
   cardFontFamily?: "Helvetica" | "Georgia" | "Courier New";
   cardBaseFontSize?: number;
   cardTitleUppercase?: boolean;
