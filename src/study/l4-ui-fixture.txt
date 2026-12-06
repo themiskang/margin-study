@@ -102,7 +102,7 @@ try {
     arrow().click(); assert(!card(wrap, 'child') && p.store.getNode('one')!.collapsed, 'second click expanded branch');
     wrap.querySelector('.ms-mindmap')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
     const menu = document.querySelector('#test-menu')!;
-    assert([...menu.querySelectorAll('button')].map(item => item.textContent).join(',') === '新建卡片,粘贴,排列,缩放至合适大小,展开到层级', 'canvas menu order differs');
+    assert([...menu.querySelectorAll('button')].map(item => item.textContent).join(',') === '新建卡片,粘贴,排列,分支样式与外观…,缩放至合适大小,展开到层级', 'canvas menu order differs');
     button(menu, '展开到层级').click(); button(document.querySelector('#test-menu')!, '全部展开').click();
     assert(card(wrap, 'child') && !p.store.getNode('one')!.collapsed, 'expand all did not restore branch');
   });
