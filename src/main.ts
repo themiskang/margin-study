@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口和插件各视图。
- * [OUTPUT]: 注册 MarginStudy 插件、界面和命令。
+ * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口、工作区图标和插件各视图。
+ * [OUTPUT]: 注册 MarginStudy 插件、工作区图标、界面和命令。
  * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -34,6 +34,7 @@ import { todayStr } from "./srs";
 import { createModal } from "./utils/modal";
 import { el } from "./utils/dom";
 import { StudyWorkspaceView, VIEW_TYPE_STUDY_WORKSPACE } from "./workspace/studyWorkspace";
+import { registerWorkspaceIcon, WORKSPACE_ICON_ID } from "./workspace/workspaceIcon";
 import { isLocalImportStagingMove, openWebImport } from "./import/webImport";
 import { ResearchView, VIEW_TYPE_RESEARCH } from "./research/view";
 import { updatePageCollectionSourcePath } from "./documents/pageCollection";
@@ -93,6 +94,7 @@ export default class MarginStudyPlugin extends Plugin {
     this.store = new Store(this);
     await this.store.load();
     applyTheme(this);
+    registerWorkspaceIcon();
 
     this.registerView(VIEW_TYPE_READER, (leaf) => new ReaderView(leaf, this));
     this.registerView(VIEW_TYPE_WORD, (leaf) => new WordReaderView(leaf, this));
@@ -244,7 +246,7 @@ export default class MarginStudyPlugin extends Plugin {
       const selection = editor.getSelection();
       if (selection.trim()) menu.addItem(item => item.setTitle(EXCERPT_MARKDOWN_SELECTION).setIcon("git-branch")
         .onClick(() => excerptMarkdownSelection(this, file, selection)));
-      menu.addItem(item => item.setTitle(OPEN_IN_STUDY_WORKSPACE).setIcon("book-open")
+      menu.addItem(item => item.setTitle(OPEN_IN_STUDY_WORKSPACE).setIcon(WORKSPACE_ICON_ID)
         .onClick(() => openFileInStudyWorkspace(this, file)));
     }));
     this.addCommand({ id: "toggle-interface-mode", name: "切换界面模式", hotkeys: [{ modifiers: ["Mod", "Alt"], key: "I" }], callback: () => {
@@ -267,14 +269,14 @@ export default class MarginStudyPlugin extends Plugin {
           menu.addItem((item) =>
             item
               .setTitle("在 MarginStudy 中打开")
-              .setIcon("book-open")
+              .setIcon(WORKSPACE_ICON_ID)
               .onClick(() => { void this.openStudyWorkspace(file).catch(e => new Notice("打开文档失败：" + String(e))); })
           );
         }
       })
     );
 
-    this.addRibbonIcon("book-open", "MarginStudy 学习工作区", () => {
+    this.addRibbonIcon(WORKSPACE_ICON_ID, "MarginStudy 学习工作区", () => {
       const file = this.app.workspace.getActiveFile();
       void this.openStudyWorkspace(file instanceof TFile && this.isSupportedDocument(file) ? file : undefined)
         .catch(error => new Notice("打开学习工作区失败：" + String(error)));

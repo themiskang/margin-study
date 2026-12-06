@@ -10,6 +10,7 @@
 - `scenes.ts` 提供内置场景模板和可用性校验。
 - `mn5SceneTemplates.ts` 在外部模板格式和插件场景模板之间转换。
 - `nativeIcons.ts` 将工作区图标名解析为原生语义图标。
+- `workspaceIcon.ts` 向 Obsidian 注册脑图 SVG。工作区页签、Ribbon、Markdown 页头和右键菜单共用图标 ID。
 - `acceptance.mjs` 运行学习集工作区的公开验收。
 - `acceptance-fixture.txt` 驱动工作区验收的浏览器端组件和操作。
 - `obsidian-fixture.txt` 为工作区验收模拟 Obsidian 组件、菜单和插件接口。

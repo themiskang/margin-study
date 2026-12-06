@@ -174,6 +174,7 @@ async function loadProduction(project, includePlugin) {
             export const MarkdownRenderer = {};
             export const Platform = { isMobile: false, isDesktop: true };
             export function setIcon() {}
+            export function addIcon() {}
             export function sanitizeHTMLToDom() { throw new Error("DOM sanitizing is outside this fixture"); }
             export function requestUrl() { throw new Error("Network is outside this fixture"); }
           `,

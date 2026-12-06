@@ -7,6 +7,7 @@
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
 import { saveFeedback } from "../model/saveFeedback";
 import { setNativeIcon } from "./nativeIcons";
+import { WORKSPACE_ICON_ID } from "./workspaceIcon";
 import { buildLibraryTree, collectFolderPaths, filterLibraryPaths } from "./libraryTree";
 import type { LibraryTree } from "./libraryTree";
 import { builtinSceneTemplates, installableSceneTemplateIds } from "./scenes";
@@ -208,7 +209,7 @@ export class StudyWorkspaceView extends ItemView {
     });
   }
   getViewType(): string { return VIEW_TYPE_STUDY_WORKSPACE; }
-  getIcon(): string { return "panels-top-left"; }
+  getIcon(): string { return WORKSPACE_ICON_ID; }
   getDisplayText(): string {
     const set = this.plugin.store.studySets.find(set => set.id === this.plugin.store.activeStudySetId);
     return set ? set.name + " · MarginStudy" : "MarginStudy 学习工作区";

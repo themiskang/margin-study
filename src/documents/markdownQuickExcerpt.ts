@@ -14,6 +14,7 @@ import { todayStr } from "../srs";
 import type { Card, MindNode } from "../types";
 import { el } from "../utils/dom";
 import { uid } from "../utils/id";
+import { WORKSPACE_ICON_ID } from "../workspace/workspaceIcon";
 
 export const OPEN_IN_STUDY_WORKSPACE = "在学习工作区中打开";
 export const EXCERPT_MARKDOWN_SELECTION = "摘录选中内容到脑图";
@@ -55,7 +56,7 @@ export class MarkdownQuickActions {
       current.add(view);
       if (this.installed.has(view)) return;
       this.installed.add(view);
-      const open = view.addAction("book-open", OPEN_IN_STUDY_WORKSPACE,
+      const open = view.addAction(WORKSPACE_ICON_ID, OPEN_IN_STUDY_WORKSPACE,
         () => openFileInStudyWorkspace(this.plugin, view.file));
       const toggle = view.addAction("git-branch", AUTO_EXCERPT_TO_MINDMAP,
         () => toggleAutoExcerptToMindmap(this.plugin));

@@ -52,6 +52,7 @@ const nativeView = {
   getViewType: () => "markdown", file: note, editor: { getSelection: () => selection },
   addAction(icon, title, action) {
     const button = document.createElement("button");
+    button.dataset.icon = icon;
     button.setAttribute("aria-label", title);
     button.addEventListener("click", action);
     nativeHeader.append(button);
@@ -109,6 +110,8 @@ async function verify() {
   emit("active-leaf-change", leaf);
   emit("layout-change");
   check(nativeHeader.children.length === 2, "原生页头入口重复或缺失");
+  const markdownIcon = openButton(nativeHeader)?.dataset.icon;
+  check(markdownIcon === "marginstudy-workspace", "原生页头未使用专属工作区图标");
   const open = command("open-active-in-study-workspace");
   const excerpt = command("excerpt-markdown-selection-to-mindmap");
   const toggle = command("toggle-auto-excerpt-to-mindmap");
@@ -216,7 +219,7 @@ async function verify() {
 
   plugin.onunload();
   check(nativeHeader.children.length === 0, "卸载后原生页头入口仍在");
-  return { markdown: "PASS", standalone: ["PDF", "Word", "HTML"], activeReader: "PASS", preferencesReload: "PASS" };
+  return { markdown: "PASS", markdownIcon, standalone: ["PDF", "Word", "HTML"], activeReader: "PASS", preferencesReload: "PASS" };
 }
 
 verify().then(result => { window.fb304 = { result }; }).catch(error => { window.fb304 = { error: error.stack }; });

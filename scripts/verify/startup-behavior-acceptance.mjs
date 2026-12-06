@@ -391,8 +391,8 @@ async function runCheck(id: string, name: string, fn: () => Promise<Record<strin
       hRibbonHome.app.workspace.setActiveLeaf(mdLeaf);
       await hRibbonHome.plugin.onload();
       await hRibbonHome.triggerLayoutReady();
-      const ribbon = hRibbonHome.ribbonHandlers.find(r => r.icon === "book-open");
-      if (!ribbon) throw new Error("Missing book-open ribbon handler");
+      const ribbon = hRibbonHome.ribbonHandlers.find(r => r.icon === "marginstudy-workspace");
+      if (!ribbon) throw new Error("Missing marginstudy-workspace ribbon handler");
       ribbon.callback();
       await wait(80);
       await frame();
@@ -446,8 +446,8 @@ async function runCheck(id: string, name: string, fn: () => Promise<Record<strin
       hRibbonDoc.app.workspace.setActiveLeaf(mdLeaf);
       await hRibbonDoc.plugin.onload();
       await hRibbonDoc.triggerLayoutReady();
-      const ribbon = hRibbonDoc.ribbonHandlers.find(r => r.icon === "book-open");
-      if (!ribbon) throw new Error("Missing book-open ribbon handler");
+      const ribbon = hRibbonDoc.ribbonHandlers.find(r => r.icon === "marginstudy-workspace");
+      if (!ribbon) throw new Error("Missing marginstudy-workspace ribbon handler");
       ribbon.callback();
       await wait(80);
       await frame();

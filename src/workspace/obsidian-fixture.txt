@@ -70,3 +70,6 @@ export class Plugin extends Component {
   registerView(type:string,factory:any){this.views.set(type,factory);}
   registerExtensions(){} registerObsidianProtocolHandler(){} addCommand(command:any){this.commands.set(command.id,command);} addRibbonIcon(){} addSettingTab(){}
 }
+
+export const registeredIcons = new Map<string, string>();
+export function addIcon(id: string, svg: string): void { registeredIcons.set(id, svg); }
