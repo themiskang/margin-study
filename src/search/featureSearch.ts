@@ -96,6 +96,8 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   setting("settings.theme", "界面主题", "切换亮色、暗色或跟随系统", ["主题", "亮色", "暗色", "theme"]),
   setting("settings.accent", "主题色", "选择插件主色（按钮、高亮、强调）", ["主题色", "强调色", "accent"]),
   setting("settings.auto-highlight-select", "拖选文本自动高亮", "在摘录/书写场景拖选文字松手后是否自动高亮（默认关闭，仅选中并弹出菜单）", ["拖选高亮", "划选高亮", "自动高亮", "仅选中", "拖选即高亮", "autoHighlightOnSelect"]),
+  setting("settings.excerpt-popup", "摘录后自动弹出操作菜单", "完成高亮或区域摘录后自动打开标注菜单", ["弹窗", "浮窗", "excerptPopup", "减少弹窗"]),
+  setting("settings.excerpt-auto-expand-rect", "矩形框选时自动横向吸附整行", "将矩形选区横向扩展到选中文字所在的整行", ["区域摘录", "横向扩展", "整行", "excerptAutoExpandRect"]),
   setting("settings.auto-card-highlight", "高亮后自动成卡", "高亮或下划线时自动生成摘录卡", ["自动成卡", "高亮成卡"]),
   setting("settings.auto-excerpt-min-chars", "自动摘录与成卡最短字数", "自动摘录与自动成卡的最短有效字数（中文，英文按 2 倍折算；0 关闭）", ["最短字数", "防误触", "autoExcerptMinChars"]),
   setting("settings.auto-card-region", "区域摘录自动成卡", "套索框选区域时自动生成摘录卡", ["区域摘录", "套索成卡"]),

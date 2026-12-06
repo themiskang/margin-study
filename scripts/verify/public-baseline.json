@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 157,
-  "source": "Including FB5-01 canvas-and-deck-delete, scripts/verify.mjs registers 157 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 158,
+  "source": "Including FB5-02 excerpt-popup-and-toast-hygiene, scripts/verify.mjs registers 158 public automated suites with zero private fixture dependencies."
 }

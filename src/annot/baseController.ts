@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情、脑图节点选择与落位计算。
- * [OUTPUT]: 提供批注编辑、填空制卡和摘录落点规则。跟随模式读取锚点所在分支并推进锚点。
+ * [OUTPUT]: 提供批注编辑、摘录菜单和提示、填空制卡与摘录落点。跟随模式读取锚点所在分支并推进锚点。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -182,10 +182,11 @@ export type SelTarget =
 /** 语音落点（归一化坐标；PDF 附带页码） */
 export type VoiceTarget = { x: number; y: number; page?: number };
 
-/** 控制选区建卡、标注浮窗与填空详情聚焦。 */
+/** 控制选区建卡、标注浮窗、添加提示与填空详情聚焦。 */
 export interface CommitAnnotationOptions {
   forceCard?: boolean;
   showPopup?: boolean;
+  suppressNotice?: boolean;
   focusCloze?: boolean;
   excerptDestination?: DirectExcerptDestination;
 }
@@ -1349,29 +1350,29 @@ export abstract class BaseAnnotationController {
     const meetsMinLength = meetsExcerptMinLength(selectedText, this.plugin.store.settings.autoExcerptMinChars);
     if (this.automaticTextExcerpt && !fromBlock && !this.pointerSelecting && (this.continuousExcerpt || meetsMinLength)) {
       const unchanged = last && last.revision === this.documentRevision && last.text === selectedText && last.target === targetKey && last.range.startContainer === range.startContainer && last.range.startOffset === range.startOffset && last.range.endContainer === range.endContainer && last.range.endOffset === range.endOffset && this.cache.some(ann => ann.id === last.annotationId);
-      if (!unchanged) {
-        const existing = this.highlightForSelection(target, selectedText);
-        if (existing) {
-          this.lastAutomaticSelection = { range:range.cloneRange(), target:targetKey, text:selectedText, annotationId:existing.id, revision:this.documentRevision };
-        } else {
-          const before = new Set(this.cache.map(ann => ann.id));
-          this.commitAnnotation(target, "highlight", this.color, selectedText);
-          const created = this.cache.find(ann => !before.has(ann.id));
-          const committedAnnId = created?.id ?? this.continuousExcerpt?.annotationId;
-          if (committedAnnId) {
-            this.lastAutomaticSelection = { range:range.cloneRange(), target:targetKey, text:selectedText, annotationId:committedAnnId, revision:this.documentRevision };
-          }
-        }
+      let committedAnnId = unchanged ? last.annotationId : this.highlightForSelection(target, selectedText)?.id;
+      if (!committedAnnId) {
+        const before = new Set(this.cache.map(ann => ann.id));
+        const continuousCount = this.continuousExcerpt?.count;
+        this.commitAnnotation(target, "highlight", this.color, selectedText);
+        committedAnnId = this.cache.find(ann => !before.has(ann.id))?.id;
+        const session = this.continuousExcerpt;
+        if (!committedAnnId && session && session.count !== continuousCount) committedAnnId = session.annotationId;
       }
-      if (this.lastSelectionDrag) {
-        this.lastSelectionDrag.committed = true;
-        this.lastSelectionDrag.committedRange = {
-          startContainer: range.startContainer,
-          startOffset: range.startOffset,
-          endContainer: range.endContainer,
-          endOffset: range.endOffset,
-          targetKey,
-        };
+      if (committedAnnId) {
+        this.lastAutomaticSelection = { range:range.cloneRange(), target:targetKey, text:selectedText, annotationId:committedAnnId, revision:this.documentRevision };
+        if (this.lastSelectionDrag) {
+          this.lastSelectionDrag.committed = true;
+          this.lastSelectionDrag.committedRange = {
+            startContainer: range.startContainer,
+            startOffset: range.startOffset,
+            endContainer: range.endContainer,
+            endOffset: range.endOffset,
+            targetKey,
+          };
+        }
+        this.removePop();
+        return;
       }
     }
     const selectionKey = {
@@ -1622,7 +1623,6 @@ export abstract class BaseAnnotationController {
         if (ann.type !== "pen") this.syncOcclusionElements();
       } else this.syncOcclusionElements();
     });
-    if (ann.type !== "pen") new Notice("已添加" + this.typeLabel(ann.type));
     // 高亮/下划线后自动成卡（设置开启且尚未关联卡片时）
     const activeSession = session;
     if (activeSession && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")) {
@@ -1649,6 +1649,7 @@ export abstract class BaseAnnotationController {
           });
         }
       } else {
+        new Notice("已添加" + this.typeLabel(ann.type));
         const cardBefore = structuredClone(card);
         const sources = card.sources?.length ? card.sources : [{ docPath:card.docPath, anchorAnnId:card.anchorAnnId, page:card.page, text:card.front, image:card.image }];
         const source = { docPath:ann.docPath, documentNotebookId:ann.documentNotebookId, anchorAnnId:ann.id, page:ann.page, text:ann.text, image:ann.image };
@@ -1693,8 +1694,8 @@ export abstract class BaseAnnotationController {
       ))
     ) {
       linkedCard = this.makeCard(ann, options?.focusCloze ? "flashcard" : "excerpt", true, true, options?.excerptDestination);
-      if (!options?.focusCloze) new Notice(forceCard ? "已生成摘录卡（可在卡片管理中查看）" : "已自动生成摘录卡（可在卡片管理中查看）");
     }
+    if (!linkedCard && !options?.suppressNotice && ann.type !== "pen") new Notice("已添加" + this.typeLabel(ann.type));
     if (
       this.docPath &&
       !ann.overlay &&
@@ -1715,10 +1716,12 @@ export abstract class BaseAnnotationController {
     if (options?.focusCloze && ann.cardId) this.openClozeCard(ann.cardId);
   }
 
-  protected showExcerptMenu(ann: Annotation):void {
-    if(this.plugin.store.getEffectiveSceneSettings().excerptPopup!==true)return;const revision=this.documentRevision;
-    queueMicrotask(()=>{if(revision!==this.documentRevision||this.disposed||this.releasing||!this.cache.includes(ann))return;
-      this.onAnnClick(ann,new MouseEvent("click",{clientX:this.lastPoint.x,clientY:this.lastPoint.y}),{syncDocumentSelection:false});
+  protected showExcerptMenu(ann: Annotation): void {
+    if (this.continuousExcerpt || this.plugin.store.getEffectiveSceneSettings().excerptPopup !== true) return;
+    const revision = this.documentRevision;
+    queueMicrotask(() => {
+      if (revision !== this.documentRevision || this.disposed || this.releasing || !this.cache.includes(ann)) return;
+      this.onAnnClick(ann, new MouseEvent("click", { clientX:this.lastPoint.x, clientY:this.lastPoint.y }), { syncDocumentSelection:false });
     });
   }
   // ===== Independent text/image overlays =====
@@ -3086,12 +3089,13 @@ export abstract class BaseAnnotationController {
     };
     const countBefore = this.cache.length;
     const wasContinuousPdf = !!this.continuousExcerpt && ann.docKind === "pdf";
-    this.pushAnnotation(ann);
+    const autoCard = !wasContinuousPdf && this.plugin.store.settings.autoCardOnRegion;
+    this.pushAnnotation(ann, { suppressNotice: autoCard });
     const added = this.cache.length > countBefore && this.cache.some(item => item.id === ann.id);
     this.showExcerptMenu(ann);
     // 区域摘录后默认直接生成摘录卡（可被「区域摘录自动成卡」开关关闭），方便拖到脑图
     let linkedCard: LinkedCardCreationRecord | undefined;
-    if (!wasContinuousPdf && this.plugin.store.settings.autoCardOnRegion) {
+    if (autoCard) {
       linkedCard = this.makeCard(ann, "excerpt", false, true);
     }
     if (added && !wasContinuousPdf) {
@@ -3441,15 +3445,18 @@ export abstract class BaseAnnotationController {
     const initialDeckIds = (store.reviewDecks ?? []).filter(d => !beforeDeckMembership.get(d.id) && d.cardIds.includes(card.id)).map(d => d.id);
     if (type === "excerpt") {
       // 5.0.2：摘录提示带「定位」动作；不自动切换视图。
-      showExcerptNotice(this.plugin, card.id);
-      if (autoReviewNotice) new Notice(autoReviewNotice);
+      const notice = showExcerptNotice(this.plugin, card.id);
+      if (autoReviewNotice) {
+        if (linkedToReaderEdit) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
+        else new Notice(autoReviewNotice);
+      }
     } else if (!silent) {
       const label = type === "comment" ? "评论卡" : "闪卡";
       new Notice(`已生成${label}，可在侧边栏「卡片」或脑图拖拽使用${autoReviewNotice ? `；${autoReviewNotice}` : ""}`);
     } else {
       // 5.0.2：自动摘录只给“可定位”的提示，不抢阅读视图。
-      showExcerptNotice(this.plugin, card.id);
-      if (autoReviewNotice.startsWith("未加入复习")) new Notice(`已生成卡片；${autoReviewNotice}`);
+      const notice = showExcerptNotice(this.plugin, card.id);
+      if (autoReviewNotice.startsWith("未加入复习")) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
     }
     return {
       card: structuredClone(card),

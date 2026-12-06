@@ -3202,7 +3202,10 @@ export class StudyWorkspaceView extends ItemView {
         }
       }else if(name==="Excerpt"){
         heading("Assistive Excerpt");toggle("Assistive Excerpt","assistiveExcerpt");
-        heading("Highlight operation");toggle("拖选文本自动高亮","autoHighlightOnSelect");toggle("Pop up menu after add excerpt","excerptPopup");toggle("Auto expand the rect selection horizontally","excerptAutoExpandRect");
+        heading("高亮与框选操作");
+        toggle("拖选文本自动高亮","autoHighlightOnSelect");
+        toggle("摘录后自动弹出操作菜单","excerptPopup");
+        toggle("矩形框选时自动横向吸附整行","excerptAutoExpandRect");
         heading("Excerpt color shortcuts");
         const reset=el("button",{text:"重置摘录颜色快捷键","aria-label":"重置摘录颜色快捷键"});reset.addEventListener("click",()=>{
           this.plugin.store.settings.colors=["#ffd54f","#ff8a80","#80cbc4","#9fa8da","#ce93d8","#a5d6a7"];this.plugin.store.settings.defaultColor="#ffd54f";this.plugin.store.save();new Notice("已重置摘录颜色快捷栏");

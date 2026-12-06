@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置，包括默认摘录连线和手写预测。
+ * [POS]: 保存插件设置，包括摘录菜单、框选吸附、默认摘录连线和手写预测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -222,6 +222,28 @@ export class MarginStudySettingTab extends PluginSettingTab {
         tg.setValue(s.autoHighlightOnSelect ?? false);
         tg.onChange((v) => {
           s.autoHighlightOnSelect = v;
+          this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("摘录后自动弹出操作菜单")
+      .setDesc("开启后，完成高亮或区域摘录时自动打开标注菜单。默认关闭，点击已有标注也能打开菜单。")
+      .addToggle((tg) => {
+        tg.setValue(s.excerptPopup ?? false);
+        tg.onChange((v) => {
+          s.excerptPopup = v;
+          this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("矩形框选时自动横向吸附整行")
+      .setDesc("矩形框选时，将选区横向扩展到选中文字所在的整行。")
+      .addToggle((tg) => {
+        tg.setValue(s.excerptAutoExpandRect ?? false);
+        tg.onChange((v) => {
+          s.excerptAutoExpandRect = v;
           this.plugin.store.save();
         });
       });

@@ -446,6 +446,7 @@ export interface MarginStudySettings {
   mobileLowRes?: boolean;
   inkPrediction?: boolean;
   assistiveExcerpt?: boolean;
+  /** 完成摘录后自动弹出标注操作菜单，默认关闭。 */
   excerptPopup?: boolean;
   textSelectionMenuActions?: string[];
   excerptLockColors?: boolean;
@@ -503,7 +504,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   blockSidebarSwipe: true,
   mobileLowRes: true,
   assistiveExcerpt: true,
-  excerptPopup: true,
+  excerptPopup: false,
   excerptLockColors: false,
   excerptAutoExpandRect: false,
   appleOcrEngine: true,
