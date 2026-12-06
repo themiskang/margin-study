@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、区域遮盖、默认摘录连线和手写预测。
+ * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、区域遮盖、文字挖空、摘录连线和手写预测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -267,6 +267,17 @@ export class MarginStudySettingTab extends PluginSettingTab {
         tg.setValue(s.nestedRegionOcclusion !== false);
         tg.onChange((v) => {
           s.nestedRegionOcclusion = v;
+          this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("高亮内再次高亮或划线默认挖空")
+      .setDesc("将高亮内再次划选的词句挖空。按住 Shift 可新建独立标注。")
+      .addToggle((tg) => {
+        tg.setValue(s.nestedTextCloze !== false);
+        tg.onChange((v) => {
+          s.nestedTextCloze = v;
           this.plugin.store.save();
         });
       });

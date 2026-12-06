@@ -100,6 +100,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   setting("settings.excerpt-popup", "摘录后自动弹出操作菜单", "完成高亮或区域摘录后自动打开标注菜单", ["弹窗", "浮窗", "excerptPopup", "减少弹窗"]),
   setting("settings.excerpt-auto-expand-rect", "矩形框选时自动横向吸附整行", "将矩形选区横向扩展到选中文字所在的整行", ["区域摘录", "横向扩展", "整行", "excerptAutoExpandRect"]),
   setting("settings.nested-region-occlusion", "区域摘录内再框选默认添加图片遮盖", "PDF 区域摘录内再框选时添加图片遮盖题，按住 Shift 新建独立区域", ["区域摘录", "图片遮挡", "套索", "nestedRegionOcclusion"]),
+  setting("settings.nested-text-cloze", "高亮内再次高亮或划线默认挖空", "在高亮内二次划选时增删文字挖空，按住 Shift 新建独立标注", ["填空", "高亮", "下划线", "nestedTextCloze"]),
   setting("settings.auto-card-highlight", "高亮后自动成卡", "高亮或下划线时自动生成摘录卡", ["自动成卡", "高亮成卡"]),
   setting("settings.auto-excerpt-min-chars", "自动摘录与成卡最短字数", "自动摘录与自动成卡的最短有效字数（中文，英文按 2 倍折算；0 关闭）", ["最短字数", "防误触", "autoExcerptMinChars"]),
   setting("settings.auto-card-region", "区域摘录自动成卡", "套索框选区域时自动生成摘录卡", ["区域摘录", "套索成卡"]),

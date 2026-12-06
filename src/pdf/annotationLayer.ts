@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器、存储与复习遮盖契约。
- * [OUTPUT]: 提供 PDF 标注控制器、区域摘录与选区调整。重框或缩放时将截图、遮盖和来源写入同一次撤重。文字重选临时放行文字命中。
- * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
+ * [OUTPUT]: 提供 PDF 标注、区域重框、文字重选与高亮内挖空。通过文字层转发高亮上的拖选，保留单击菜单。
+ * [POS]: 将手写、回忆遮罩、摘录与挖空锚点投影到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -15,8 +15,8 @@ import { saveVoiceBlob } from "../audio/voice";
 import { PenController, inkHitTest, measurePenCommit, paintInkStrokes } from "../annot/pen";
 import { inkLayerOpacity } from "../annot/inkLayers";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
-import { BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
-import type { AnnotationMenuOptions } from "../annot/baseController";
+import { BaseAnnotationController, SelTarget, TEXT_MARK_DRAG_PX, VoiceTarget } from "../annot/baseController";
+import type { AnnotationMenuOptions, CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { recognizeImage, mergeOcrWords } from "../ocr/ocr";
 import { annotationGeometry, clientRectToPdfRect, uniquePdfRects } from "../anchors/pdfGeometry";
@@ -37,8 +37,57 @@ type RegionMaskState = { cardId: string; signature: string };
 type PageAnnotation = { annId: string; els: HTMLElement[]; scale: number; page: number; fingerprint: string; strokes?: Stroke[][]; regionMasks?: RegionMaskState };
 type PageInkEntry = { ann: Annotation; strokes: Stroke[][]; projected: Stroke[][]; fingerprint: string; reference: boolean; masks: HTMLElement[] };
 type PageInkRaster = { canvas: HTMLCanvasElement; maskLayer: HTMLElement; layer: HTMLElement; wrapper: HTMLElement; width: number; height: number; ratio: number; scale: number; projection: string; recall: boolean; entries: PageInkEntry[]; observer: ResizeObserver | null; click: (event: MouseEvent) => void };
+type TextBox = CssRect & { page: number };
+type TextCaret = { node: Node; offset: number };
+type TextMarkDrag = { pointerId: number; x: number; y: number; anchor: TextCaret; dragged: boolean };
 
 const textReselectMarks = ":is(.ms-ann-highlight,.ms-ann-underline,.ms-ann-strike,.ms-ann-note):not(.ms-recall-mask)";
+
+function textBoxIntersection(first: TextBox, second: TextBox): TextBox[] {
+  if (first.page !== second.page) return [];
+  const left = Math.max(first.left, second.left), top = Math.max(first.top, second.top);
+  const width = Math.min(first.left + first.width, second.left + second.width) - left;
+  const height = Math.min(first.top + first.height, second.top + second.height) - top;
+  return width > 0 && height > 0 ? [{ page: first.page, left, top, width, height }] : [];
+}
+
+function textBoxArea(boxes: TextBox[]): number {
+  let area = 0;
+  for (const page of new Set(boxes.map(box => box.page))) {
+    const parts = boxes.filter(box => box.page === page);
+    const xs = [...new Set(parts.flatMap(box => [box.left, box.left + box.width]))].sort((a, b) => a - b);
+    for (let i = 1; i < xs.length; i++) {
+      const left = xs[i - 1], width = xs[i] - left;
+      const strip = parts.filter(box => box.left <= left && box.left + box.width >= xs[i]).sort((a, b) => a.top - b.top);
+      let bottom = -Infinity;
+      for (const box of strip) {
+        const next = box.top + box.height;
+        area += width * Math.max(0, next - Math.max(bottom, box.top));
+        bottom = Math.max(bottom, next);
+      }
+    }
+  }
+  return area;
+}
+
+function textBoxProgress(parent: TextBox[], target: TextBox): number {
+  const ordered = [...parent].sort((a, b) => a.page - b.page || a.top - b.top || a.left - b.left);
+  const x = target.left + target.width / 2, y = target.top + target.height / 2;
+  let offset = 0, closest = Infinity, position = 0;
+  for (const box of ordered) {
+    if (box.page === target.page) {
+      const within = Math.max(0, Math.min(box.width, x - box.left));
+      const vertical = Math.max(0, box.top - y, y - box.top - box.height);
+      const distance = Math.hypot(x - box.left - within, vertical);
+      if (distance < closest) {
+        closest = distance;
+        position = offset + within;
+      }
+    }
+    offset += box.width;
+  }
+  return position / offset;
+}
 const regionHandles = [
   ["nw", 0, 0, "左上角"], ["n", 50, 0, "上边"], ["ne", 100, 0, "右上角"], ["e", 100, 50, "右边"],
   ["se", 100, 100, "右下角"], ["s", 50, 100, "下边"], ["sw", 0, 100, "左下角"], ["w", 0, 50, "左边"],
@@ -95,6 +144,7 @@ export class AnnotationController extends BaseAnnotationController {
   private elMap = new Map<string, PageAnnotation>();
   private unsubscribeRegionMasks: (() => void) | undefined;
   private regionMaskCardsRevision = -1;
+  private textMarkDrag: TextMarkDrag | null = null;
 
   // 手写批注（仅平板）：每页一个 PenController
   private penControllers = new Map<number, PenController>();
@@ -115,6 +165,7 @@ export class AnnotationController extends BaseAnnotationController {
     this.reader = reader;
     this.attach();
     this.bindLasso();
+    this.getScrollContainer().addEventListener("click", this.onHighlightLayerClick);
     this.unsubscribeRegionMasks = plugin.store.subscribe?.(() => this.refreshRegionMasks());
     window.addEventListener("resize", this.onInkViewportResize);
   }
@@ -197,15 +248,17 @@ export class AnnotationController extends BaseAnnotationController {
     this.lassoOverlay = null;
   }
   abortActiveGestures(): void {
+    this.cancelTextMarkDrag();
     this.cancelRegionGesture();
     this.resetPenGestureWatch();
     for (const pen of this.penControllers.values()) pen.abortActiveGesture();
   }
-  protected onReleaseDocument(): void { this.cancelRegionGesture(); for (const page of this.inkRasters.keys()) this.releaseInkRaster(page); }
+  protected onReleaseDocument(): void { this.cancelTextMarkDrag(); this.cancelRegionGesture(); for (const page of this.inkRasters.keys()) this.releaseInkRaster(page); }
 
   async destroy(): Promise<void> {
     this.unsubscribeRegionMasks?.();
     this.getScrollContainer().removeEventListener("pointerdown", this.onLassoPointerDown);
+    this.getScrollContainer().removeEventListener("click", this.onHighlightLayerClick);
     window.removeEventListener("resize", this.onInkViewportResize);
     await super.destroy();
     for (const page of this.inkRasters.keys()) this.releaseInkRaster(page);
@@ -378,8 +431,88 @@ export class AnnotationController extends BaseAnnotationController {
     await this.extendAnnotation(ann.id);
   }
 
-  protected commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: { forceCard?: boolean; showPopup?: boolean }): void {
-    if (!this.docPath || target.kind !== "pdf") return;
+  private projectTextBoxes(parts: PdfPageGeometry[], space: Annotation["pdfCoordinateSpace"]): TextBox[] {
+    return parts.flatMap(({ page, rects }) => rects.flatMap(rect => {
+      const box = this.reader.projectRect(page, rect, space);
+      return box && box.width > 0 && box.height > 0 ? [{ ...box, page }] : [];
+    }));
+  }
+
+  private selectionContext(page: number, text: string): { prefix: string; suffix: string } {
+    const layer = this.reader.getPageRecord(page)?.textLayer;
+    const selection = window.getSelection();
+    if (!layer || !selection?.rangeCount || selection.toString() !== text) return { prefix: "", suffix: "" };
+    const range = selection.getRangeAt(0);
+    const context = document.createRange();
+    context.selectNodeContents(layer);
+    let prefix = "", suffix = "";
+    if (layer.contains(range.startContainer)) {
+      context.setEnd(range.startContainer, range.startOffset);
+      prefix = (context.toString() + text.slice(0, text.length - text.trimStart().length)).slice(-24);
+    }
+    const endLayer = range.endContainer.parentElement?.closest(".ms-text-layer");
+    if (endLayer && this.getScrollContainer().contains(endLayer)) {
+      context.selectNodeContents(endLayer);
+      context.setStart(range.endContainer, range.endOffset);
+      suffix = (text.slice(text.trimEnd().length) + context.toString()).slice(0, 24);
+    }
+    return { prefix, suffix };
+  }
+
+  protected findNestedTextCloze(target: SelTarget, text: string): NestedTextCloze | undefined {
+    const needle = text.trim();
+    if (target.kind !== "pdf" || !needle) return;
+    const pdfGeometry = target.pdfGeometry ?? [{ page: target.pageNum, rects: target.rects }];
+    const selected = this.projectTextBoxes(pdfGeometry, target.pdfCoordinateSpace);
+    const area = textBoxArea(selected);
+    if (!area) return;
+    let best: NestedTextCloze | undefined;
+    let bestArea = Infinity;
+    const context = this.selectionContext(target.pageNum, text);
+    for (const parent of this.cache) {
+      if (parent.type !== "highlight" || parent.overlay || this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
+      const displayed = this.mapAnnotationForDisplay(parent);
+      const parts = annotationGeometry(displayed);
+      if (!pdfGeometry.every(part => parts.some(outer => outer.page === part.page))) continue;
+      const boxes = this.projectTextBoxes(parts, displayed.pdfCoordinateSpace);
+      const parentArea = textBoxArea(boxes);
+      if (parentArea >= bestArea || (needle.length >= parent.text.trim().length && area >= parentArea * 0.95)) continue;
+      const covered = textBoxArea(selected.flatMap(box => boxes.flatMap(outer => textBoxIntersection(box, outer))));
+      if (covered / area < 0.85) continue;
+      const indices: number[] = [];
+      for (let index = parent.text.indexOf(needle); index >= 0; index = parent.text.indexOf(needle, index + 1)) indices.push(index);
+      if (!indices.length) continue;
+      const offset = indices.length === 1 ? indices[0] : this.matchRepeatedCloze(parent.text, needle, indices, boxes, selected, context);
+      const anchor = { ...parent, page: target.pageNum, rects: target.rects, pdfGeometry, pdfCoordinateSpace: target.pdfCoordinateSpace };
+      this.prepareAnnotation(anchor);
+      bestArea = parentArea;
+      best = { parent, span: { text: needle, start: offset, end: offset + needle.length, page: anchor.page,
+        rects: anchor.rects, pdfGeometry: anchor.pdfGeometry, pdfReferencePages: anchor.pdfReferencePages } };
+    }
+    return best;
+  }
+
+  private matchRepeatedCloze(text: string, needle: string, indices: number[], parent: TextBox[], selected: TextBox[],
+    { prefix, suffix }: { prefix: string; suffix: string }): number {
+    const target = [...selected].sort((a, b) => a.page - b.page || a.top - b.top || a.left - b.left);
+    const halfway = target.reduce((total, box) => total + box.width, 0) / 2;
+    let cursor = 0;
+    const middle = target.find(box => (cursor += box.width) >= halfway)!;
+    const centerX = middle.left + halfway - (cursor - middle.width);
+    const ratio = textBoxProgress(parent, { ...middle, left: centerX, width: 0 });
+    const candidates = indices.map(start => {
+      const end = start + needle.length;
+      let score = 0;
+      for (let n = 1; n <= prefix.length && prefix[prefix.length - n] === text[start - n]; n++) score++;
+      for (let n = 0; n < suffix.length && suffix[n] === text[end + n]; n++) score++;
+      return { start, score, distance: Math.abs((start + needle.length / 2) / text.length - ratio) };
+    });
+    candidates.sort((a, b) => b.score - a.score || a.distance - b.distance);
+    return candidates[0].start;
+  }
+
+  protected commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: CommitAnnotationOptions): void {
+    if (!this.docPath || target.kind !== "pdf" || this.tryNestedTextCloze(target, type, text, options)) return;
     const ann: Annotation = {
       id: uid("ann"),
       docPath: this.docPath,
@@ -1296,6 +1429,97 @@ export class AnnotationController extends BaseAnnotationController {
 
   private pageKey(annId: string, page: number): string { return `${page}\u0000${annId}`; }
 
+  private caretThroughTextMarks(page: number, x: number, y: number): TextCaret | undefined {
+    const record = this.reader.getPageRecord(page);
+    if (!record) return;
+    const marks = [...record.annLayer.querySelectorAll<HTMLElement>(textReselectMarks)].map(mark => ({
+      mark, pointerEvents: mark.style.pointerEvents,
+    }));
+    for (const { mark } of marks) mark.style.pointerEvents = "none";
+    try {
+      const point = document.caretPositionFromPoint?.(x, y);
+      const range = point ? undefined : document.caretRangeFromPoint?.(x, y);
+      const node = point?.offsetNode ?? range?.startContainer;
+      const offset = point?.offset ?? range?.startOffset;
+      if (node && offset !== undefined && record.textLayer.contains(node)) return { node, offset };
+    } finally {
+      for (const { mark, pointerEvents } of marks) mark.style.pointerEvents = pointerEvents;
+    }
+  }
+
+  private beginTextMarkDrag(event: PointerEvent, page: number): void {
+    if (event.button !== 0 || event.isPrimary === false || event.defaultPrevented || !this.canPassTextMarks()) return;
+    const { clientX: x, clientY: y, pointerId } = event;
+    const anchor = this.caretThroughTextMarks(page, x, y);
+    if (!anchor) return;
+    this.cancelTextMarkDrag();
+    this.textMarkDrag = { pointerId, x, y, anchor, dragged: false };
+    window.getSelection()?.removeAllRanges();
+    event.preventDefault();
+    window.addEventListener("pointermove", this.moveTextMarkDrag, true);
+  }
+
+  private moveTextMarkDrag = (event: PointerEvent): void => {
+    const drag = this.textMarkDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!this.canPassTextMarks() || !drag.anchor.node.isConnected) {
+      this.cancelTextMarkDrag();
+      return;
+    }
+    const { clientX: x, clientY: y } = event;
+    if (!drag.dragged && Math.hypot(x - drag.x, y - drag.y) < TEXT_MARK_DRAG_PX) return;
+    drag.dragged = true;
+    const page = document.elementFromPoint(x, y)?.closest<HTMLElement>(".ms-page");
+    if (!page || !this.getScrollContainer().contains(page)) return;
+    const focus = this.caretThroughTextMarks(Number(page.dataset.page), x, y);
+    if (focus) window.getSelection()?.setBaseAndExtent(drag.anchor.node, drag.anchor.offset, focus.node, focus.offset);
+  };
+
+  protected finishTextMarkDrag(event: PointerEvent): boolean {
+    this.moveTextMarkDrag(event);
+    return this.detachTextMarkDrag()?.dragged ?? false;
+  }
+
+  protected cancelTextMarkDrag(): void {
+    if (this.detachTextMarkDrag()?.dragged) window.getSelection()?.removeAllRanges();
+  }
+
+  private detachTextMarkDrag(): TextMarkDrag | null {
+    const drag = this.textMarkDrag;
+    if (!drag) return null;
+    this.textMarkDrag = null;
+    window.removeEventListener("pointermove", this.moveTextMarkDrag, true);
+    return drag;
+  }
+
+  private onHighlightLayerClick = (event: MouseEvent): void => {
+    if (event.defaultPrevented || !this.canPassTextMarks() ||
+        !this.getScrollContainer().closest('.ms-study-workspace[data-reader-tool="text"]') ||
+        this.wasRecentSelectionDrag(event) || window.getSelection()?.toString().trim()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target.closest(".ms-ann,.ms-ann-pop,.ms-extend-layer,.ms-overlay-handles-layer,a,button,input,select,textarea,[contenteditable]")) return;
+    const page = Number(target.closest<HTMLElement>(".ms-page")?.dataset.page);
+    const rec = this.reader.getPageRecord(page);
+    if (!rec || rec.renderedScale !== this.reader.getScale()) return;
+    const bounds = rec.canvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const x = (event.clientX - bounds.left) * rec.canvas.clientWidth / bounds.width;
+    const y = (event.clientY - bounds.top) * rec.canvas.clientHeight / bounds.height;
+    for (const ann of this.getAnnotationsForDisplay().reverse()) {
+      if (ann.overlay || this.isNotebookReference(ann) || (ann as LinkedPageAnnotation).referenceSource ||
+          !["highlight", "underline", "strike", "note"].includes(ann.type)) continue;
+      const rects = annotationGeometry(ann).find(part => part.page === page)?.rects ?? [];
+      const hit = rects.some(rect => {
+        const box = this.reader.projectRect(page, rect, ann.pdfCoordinateSpace);
+        return !!box && x >= box.left && x <= box.left + box.width && y >= box.top && y <= box.top + box.height;
+      });
+      if (hit) {
+        this.onAnnClick(ann, event);
+        return;
+      }
+    }
+  };
+
   private renderOnPage(ann: Annotation, pageNum: number, rects: PdfRect[]): void {
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec || rec.renderedScale !== this.reader.getScale()) return;
@@ -1412,7 +1636,11 @@ export class AnnotationController extends BaseAnnotationController {
       }
       div.dataset.annId = ann.id;
       div.title = ann.noteText || (ann.type === "note" ? "批注" : ann.text.slice(0, 80));
+      if (div.matches(textReselectMarks) && !this.isNotebookReference(ann) && !(ann as LinkedPageAnnotation).referenceSource) {
+        div.addEventListener("pointerdown", event => this.beginTextMarkDrag(event, pageNum));
+      }
       div.addEventListener("click", (ev) => {
+        if (!this.isRecallActive() && this.wasRecentSelectionDrag(ev)) return;
         ev.stopPropagation();
         this.onAnnClick(ann, ev);
       });
@@ -1437,6 +1665,25 @@ export class AnnotationController extends BaseAnnotationController {
         made.push(mask);
       }
     }
+    if (ann.type === "highlight" && !(ann as LinkedPageAnnotation).referenceSource) {
+      for (const span of ann.clozeSpans ?? []) {
+        if (!span.id || span.page === undefined) continue;
+        const anchor = this.mapAnnotationForDisplay({ ...ann, page: span.page, rects: span.rects ?? [],
+          pdfGeometry: span.pdfGeometry, pdfReferencePages: span.pdfReferencePages, pdfCoordinateSpace: "pdf" });
+        const parts = annotationGeometry(anchor).filter(part => part.page === pageNum);
+        for (const box of this.projectTextBoxes(parts, anchor.pdfCoordinateSpace)) {
+          const mark = el("div", { class: "ms-ann ms-ann-cloze-sub", "data-cloze-id": span.id,
+            "data-parent-ann-id": ann.id, "aria-hidden": "true" });
+          Object.assign(mark.style, {
+            left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
+            borderBottom: "2px dashed #d97706", background: "rgba(217,119,6,0.18)", pointerEvents: "none",
+            borderRadius: "2px", boxSizing: "border-box",
+          });
+          rec.annLayer.append(mark);
+          made.push(mark);
+        }
+      }
+    }
     finish();
   }
 
@@ -1453,7 +1700,7 @@ export class AnnotationController extends BaseAnnotationController {
   protected afterNoteEdited(ann: Annotation): void { this.renderOne(ann); }
 
   private annotationFingerprint(ann: Annotation, regionMasks = ann.type === "region" && !ann.overlay && ann.cardId ? this.regionMaskSignature(ann.cardId) : undefined): string {
-    return JSON.stringify([ann.type, ann.rects, ann.pdfGeometry, ann.pdfCoordinateSpace, ann.color, ann.text, ann.noteText, ann.audioPath, ann.pos, ann.cardId, ann.inkLayerId, ann.bindToInkLayer, ann.hostAnnotationId, ann.inkBrush, ann.inkWidth, ann.inkOpacity, ann.inkRecallPurpose, ann.overlay, (ann.type === "pen" || !!ann.overlay) && this.isInkReference(ann), regionMasks]);
+    return JSON.stringify([ann.type, ann.rects, ann.pdfGeometry, ann.pdfCoordinateSpace, ann.color, ann.text, ann.clozeSpans, ann.noteText, ann.audioPath, ann.pos, ann.cardId, ann.inkLayerId, ann.bindToInkLayer, ann.hostAnnotationId, ann.inkBrush, ann.inkWidth, ann.inkOpacity, ann.inkRecallPurpose, ann.overlay, (ann.type === "pen" || !!ann.overlay) && this.isInkReference(ann), regionMasks]);
   }
 
   refreshAll(): void {

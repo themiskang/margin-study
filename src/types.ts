@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型、脑图分支外观与鼠标模式、摘录落点契约及默认设置。
+ * [OUTPUT]: 提供项目数据类型、脑图分支外观与鼠标模式、摘录落点、文字挖空锚点及默认设置。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -102,6 +102,17 @@ export interface ExcerptBlock {
   image?: string;
 }
 
+export interface AnnotationClozeSpan {
+  id: string;
+  text: string;
+  start: number;
+  end: number;
+  page?: number;
+  rects?: PdfRect[];
+  pdfGeometry?: PdfPageGeometry[];
+  pdfReferencePages?: Annotation["pdfReferencePages"];
+}
+
 export interface Annotation {
   id: string;
   docPath: string;
@@ -137,6 +148,7 @@ export interface Annotation {
   audioPath?: string; // 语音批注：vault 内音频文件路径
   pos?: { x: number; y: number }; // HTML/Word 中语音/手写锚点（归一化坐标）
   text: string; // 选区文本 / 语音留空 / 区域 OCR 文本
+  clozeSpans?: AnnotationClozeSpan[]; // 父高亮原文的 UTF-16 偏移与文档内定位
   color: string; // hex
   noteText?: string; // 文字批注 / 备注
   cardId?: string; // 关联卡片
@@ -454,6 +466,7 @@ export interface MarginStudySettings {
   excerptAutoExpandRect?: boolean;
   /** PDF 区域摘录内再框选时添加图片遮盖，默认开启。 */
   nestedRegionOcclusion?: boolean;
+  nestedTextCloze?: boolean;
   research?: import("./research/contracts").ResearchPreferences;
   colors: string[];
   defaultColor: string;
@@ -513,6 +526,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   excerptLockColors: false,
   excerptAutoExpandRect: false,
   nestedRegionOcclusion: true,
+  nestedTextCloze: true,
   appleOcrEngine: true,
   ocrSelectionCorrection: false,
   accent: "indigo",

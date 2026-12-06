@@ -17,6 +17,7 @@
 - `lasso-ui-workflow-acceptance.mjs` 验证套索编辑、撤重、重载和导出。核对浮条零遮挡、笔迹逐点命中和命中路由拖拽位移。
 - `pdf-nested-region-occlusion-acceptance.mjs` 在普通与旋转 PDF 中验证框内遮盖、复习题、原位预览、删除和撤重。核对设置、回退手势、重叠阈值与扩行顺序。
 - `edit-highlight-selection-acceptance.mjs` 用 PDF 与 HTML 阅读器验证区域手柄、重框、遮盖与截图同步。核对文字重选、卡片正文保护、工具恢复和单步撤重。
+- `nested-text-cloze-acceptance.mjs` 用真实指针验证 PDF 独立阅读器、工作区手形与文本工具、HTML 的拖选与单击。核对重复字定位、设置持久化、卡片保护、复习题和单步撤重。
 - `card-delete-and-node-menu-acceptance.mjs` 运行 FB-04 合成宿主验收。核对列表与脑图删除、合并保护和单次撤销。
 - `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
 - `pdf-zoom-scroll-perf-acceptance.mjs` 在 DPR=2 下测密集文本列、滚轮预览和 50 页滚动。读取帧时、写入计数和 Chromium 样式重算时长。

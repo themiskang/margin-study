@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 161,
-  "source": "Including FB5-05 edit-highlight-selection, scripts/verify.mjs registers 161 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 162,
+  "source": "Including FB5-06 nested-text-cloze, scripts/verify.mjs registers 162 public automated suites with zero private fixture dependencies."
 }

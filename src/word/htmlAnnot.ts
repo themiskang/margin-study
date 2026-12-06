@@ -1,6 +1,6 @@
 /**
  * [INPUT]: HTML 阅读器的正文 DOM、已保存批注和公共批注控制器。
- * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。文字重选从已包裹的正文解析字符锚点，并重新渲染行内批注。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。字符锚点定位文字重选和高亮内挖空。行内标记保留正文字符。
  * [POS]: Word、EPUB、HTML 与 Markdown 阅读器共用的批注渲染和定位层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,6 +15,7 @@ import { PenController } from "../annot/pen";
 import { cloneStrokes } from "../annot/penGeometry";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
 import { BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
+import type { CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { NavigationHistory } from "../anchors/navigationHistory";
 import { unionCssRects } from "../anchors/pdfGeometry";
@@ -29,6 +30,23 @@ export interface HtmlReader {
 }
 
 interface HtmlReadingLocation { section?: string; sectionOffset: number; ratio: number; left: number; }
+
+// Selection.toString() 会在 HTML 块之间加入换行。只对齐空白差异。
+function alignClozeText(dom: string, parent: string) {
+  const toParent: number[] = [], toDom: number[] = [];
+  let i = 0, j = 0;
+  while (i < dom.length || j < parent.length) {
+    if (i < dom.length && dom[i] === parent[j]) {
+      toParent[i] = j;
+      toDom[j] = i;
+      i++;
+      j++;
+    } else if (/\s/.test(dom[i] ?? "")) i++;
+    else if (/\s/.test(parent[j] ?? "")) j++;
+    else return null;
+  }
+  return { toParent, toDom };
+}
 
 /** Word/HTML 标注控制器：选区→字符偏移、wrapRange 增量渲染（继承公共基类） */
 export class HtmlAnnotationController extends BaseAnnotationController {
@@ -256,8 +274,41 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     });
   }
 
-  protected commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: { forceCard?: boolean; showPopup?: boolean }): void {
-    if (!this.docPath || target.kind !== "html") return;
+  protected findNestedTextCloze(target: SelTarget, text: string): NestedTextCloze | undefined {
+    if (target.kind !== "html" || target.range.imageIndex !== undefined || !text.trim()) return;
+    let best: NestedTextCloze | undefined;
+    let bestLength = Infinity;
+    for (const parent of this.cache) {
+      if (parent.type !== "highlight" || parent.overlay || this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
+      const bounds = this.locateRange(parent);
+      if (!bounds) continue;
+      const { start, end } = target.range;
+      const length = bounds.end - bounds.start;
+      if (start < bounds.start || end > bounds.end || end - start >= length || length >= bestLength) continue;
+      const raw = target.range.exact ?? text;
+      const rawStart = start - bounds.start + raw.length - raw.trimStart().length;
+      const rawEnd = end - bounds.start - raw.length + raw.trimEnd().length;
+      const offsets = this.clozeTextOffsets(parent, bounds.start, bounds.end);
+      if (offsets === null) continue;
+      const first = offsets ? offsets.toParent[rawStart] : rawStart;
+      const last = offsets ? offsets.toParent[rawEnd - 1] : rawEnd - 1;
+      if (first === undefined || last === undefined || first > last) continue;
+      const exact = parent.text.slice(first, last + 1);
+      if (exact.replace(/\s/g, "") !== raw.replace(/\s/g, "")) continue;
+      best = { parent, span: { start: first, end: last + 1, text: exact } };
+      bestLength = length;
+    }
+    return best;
+  }
+
+  private clozeTextOffsets(ann: Annotation, start: number, end: number) {
+    const exact = ann.range?.exact ?? (end - start === ann.text.length ? ann.text
+      : this.textNodes(this.getBodyEl()).map(node => node.data).join("").slice(start, end));
+    return exact === ann.text ? undefined : alignClozeText(exact, ann.text);
+  }
+
+  protected commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: CommitAnnotationOptions): void {
+    if (!this.docPath || target.kind !== "html" || this.tryNestedTextCloze(target, type, text, options)) return;
     const ann: Annotation = {
       id: uid("ann"),
       docPath: this.docPath,
@@ -686,6 +737,13 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       return;
     }
     const nodes = this.textNodes(body);
+    const offsets = ann.clozeSpans?.length ? this.clozeTextOffsets(ann, start, end) : undefined;
+    const clozeSpans = offsets === null ? [] : (ann.clozeSpans ?? []).flatMap(cloze => {
+      const first = offsets ? offsets.toDom[cloze.start] : cloze.start;
+      const last = offsets ? offsets.toDom[cloze.end - 1] : cloze.end - 1;
+      return cloze.id && first !== undefined && last !== undefined
+        ? [{ id: cloze.id, start: first, end: last + 1 }] : [];
+    }).sort((a, b) => a.start - b.start);
     let total = 0;
     for (const node of nodes) {
       // 先累加偏移（无论是否已被其它标注包裹），保证重叠高亮的字符偏移对齐原文
@@ -702,7 +760,6 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       const localE = e2 - ns;
       const text = node.textContent || "";
       const before = text.slice(0, localS);
-      const mid = text.slice(localS, localE);
       const after = text.slice(localE);
       const parent = node.parentNode;
       if (!parent) continue;
@@ -719,10 +776,28 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       } else {
         span.style.borderBottom = `1px dashed ${ann.color}`;
       }
-      span.textContent = mid;
+      let cursor = localS;
+      for (const cloze of clozeSpans) {
+        const from = Math.max(cursor, start + cloze.start - ns);
+        const to = Math.min(localE, start + cloze.end - ns);
+        if (from >= to) continue;
+        if (cursor < from) span.append(text.slice(cursor, from));
+        const marker = el("span", { class: "ms-hl-cloze", "data-cloze-id": cloze.id, text: text.slice(from, to) });
+        Object.assign(marker.style, {
+          textDecoration: "underline dashed #d97706", textUnderlineOffset: "2px",
+          background: "rgba(217,119,6,0.16)", borderRadius: "2px",
+        });
+        span.append(marker);
+        cursor = to;
+      }
+      span.append(text.slice(cursor, localE));
       span.title = ann.noteText || (ann.type === "note" ? "批注" : ann.text.slice(0, 80));
       span.addEventListener("click", (ev) => {
-        ev.stopPropagation();
+        if (!this.isRecallActive()) {
+          const selection = window.getSelection();
+          if (this.wasRecentSelectionDrag(ev) || (selection?.rangeCount && !selection.isCollapsed &&
+              body.contains(selection.getRangeAt(0).commonAncestorContainer) && selection.toString().trim())) return;
+        }
         if (!this.reselectingTextAnnId) this.onAnnClick(ann, ev);
       });
       frag.append(span);

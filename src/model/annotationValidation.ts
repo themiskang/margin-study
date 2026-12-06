@@ -1,9 +1,21 @@
-/** Validate additive fields without changing legacy annotation identities or formats. */
+/**
+ * [INPUT]: 批注读写、冲突与备份边界传入的批注数据。
+ * [OUTPUT]: 校验批注身份、自由批注与可选文字挖空范围。
+ * [POS]: 为各存储入口共用同一批注验证规则。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 export function validateAnnotationExtras(annotation: unknown): void {
   if (!annotation || typeof annotation !== "object") throw new Error("标注格式无效");
   const ann = annotation as Record<string, any>;
   if (ann.inkBrush !== undefined && ann.inkBrush !== "pen" && ann.inkBrush !== "highlight") throw new Error("笔刷格式无效");
   if (ann.inkRecallPurpose !== undefined && (ann.inkBrush !== "highlight" || !["mask","highlight"].includes(ann.inkRecallPurpose))) throw new Error("荧光笔用途无效");
+  // FB5-05 已预留纯偏移快照。保留旧快照，完整挖空锚点必须有身份和正文。
+  if (ann.clozeSpans !== undefined && (!Array.isArray(ann.clozeSpans) || ann.clozeSpans.some(span =>
+    !span || ((span.id !== undefined || span.text !== undefined) &&
+      (typeof span.id !== "string" || typeof span.text !== "string")) ||
+    !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start ||
+    typeof ann.text !== "string" || span.end > ann.text.length
+  ))) throw new Error("文字挖空范围无效");
   if (ann.overlay === undefined) return;
   const overlay = ann.overlay;
   if (!overlay || typeof overlay !== "object" || Array.isArray(overlay) || !["text", "image"].includes(overlay.kind) || ann.type !== "note") throw new Error("自由批注格式无效");

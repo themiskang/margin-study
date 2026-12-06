@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 导出学习集工作区视图、摘录落点选择入口、锚点反馈与脑图节点实时尺寸。
- * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡、连线与区域遮盖设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
@@ -3172,9 +3172,9 @@ export class StudyWorkspaceView extends ItemView {
       content.replaceChildren();content.setAttribute("aria-label",name==="UI Theme"?"界面主题":name);head.lastElementChild!.textContent=name==="UI Theme"?"界面主题":name;
       categories.forEach(button=>button.setAttribute("aria-pressed",String(button.textContent===(name==="UI Theme"?"界面主题":name))));
       const heading=(text:string)=>content.append(el("h3",{text}));
-      const toggle=(label:string,key:"showFootnotesLinksOnMargin"|"hideMarginNumbers"|"tapPageEdges"|"assistiveExcerpt"|"autoHighlightOnSelect"|"excerptPopup"|"excerptLockColors"|"excerptAutoExpandRect"|"nestedRegionOcclusion"|"autoCardOnHighlight"|"autoCardOnRegion"|"autoNodeOnCard"|"excerptAutoConnect"|"appleOcrEngine"|"ocrSelectionCorrection")=>{
+      const toggle=(label:string,key:"showFootnotesLinksOnMargin"|"hideMarginNumbers"|"tapPageEdges"|"assistiveExcerpt"|"autoHighlightOnSelect"|"excerptPopup"|"excerptLockColors"|"excerptAutoExpandRect"|"nestedRegionOcclusion"|"nestedTextCloze"|"autoCardOnHighlight"|"autoCardOnRegion"|"autoNodeOnCard"|"excerptAutoConnect"|"appleOcrEngine"|"ocrSelectionCorrection")=>{
         const row=el("label",{class:"ms-reading-preference-row"}),input=el("input",{type:"checkbox","aria-label":label});
-        const defaultsOn = key === "excerptAutoConnect" || key === "nestedRegionOcclusion";
+        const defaultsOn = key === "excerptAutoConnect" || key === "nestedRegionOcclusion" || key === "nestedTextCloze";
         input.checked = defaultsOn ? this.plugin.store.settings[key] !== false : !!this.plugin.store.settings[key];
         input.addEventListener("change",()=>{this.plugin.store.settings[key]=input.checked;this.plugin.store.save();if(key==="autoHighlightOnSelect")this.syncAutomaticTextExcerpt();if(key==="appleOcrEngine"&&this.reader instanceof ReaderView)this.reader.refreshOcr();});row.append(el("span",{text:label}),input);content.append(row);
       };
@@ -3208,6 +3208,7 @@ export class StudyWorkspaceView extends ItemView {
         toggle("摘录后自动弹出操作菜单","excerptPopup");
         toggle("矩形框选时自动横向吸附整行","excerptAutoExpandRect");
         toggle("区域摘录内再框选默认添加图片遮盖","nestedRegionOcclusion");
+        toggle("高亮内再次高亮或划线默认挖空","nestedTextCloze");
         heading("Excerpt color shortcuts");
         const reset=el("button",{text:"重置摘录颜色快捷键","aria-label":"重置摘录颜色快捷键"});reset.addEventListener("click",()=>{
           this.plugin.store.settings.colors=["#ffd54f","#ff8a80","#80cbc4","#9fa8da","#ce93d8","#a5d6a7"];this.plugin.store.settings.defaultColor="#ffd54f";this.plugin.store.save();new Notice("已重置摘录颜色快捷栏");

@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
- * [OUTPUT]: 提供批注编辑、文字范围重选、摘录菜单、填空制卡与摘录落点。选区与关联卡片共用阅读器撤重。跟随模式推进分支锚点。
+ * [OUTPUT]: 提供选区操作、文字重选、高亮内挖空、填空制卡与摘录落点。选区与关联卡片共用阅读器撤重。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
 import { collectCanvasNodeBounds, estimateNodeBounds, findChildNodePosition, findFreeNodePosition, NODE_VERTICAL_GAP, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
 import type MarginStudyPlugin from "../main";
-import { Annotation, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
+import { Annotation, AnnotationClozeSpan, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
 import { uid } from "../utils/id";
 import { renderContextActionMenu } from "./contextActions";
@@ -41,7 +41,7 @@ import { openInlineTextEditor } from "./inlineTextEditor";
 import { annotationTextRuns } from "./textRuns";
 import type { OverlayBox, OverlaySurface } from "./overlay";
 import { imageUrl } from "../review/content";
-import { hasCloze } from "../utils/markdown";
+import { hasCloze, parseCloze, togglePlainCloze } from "../utils/markdown";
 import { sha256Hex } from "../utils/sha256";
 
 type ExcerptPlacement = {
@@ -182,8 +182,8 @@ export type SelTarget =
   | { kind: "html"; range: DomRange };
 
 type SelectionEditAnnotation = Partial<Pick<Annotation,
-  "text" | "range" | "page" | "rects" | "pdfGeometry" | "pdfCoordinateSpace" | "pdfReferencePages" | "image"
->> & { clozeSpans?: unknown };
+  "text" | "range" | "page" | "rects" | "pdfGeometry" | "pdfCoordinateSpace" | "pdfReferencePages" | "image" | "clozeSpans"
+>>;
 type SelectionEditCard = Partial<Pick<Card, "front" | "page" | "sources" | "image" | "images" | "occlusions">>;
 
 function selectionEditFields<T extends object>(value: T, fields: object): Partial<T> {
@@ -222,6 +222,43 @@ export interface CommitAnnotationOptions {
   suppressNotice?: boolean;
   focusCloze?: boolean;
   excerptDestination?: DirectExcerptDestination;
+  skipNestedCloze?: boolean;
+}
+
+export const TEXT_MARK_DRAG_PX = 4;
+export type NestedTextCloze = {
+  parent: Annotation;
+  span: Omit<AnnotationClozeSpan, "id">;
+};
+
+function nestedClozeFrontRange(front: string, parentText: string, start: number, end: number) {
+  const tokens = parseCloze(front);
+  const plain = tokens.map(token => token.text).join("");
+  if (plain.trim() !== parentText.trim()) {
+    throw new Error("卡片正文已手动编辑，无法自动定位挖空。按住 Shift 可新建独立标注。");
+  }
+  const shift = parentText.trimStart().length - parentText.length + plain.length - plain.trimStart().length;
+  const plainStart = start + shift, plainEnd = end + shift;
+  let sourceOffset = 0, plainOffset = 0;
+  for (const token of tokens) {
+    const next = plainOffset + token.text.length;
+    if (token.type === "cloze" && plainStart < next && plainEnd > plainOffset) {
+      if (token.index === 0 && plainStart === plainOffset && plainEnd === next) {
+        return { start: sourceOffset, end: sourceOffset + token.text.length + 4, added: false, plain };
+      }
+      break;
+    }
+    if (token.type === "text" && plainStart >= plainOffset && plainEnd <= next) {
+      return { start: sourceOffset + plainStart - plainOffset, end: sourceOffset + plainEnd - plainOffset, added: true, plain };
+    }
+    sourceOffset += token.text.length;
+    if (token.type === "cloze") {
+      const header = /^\{\{c[1-9]\d*::/.exec(front.slice(sourceOffset - token.text.length));
+      sourceOffset += (header ? header[0].length + 2 : 4) + (token.hint === undefined ? 0 : token.hint.length + 2);
+    }
+    plainOffset = next;
+  }
+  throw new Error("所选文字与已有挖空重叠，请重新选择完整词句。");
 }
 export interface AnnotationMenuOptions {
   syncDocumentSelection?: boolean;
@@ -324,6 +361,7 @@ function annotationContentFingerprint(ann: Annotation): string {
     text: ann.text ?? "",
     rects: ann.rects ?? [],
     pdfGeometry: ann.pdfGeometry ?? null,
+    clozeSpans: ann.clozeSpans ?? [],
     color: ann.color ?? "",
     noteText: ann.noteText ?? "",
     cardId: ann.cardId ?? "",
@@ -617,7 +655,7 @@ export abstract class BaseAnnotationController {
       reset.addEventListener('click',()=>{if(reset.disabled)return;this.blockHistory.push(new Set(this.selectedBlocks));this.selectedBlocks.clear();sync();});
       fold.addEventListener('click',()=>{if(fold.hidden||this.assistiveMode!=='block'||this.disposed||this.releasing||!sc.isConnected)return;const image=selectedImageEntry();if(!image)return;const probe=this.assistiveCandidates().find(candidate=>!!candidate.image&&JSON.stringify([candidate.target,candidate.text,true])===image.key);if(!probe)return;const action=this.selectionActions(probe.target,'').find(item=>item.id==='fold');if(!action)return;this.setBlockSelectionMode(false);sc.dispatchEvent(new CustomEvent('ms-block-selection-change',{bubbles:true}));void Promise.resolve(action.run()).catch(error=>new Notice('折页失败：'+String(error)));});
       textAction.addEventListener('click',()=>{if(textAction.disabled||this.continuousExcerpt)return;const content=selectedContent();if(!content||(!content.text.trim()&&!content.images.length))return;
-        if(!content.images.length){const range=selectedRange();if(!range)return;const target=this.resolveSelection(range);if(!target)return;const before=new Set(this.cache.map(ann=>ann.id));this.setBlockSelectionMode(false);this.commitAnnotation(target,'highlight',this.color,range.toString());const annotation=this.cache.find(ann=>!before.has(ann.id));if(annotation){annotation.excerptBlocks=content.blocks;this.persist();this.addRegionToMindmap(annotation);if(annotation.cardId)this.plugin.store.updateCard(annotation.cardId,{front:content.text,excerptBlocks:content.blocks});}}
+        if(!content.images.length){const range=selectedRange();if(!range)return;const target=this.resolveSelection(range);if(!target)return;const before=new Set(this.cache.map(ann=>ann.id));this.setBlockSelectionMode(false);this.commitAnnotation(target,'highlight',this.color,range.toString(),{skipNestedCloze:true});const annotation=this.cache.find(ann=>!before.has(ann.id));if(annotation){annotation.excerptBlocks=content.blocks;this.persist();this.addRegionToMindmap(annotation);if(annotation.cardId)this.plugin.store.updateCard(annotation.cardId,{front:content.text,excerptBlocks:content.blocks});}}
         else {const target=content.target,ann:Annotation={id:uid('ann'),docPath:this.docPath!,docKind:target.kind==='pdf'?'pdf':'html',page:target.kind==='pdf'?target.pageNum:0,type:'region',rects:target.kind==='pdf'?target.rects:[],pdfGeometry:target.kind==='pdf'?target.pdfGeometry:undefined,pdfCoordinateSpace:target.kind==='pdf'?target.pdfCoordinateSpace:undefined,range:target.kind==='html'?target.range:undefined,text:content.text,color:this.color,image:content.images[0],images:content.images.slice(1),excerptBlocks:content.blocks,createdAt:todayStr()};this.setBlockSelectionMode(false);this.pushAnnotation(ann);this.addRegionToMindmap(ann);}
         sc.dispatchEvent(new CustomEvent('ms-block-selection-change',{bubbles:true}));});
       choose.addEventListener('click',()=>{if(choose.disabled||this.assistiveMode!=='block')return;const view=this.getScrollContainer(),imageEntry=selectedImageEntry();if(imageEntry){const revision=this.documentRevision,path=this.docPath,session=this.selectionSession,probe=this.assistiveCandidates().find(candidate=>!!candidate.image&&JSON.stringify([candidate.target,candidate.text,true])===imageEntry.key);if(!probe||!path)return;const image=typeof probe.image==='function'?probe.image():probe.image;if(!image||revision!==this.documentRevision||path!==this.docPath||session!==this.selectionSession||!view.isConnected||this.disposed||this.releasing)return;this.setBlockSelectionMode(false);this.commitRegion(probe.target,image,probe.text);view.dispatchEvent(new CustomEvent('ms-block-selection-change',{bubbles:true}));return;}const chosen=selectedTextEntries(),selection=window.getSelection();if(!chosen.length||!selection)return;for(const entry of chosen){const part=entry.candidate.range!;if(!part.startContainer.isConnected||!part.endContainer.isConnected||!view.contains(part.commonAncestorContainer)||part.toString().trim()!==entry.candidate.text||JSON.stringify(this.resolveSelection(part))!==JSON.stringify(entry.candidate.target))return;}const first=chosen[0].candidate.range!,last=chosen[chosen.length-1].candidate.range!,range=first.cloneRange();try{range.setEnd(last.endContainer,last.endOffset);}catch{return;}if(range.collapsed||!this.resolveSelection(range))return;this.setBlockSelectionMode(false);selection.removeAllRanges();selection.addRange(range);this.handleSelection(true);view.dispatchEvent(new CustomEvent('ms-block-selection-change',{bubbles:true}));});
@@ -872,6 +910,7 @@ export abstract class BaseAnnotationController {
   protected abstract resolveSelection(range: Range): SelTarget | null;
   /** 由选区定位信息 + 类型 构造并渲染一条标注 */
   protected abstract commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: CommitAnnotationOptions): void;
+  protected findNestedTextCloze(_target: SelTarget, _text: string): NestedTextCloze | undefined { return; }
   /** 增量渲染单条标注 */
   protected abstract renderOne(ann: Annotation): void;
   /** 增量移除单条标注的 DOM */
@@ -1180,6 +1219,8 @@ export abstract class BaseAnnotationController {
     end: { x: number; y: number };
     detail: number;
     touchLongPress: boolean;
+    shiftKey: boolean;
+    crossedTextMark: boolean;
     selectionText: string;
     timestamp: number;
     committed: boolean;
@@ -1266,6 +1307,7 @@ export abstract class BaseAnnotationController {
     if (!this.pointerSelecting) return;
     if (this.selectionPointerId !== null && event.pointerId !== this.selectionPointerId) return;
     const start = this.selectionDragStart;
+    const crossedTextMark = this.finishTextMarkDrag(event);
     this.pointerSelecting = false;
     this.selectionPointerId = null;
     this.selectionDragStart = null;
@@ -1274,7 +1316,7 @@ export abstract class BaseAnnotationController {
     const selText = sel && !sel.isCollapsed ? sel.toString() : "";
     if (start) {
       const moveDist = Math.hypot(event.clientX - start.x, event.clientY - start.y);
-      const isStationaryTap = moveDist <= 2;
+      const isStationaryTap = moveDist <= 2 && !crossedTextMark;
       if (isStationaryTap && this.lastPointerDownMeta) {
         this.lastPointerDownMeta.completedTap = true;
       } else {
@@ -1291,6 +1333,8 @@ export abstract class BaseAnnotationController {
         end: { x: event.clientX, y: event.clientY },
         detail,
         touchLongPress,
+        shiftKey: event.shiftKey,
+        crossedTextMark,
         selectionText: selText,
         timestamp: Date.now(),
         committed: false,
@@ -1308,12 +1352,32 @@ export abstract class BaseAnnotationController {
   };
 
   private onSelectionPointerCancel = (): void => {
+    this.cancelTextMarkDrag();
     this.pointerSelecting = false;
     this.pendingSelection = false;
     this.selectionPointerId = null;
     this.selectionDragStart = null;
     this.unbindSelectionPointerWindowListeners();
   };
+
+  protected finishTextMarkDrag(_event: PointerEvent): boolean { return false; }
+  protected cancelTextMarkDrag(): void {}
+
+  protected isRecallActive(): boolean {
+    return !!this.getScrollContainer().closest(".ms-reader-root.ms-recall");
+  }
+
+  protected canPassTextMarks(): boolean {
+    return !this.disposed && !this.releasing && !this.voicePlacing && !this.penMode && !this.lassoMode &&
+      this.assistiveMode !== "block" && !this.overlayPlacement && !this.reselectingTextAnnId && !this.isRecallActive();
+  }
+
+  protected wasRecentSelectionDrag(event: MouseEvent): boolean {
+    const drag = this.lastSelectionDrag;
+    return !!drag && event.detail > 0 && Date.now() - drag.timestamp < 500 &&
+      Math.hypot(event.clientX - drag.end.x, event.clientY - drag.end.y) < TEXT_MARK_DRAG_PX &&
+      (drag.crossedTextMark || !isPointerMicroDrag(drag.start, drag.end, 1, TEXT_MARK_DRAG_PX));
+  }
 
   // 选区变化（鼠标与平板触摸通用）触发选区捕获，200ms 防抖（体验增强 M）
   private onSelectionChange = (): void => {
@@ -1467,6 +1531,83 @@ export abstract class BaseAnnotationController {
 
   protected renderSelectionEdit(_before: Annotation, _after: Annotation): void { this.onAnnotationsChanged(); }
 
+  protected tryNestedTextCloze(target: SelTarget, type: AnnotationType, text: string, options?: CommitAnnotationOptions): boolean {
+    if ((type !== "highlight" && type !== "underline") || this.plugin.store.settings.nestedTextCloze === false ||
+        options?.skipNestedCloze || options?.forceCard || options?.focusCloze || options?.excerptDestination ||
+        this.continuousExcerpt || this.reselectingTextAnnId || this.isRecallActive() || this.applyingEditHistory) return false;
+    const match = this.findNestedTextCloze(target, text);
+    if (!match) return false;
+    try {
+      this.toggleNestedTextCloze(match);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error));
+    }
+    return true;
+  }
+
+  private toggleNestedTextCloze({ parent, span }: NestedTextCloze): void {
+    const store = this.plugin.store;
+    const existing = parent.cardId ? store.getCard(parent.cardId) : undefined;
+    const front = existing?.front ?? parent.text;
+    const range = nestedClozeFrontRange(front, parent.text, span.start, span.end);
+    const nextFront = togglePlainCloze(front, range.start, range.end);
+    if (parseCloze(nextFront).map(token => token.text).join("") !== range.plain) {
+      throw new Error("所选文字含有挖空标记，请重新选择完整词句。");
+    }
+    const before = { front, excerptBlocks: structuredClone(existing ? existing.excerptBlocks : parent.excerptBlocks) };
+    const beforeSpans = structuredClone(parent.clozeSpans);
+    const nextSpans = (beforeSpans ?? []).filter(item => item.start !== span.start || item.end !== span.end);
+    if (range.added) nextSpans.push({ ...span, id: uid("cloze") });
+    const afterSpans = nextSpans.length ? nextSpans : undefined;
+    const draft = { ...parent };
+    let linked: LinkedCardCreationRecord | undefined;
+    const cardId = store.applyLinkedSilentMutation(() => {
+      if (!existing) linked = this.makeCard(draft, "excerpt", true, true, undefined, true);
+      const card = existing ?? linked?.card;
+      if (!card) throw new Error("无法为高亮创建卡片。");
+      store.toggleTextCloze(card.id, "excerpt", range.start, range.end);
+      return card.id;
+    });
+    if (linked) {
+      // 挖空撤销后保留基础卡片。原高亮的创建历史继续拥有新关联卡片。
+      const creation = this.editUndo.find(item => item.kind === "excerpt" && item.mode === "create" &&
+        item.annotation.id === parent.id && annotationContentFingerprint(item.annotation) === annotationContentFingerprint(parent));
+      if (creation?.kind === "excerpt" && creation.mode === "create") {
+        creation.annotation.cardId = cardId;
+        creation.linkedCard = linked;
+      }
+    }
+    const after = { front: nextFront, excerptBlocks: structuredClone(store.getCard(cardId)?.excerptBlocks) };
+    const path = this.docPath, revision = this.documentRevision, parentId = parent.id;
+    const anchor = structuredClone({ text: parent.text, page: parent.page, rects: parent.rects, range: parent.range,
+      pdfGeometry: parent.pdfGeometry, pdfCoordinateSpace: parent.pdfCoordinateSpace, pdfReferencePages: parent.pdfReferencePages });
+    const paint = (ann: Annotation, clozeSpans: AnnotationClozeSpan[] | undefined) => {
+      const previous = { ...ann };
+      ann.cardId = cardId;
+      ann.clozeSpans = structuredClone(clozeSpans);
+      this.persist();
+      this.renderSelectionEdit(previous, ann);
+      this.plugin.refreshSidebar();
+      this.plugin.refreshMindmap();
+    };
+    paint(parent, afterSpans);
+    const label = range.added ? "高亮内添加挖空" : "取消高亮内挖空";
+    this.recordDocumentEdit(label, async redo => {
+      this.cancelSelectionEdit();
+      const current = this.editableSelectionAnnotation(parentId);
+      const card = store.getCard(cardId);
+      const expected = redo ? before : after;
+      if (path !== this.docPath || revision !== this.documentRevision || !current || current.cardId !== cardId ||
+          !selectionEditFieldsMatch(current, { ...anchor, clozeSpans: redo ? beforeSpans : afterSpans }) ||
+          !card || card.groupId || !selectionEditFieldsMatch(card, expected)) {
+        throw new Error("高亮或卡片已在其他位置修改，无法重放挖空。");
+      }
+      store.applyLinkedSilentMutation(() => store.updateCard(cardId, structuredClone(redo ? after : before)));
+      paint(current, redo ? afterSpans : beforeSpans);
+    });
+    new Notice(range.added ? "已在高亮内添加挖空，可撤销" : "已取消该处挖空，可撤销");
+  }
+
   private handleSelection(fromBlock = false): void {
     if (this.disposed || this.releasing || !this.docPath || this.voicePlacing || this.penMode || this.lassoMode || this.assistiveMode === "block" || !this.getScrollContainer().isConnected) return;
     if (!fromBlock && this.pointerSelecting) return;
@@ -1496,7 +1637,7 @@ export abstract class BaseAnnotationController {
       const sameSelection = !drag.selectionText || drag.selectionText === selectedText;
       if (!drag.committed && (!fresh || !sameSelection)) {
         this.lastSelectionDrag = null;
-      } else if (!drag.committed && !drag.touchLongPress && isPointerMicroDrag(drag.start, drag.end, drag.detail)) {
+      } else if (!drag.committed && !drag.touchLongPress && !drag.crossedTextMark && isPointerMicroDrag(drag.start, drag.end, drag.detail)) {
         this.removePop();
         return;
       }
@@ -1528,13 +1669,19 @@ export abstract class BaseAnnotationController {
       this.lastSelectionDrag = null;
     }
     const meetsMinLength = meetsExcerptMinLength(selectedText, this.plugin.store.settings.autoExcerptMinChars);
+    const skipNestedCloze = this.lastSelectionDrag?.shiftKey;
+    if (this.automaticTextExcerpt && !fromBlock && this.tryNestedTextCloze(target, "highlight", selectedText, { skipNestedCloze })) {
+      sel.removeAllRanges();
+      this.removePop();
+      return;
+    }
     if (this.automaticTextExcerpt && !fromBlock && !this.pointerSelecting && (this.continuousExcerpt || meetsMinLength)) {
       const unchanged = last && last.revision === this.documentRevision && last.text === selectedText && last.target === targetKey && last.range.startContainer === range.startContainer && last.range.startOffset === range.startOffset && last.range.endContainer === range.endContainer && last.range.endOffset === range.endOffset && this.cache.some(ann => ann.id === last.annotationId);
       let committedAnnId = unchanged ? last.annotationId : this.highlightForSelection(target, selectedText)?.id;
       if (!committedAnnId) {
         const before = new Set(this.cache.map(ann => ann.id));
         const continuousCount = this.continuousExcerpt?.count;
-        this.commitAnnotation(target, "highlight", this.color, selectedText);
+        this.commitAnnotation(target, "highlight", this.color, selectedText, { skipNestedCloze: true });
         committedAnnId = this.cache.find(ann => !before.has(ann.id))?.id;
         const session = this.continuousExcerpt;
         if (!committedAnnId && session && session.count !== continuousCount) committedAnnId = session.annotationId;
@@ -1600,6 +1747,8 @@ export abstract class BaseAnnotationController {
     this.removePop();
     document.dispatchEvent(new Event("ms-reader-menu-opening"));
     const pop = el("div", { class: "ms-ann-pop" });
+    let skipNestedCloze = false;
+    pop.addEventListener("click", event => { skipNestedCloze = event.shiftKey; }, true);
     this.watchCompetingMenus();
     const revision = this.documentRevision, path = this.docPath, session = this.selectionSession, view = this.getScrollContainer();
     const selectionIsCurrent = () => range.startContainer.isConnected && range.endContainer.isConnected && view.contains(range.commonAncestorContainer) && !this.disposed && !this.releasing && !!path && path === this.docPath && revision === this.documentRevision && session === this.selectionSession && view.isConnected && view === this.getScrollContainer() && !this.voicePlacing && !this.penMode && !this.lassoMode && this.assistiveMode !== "block";
@@ -1610,24 +1759,24 @@ export abstract class BaseAnnotationController {
     for (const [type, label] of [["highlight", "高亮"], ["underline", "下划线"], ["strike", "删除线"], ["note", "批注"]] as const) {
       actions.push({ id: type, label, group: "excerpt", run: async () => {
         if (!target) return;
-        if (selectionIsCurrent()) this.commitAnnotation(target, type, this.color, text);
+        if (selectionIsCurrent()) this.commitAnnotation(target, type, this.color, text, { skipNestedCloze });
       }});
     }
     actions.push({ id: "excerpt-card", label: "摘录卡", group: "excerpt", run: async () => {
       if (!target) return;
-      if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false });
+      if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, skipNestedCloze: true });
     }});
     actions.push({ id: "cloze-card", label: "填空卡", group: "excerpt", run: () => {
       if (!target || !selectionIsCurrent()) return;
       const existing = this.highlightForSelection(target, text);
       if (existing) this.openAnnotationCloze(existing);
-      else this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, focusCloze: true });
+      else this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, focusCloze: true, skipNestedCloze: true });
     }});
     actions.push({ id: "choose-excerpt-destination", label: "摘录到…", group: "excerpt", run: () => {
       if (!target || !selectionIsCurrent()) return;
       return this.pickDirectExcerptDestination(destination => {
         if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, {
-          forceCard: true, showPopup: false, excerptDestination: destination,
+          forceCard: true, showPopup: false, excerptDestination: destination, skipNestedCloze: true,
         });
       });
     }});
@@ -1637,7 +1786,7 @@ export abstract class BaseAnnotationController {
     for (const color of this.plugin.store.getEffectiveSceneSettings().colors.slice(0, 4)) {
       actions.push({ id: "color:" + color, label: "摘录颜色 " + color, color, group: "color", run: async () => {
         if (!target) return;
-        if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", color, text);
+        if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", color, text, { skipNestedCloze });
       }});
     }
     if(target&&this.plugin.store.settings.ocrSelectionCorrection)actions.push({id:"ocr-highlight",label:"识别选区并高亮",group:"excerpt",run:async()=>{const corrected=await this.correctSelectionText(target,text);if(selectionIsCurrent())this.commitAnnotation(target,"highlight",this.color,corrected);}});
