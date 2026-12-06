@@ -452,6 +452,8 @@ export interface MarginStudySettings {
   textSelectionMenuActions?: string[];
   excerptLockColors?: boolean;
   excerptAutoExpandRect?: boolean;
+  /** PDF 区域摘录内再框选时添加图片遮盖，默认开启。 */
+  nestedRegionOcclusion?: boolean;
   research?: import("./research/contracts").ResearchPreferences;
   colors: string[];
   defaultColor: string;
@@ -510,6 +512,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   excerptPopup: false,
   excerptLockColors: false,
   excerptAutoExpandRect: false,
+  nestedRegionOcclusion: true,
   appleOcrEngine: true,
   ocrSelectionCorrection: false,
   accent: "indigo",

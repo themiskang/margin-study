@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情、脑图节点选择与落位计算。
- * [OUTPUT]: 提供批注编辑、摘录菜单和提示、填空制卡与摘录落点。跟随模式读取锚点所在分支并推进锚点。
+ * [OUTPUT]: 提供批注编辑、摘录菜单和提示、填空制卡与摘录落点。调用方可在一次阅读器编辑内统一反馈。跟随模式读取锚点所在分支并推进锚点。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -3370,7 +3370,7 @@ export abstract class BaseAnnotationController {
   }
 
   protected makeCard(ann: Annotation, type: CardType, silent = false, linkedToReaderEdit = false,
-    directDestination?: DirectExcerptDestination): LinkedCardCreationRecord | undefined {
+    directDestination?: DirectExcerptDestination, suppressNotice = false): LinkedCardCreationRecord | undefined {
     const front =
       ann.overlay?.kind === "image" ? ann.text || "[图片批注]" : ann.overlay?.kind === "text" ? ann.text : ann.type === "voice"
         ? "[语音批注]"
@@ -3443,20 +3443,22 @@ export abstract class BaseAnnotationController {
     }
     const initialReviewLogs = (store.reviewLogs ?? []).filter(l => !beforeLogIds.has(l.id)).map(l => structuredClone(l));
     const initialDeckIds = (store.reviewDecks ?? []).filter(d => !beforeDeckMembership.get(d.id) && d.cardIds.includes(card.id)).map(d => d.id);
-    if (type === "excerpt") {
-      // 5.0.2：摘录提示带「定位」动作；不自动切换视图。
-      const notice = showExcerptNotice(this.plugin, card.id);
-      if (autoReviewNotice) {
-        if (linkedToReaderEdit) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
-        else new Notice(autoReviewNotice);
+    if (!suppressNotice) {
+      if (type === "excerpt") {
+        // 5.0.2：摘录提示带「定位」动作；不自动切换视图。
+        const notice = showExcerptNotice(this.plugin, card.id);
+        if (autoReviewNotice) {
+          if (linkedToReaderEdit) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
+          else new Notice(autoReviewNotice);
+        }
+      } else if (!silent) {
+        const label = type === "comment" ? "评论卡" : "闪卡";
+        new Notice(`已生成${label}，可在侧边栏「卡片」或脑图拖拽使用${autoReviewNotice ? `；${autoReviewNotice}` : ""}`);
+      } else {
+        // 5.0.2：自动摘录只给“可定位”的提示，不抢阅读视图。
+        const notice = showExcerptNotice(this.plugin, card.id);
+        if (autoReviewNotice.startsWith("未加入复习")) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
       }
-    } else if (!silent) {
-      const label = type === "comment" ? "评论卡" : "闪卡";
-      new Notice(`已生成${label}，可在侧边栏「卡片」或脑图拖拽使用${autoReviewNotice ? `；${autoReviewNotice}` : ""}`);
-    } else {
-      // 5.0.2：自动摘录只给“可定位”的提示，不抢阅读视图。
-      const notice = showExcerptNotice(this.plugin, card.id);
-      if (autoReviewNotice.startsWith("未加入复习")) notice.noticeEl?.append(document.createTextNode(" " + autoReviewNotice));
     }
     return {
       card: structuredClone(card),

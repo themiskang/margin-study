@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、默认摘录连线和手写预测。
+ * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、区域遮盖、默认摘录连线和手写预测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -256,6 +256,17 @@ export class MarginStudySettingTab extends PluginSettingTab {
         tg.setValue(s.excerptAutoExpandRect ?? false);
         tg.onChange((v) => {
           s.excerptAutoExpandRect = v;
+          this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("区域摘录内再框选默认添加图片遮盖")
+      .setDesc("在 PDF 区域摘录内再次框选时添加图片遮盖题。按住 Shift 可新建独立区域。")
+      .addToggle((tg) => {
+        tg.setValue(s.nestedRegionOcclusion !== false);
+        tg.onChange((v) => {
+          s.nestedRegionOcclusion = v;
           this.plugin.store.save();
         });
       });

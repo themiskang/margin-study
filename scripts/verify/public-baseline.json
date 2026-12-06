@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 159,
-  "source": "Including FB5-03 mindmap-mouse-mode, scripts/verify.mjs registers 159 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 160,
+  "source": "Including FB5-04 pdf-nested-region-occlusion, scripts/verify.mjs registers 160 public automated suites with zero private fixture dependencies."
 }
