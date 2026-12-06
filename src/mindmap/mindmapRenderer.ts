@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。
+ * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
  * [OUTPUT]: 提供脑图渲染、事务化改挂、分支排列、分支样式面板与节点选择器。
  * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -23,6 +23,7 @@ import { openStudySetExport, hasStudySetContent } from "../export/studySetExport
 import { exportCanvas } from "../canvas/canvasIo";
 import { createSpeechSession, speechTextFromMarkdown } from "../audio/speech";
 import { nodeContent } from "../study/nodeContent";
+import { confirmCanvasDeletion } from "../study/studyControls";
 import { cardCommentItems } from "../cards/commentOrder";
 import { cardCommentImage } from "../cards/inkComment";
 import { notebookMeta, updateNotebookMeta } from "../annot/documentNotebooks";
@@ -925,9 +926,17 @@ export class MindmapRenderer {
     const store = this.plugin.store;
     const maps = el("div", { class: "ms-native-tools-menu" });
     for (const canvas of store.canvases.filter(candidate => candidate.studySetId === store.activeStudySetId && candidate.kind !== "review")) {
-      const select = el("button", { type: "button", text: canvas.name, "aria-pressed": String(canvas.id === this.currentCanvasId()) });
+      const row = el("div", { style: "display:flex;gap:6px;align-items:center;width:100%" });
+      const select = el("button", { type: "button", style: "flex:1;min-width:0", text: canvas.name, "aria-pressed": String(canvas.id === this.currentCanvasId()) });
       select.addEventListener("click", () => { store.setActiveCanvas(canvas.id); this.options.onShowMindmap?.(); this.render(); this.plugin.refreshSidebar(); close(); });
-      maps.append(select);
+      const remove = el("button", { type: "button", class: "ms-btn", text: "删除", "aria-label": `删除脑图：${canvas.name}` });
+      remove.addEventListener("click", () => confirmCanvasDeletion(store, canvas, () => {
+        close();
+        this.render();
+        this.plugin.refreshSidebar();
+      }));
+      row.append(select, remove);
+      maps.append(row);
     }
     const create = el("button", { type: "button", text: "新建脑图…" });
     create.addEventListener("click", () => {

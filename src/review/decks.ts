@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖复习数据、保存反馈、卡片内容和 Obsidian 插件服务。
- * [OUTPUT]: 提供复习卡组浏览与操作界面。
+ * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。
  * [POS]: 连接卡组管理、卡片预览和复习流程。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,7 @@ import type { Card } from "../types";
 import { Notice } from "obsidian";
 import { saveFeedback } from "../model/saveFeedback";
 import { el, clear } from "../utils/dom";
-import { createModal } from "../utils/modal";
+import { createModal, openConfirm } from "../utils/modal";
 import { startReview, questionsForReview } from "./reviewView";
 import type { ReviewOptions, StudySetReviewSettings } from "./contracts";
 import { appendSources, cardImages, collapsibleCardComment, imageUrl } from "./content";
@@ -118,7 +118,13 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
     body.append(members);
     const renameForm = el("form", { class: "ms-deck-create" });
     const rename = el("input", { class: "ms-search", type: "text", "aria-label": "卡组新名称" }) as HTMLInputElement; rename.value = deck.name;
-    renameForm.append(rename, el("button", { class: "ms-btn", type: "submit", text: "重命名" }));
+    const removeDeck = el("button", { class: "ms-btn", type: "button", text: "删除卡组", "aria-label": "删除复习卡组" });
+    removeDeck.addEventListener("click", () => openConfirm("删除复习卡组", `删除复习卡组「${deck.name}」？源卡片会保留，待复习队列将随卡组移除。可撤销。`, () => {
+      if (!store.deleteReviewDeck(deck.id)) return;
+      new Notice(`已删除卡组「${deck.name}」`);
+      options.onEnrolled?.();
+    }, "删除卡组"));
+    renameForm.append(rename, el("button", { class: "ms-btn", type: "submit", text: "重命名" }), removeDeck);
     renameForm.addEventListener("submit", event => { event.preventDefault(); store.renameReviewDeck(deck.id, rename.value); draw(); }); body.append(renameForm);
     const intervalForm = el("form", { class: "ms-deck-create" });
     const interval = el("input", { class: "ms-search", type: "number", min: "1", step: "1", placeholder: "留空使用默认调度", "aria-label": "卡组最长间隔（天）" }) as HTMLInputElement;

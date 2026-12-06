@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 导出学习集工作区视图、摘录落点选择入口、锚点反馈与脑图节点实时尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡和连线设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -21,7 +21,7 @@ import { documentNotebookState } from "../annot/documentNotebooks";
 import type { DocumentNavigationTab } from "./documentNavigation";
 import type MarginStudyPlugin from "../main";
 import { handwritingPresets } from "../annot/handwritingPresets";
-import { editDocuments } from "../study/studyControls";
+import { confirmCanvasDeletion, confirmStudySetDeletion, editDocuments } from "../study/studyControls";
 import { closeCardActionMenu } from "../study/nodeActions";
 import type { HandwritingPresetId, HandwritingPresetSpec, MindNode, ReaderLike, ReadingTheme, StudySceneId, StudySceneSelection, StudySceneTemplate, StudySet } from "../types";
 import { CardBoardRenderer } from "../board/cardBoardRenderer";
@@ -2546,19 +2546,24 @@ export class StudyWorkspaceView extends ItemView {
       mapChips.append(el("span",{class:"ms-study-home-chip",text:`节点 ${canvasNodes.length}`}));
       map.append(mapChips);
       cover.append(docs,map);card.append(cover);
-      const itemGroup=el("div",{class:"ms-study-home-item"});
+      const itemGroup=el("div",{class:"ms-study-home-item",style:"grid-template-columns:minmax(0,1fr) 30px auto 30px"});
       const row=el("button",{class:"ms-native-menu-row"+(isActiveSet?" is-active":""),text:set.name});
       row.addEventListener("click",()=>{
         const current=store.canvases.find(canvas=>canvas.id===store.activeCanvasId&&canvas.studySetId===set.id&&canvas.kind!=="review");
         if(set.id!==store.activeStudySetId||!current)store.setActiveStudySet(set.id);
         this.dismissPopup();this.refresh(true);this.saveLayout();
       });itemGroup.append(row);
-      row.addEventListener("contextmenu",event=>{event.preventDefault();event.stopPropagation();openConfirm("移除学习集",`移除「${set.name}」及其脑图？关联卡片内容会保留。`,()=>{store.removeStudySet(set.id);this.dismissPopup();this.refresh(true);this.saveLayout();},"移除学习集");});
+      const removeSet=(action?: "移除")=>confirmStudySetDeletion(store,set,()=>{this.dismissPopup();this.refresh(true);this.saveLayout();},action);
+      row.addEventListener("contextmenu",event=>{event.preventDefault();event.stopPropagation();removeSet("移除");});
       const pin=el("button",{type:"button",class:"ms-study-home-pin"+(set.pinned?" is-pinned":""),"aria-label":`${set.pinned?"取消置顶":"置顶"}学习集：${set.name}`,"aria-pressed":String(!!set.pinned)}) as HTMLButtonElement;
       setNativeIcon(pin,"star");
       pin.addEventListener("click",()=>{store.updateStudySet(set.id,{pinned:!set.pinned});this.openStudyMenu();});itemGroup.append(pin);
       const members=el("button",{type:"button",class:"ms-study-home-members",draggable:"true","aria-label":`管理文档：${set.name}`,title:"点击管理文档；拖到其他学习集复用全部文档",text:"文档"});members.addEventListener("click",()=>{this.dismissPopup();editDocuments(this.plugin,set.id,()=>this.refresh(true),()=>this.importFiles(set.id));});
       members.addEventListener("dragstart",event=>{if(!event.dataTransfer||!set.docPaths.length){event.preventDefault();return;}event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData(studyDocumentDragType,JSON.stringify({setId:set.id,paths:set.docPaths}));});itemGroup.append(members);
+      const remove=el("button",{type:"button",class:"ms-study-home-pin","aria-label":`删除学习集：${set.name}`,title:"删除学习集"});
+      setNativeIcon(remove,"trash-2");
+      remove.addEventListener("click",()=>removeSet());
+      itemGroup.append(remove);
       const metaRow=el("div",{class:"ms-study-home-meta-row"});
       const category=el("input",{type:"text",class:"ms-study-home-category","data-home-category-for":set.id,"aria-label":`学习集分类：${set.name}`,placeholder:"添加分类"}) as HTMLInputElement;category.value=set.category??"";
       category.addEventListener("change",()=>{const old=set.category;store.updateStudySet(set.id,{category:category.value.trim()||undefined});if(old&&store.settings.studyHomeCategory===old&&!store.studySets.some(item=>item.category===old)){store.settings.studyHomeCategory="";store.save();}this.openStudyMenu();});
@@ -2607,13 +2612,29 @@ export class StudyWorkspaceView extends ItemView {
     const deckList=el("div",{class:"ms-study-home-deck-list","data-home-deck-list":"true"});
     for(const deck of store.reviewDecks){
       const dueCount=store.reviewDeckSummary(deck.id).due;
-      const entry=el("button",{type:"button",class:"ms-study-home-deck-item","aria-label":`打开卡组：${deck.name}`});
+      const row=el("div",{style:"display:flex;gap:6px;align-items:center"});
+      const entry=el("button",{type:"button",class:"ms-study-home-deck-item",style:"flex:1;min-width:0","aria-label":`打开卡组：${deck.name}`});
       const deckIcon=el("span",{class:"ms-study-home-deck-icon","aria-hidden":"true"});setNativeIcon(deckIcon,"layers");
       const deckName=el("span",{class:"ms-study-home-deck-name",text:deck.name});
       const deckBadge=el("span",{class:"ms-study-home-deck-badge"+(dueCount>0?" has-due":""),text:dueCount>0?`待复习 ${dueCount}`:"已清空"});
       entry.append(deckIcon,deckName,deckBadge);
-      entry.addEventListener("click",()=>{this.dismissPopup();openReviewDeckBrowser(this.plugin,deck.id);});
-      deckList.append(entry);
+      const openDeck=()=>{this.dismissPopup();void openReviewDeckBrowser(this.plugin,deck.id);};
+      const removeDeck=()=>openConfirm("删除复习卡组",`删除复习卡组「${deck.name}」？源卡片会保留，待复习队列将随卡组移除。可撤销。`,()=>{
+        if(store.deleteReviewDeck(deck.id))this.openStudyMenu();
+      },"删除卡组");
+      entry.addEventListener("click",openDeck);
+      entry.addEventListener("contextmenu",event=>{
+        event.preventDefault();event.stopPropagation();
+        const menu=new Menu();
+        menu.addItem(item=>item.setTitle("打开卡组").onClick(openDeck));
+        menu.addItem(item=>item.setTitle("删除卡组…").setIcon("trash-2").onClick(removeDeck));
+        menu.showAtMouseEvent(event);
+      });
+      const remove=el("button",{type:"button",class:"ms-study-home-pin",style:"flex:none","aria-label":`删除卡组：${deck.name}`,title:"删除卡组"});
+      setNativeIcon(remove,"trash-2");
+      remove.addEventListener("click",removeDeck);
+      row.append(entry,remove);
+      deckList.append(row);
     }
     if(!store.reviewDecks.length){
       const emptyDecks=el("div",{class:"ms-study-home-empty is-compact"});
@@ -2865,7 +2886,21 @@ export class StudyWorkspaceView extends ItemView {
       for(const canvas of store.canvases.filter(item=>item.studySetId===set.id&&item.kind!=="review")){
         const row=el("button",{type:"button",class:"ms-workspace-canvas","aria-label":`打开脑图：${canvas.name}`,"aria-current":String(canvas.id===store.activeCanvasId)});
         row.append(el("span",{class:"ms-workspace-file-name",text:canvas.name}));
-        row.addEventListener("click",()=>{if(store.activeCanvasId!==canvas.id)store.setActiveCanvas(canvas.id);this.refresh(true);this.saveLayout();});this.libraryList.append(row);
+        row.addEventListener("click",()=>{if(store.activeCanvasId!==canvas.id)store.setActiveCanvas(canvas.id);this.refresh(true);this.saveLayout();});
+        row.addEventListener("contextmenu",event=>{
+          event.preventDefault();event.stopPropagation();
+          const menu=new Menu();
+          menu.addItem(item=>item.setTitle("重命名脑图…").onClick(()=>openTextModal({title:"重命名脑图",initial:canvas.name,onOk:name=>{
+            if(!name.trim())return;
+            store.updateCanvas(canvas.id,{name:name.trim()});
+            this.refresh(true);
+          }})));
+          menu.addItem(item=>item.setTitle("删除脑图…").setIcon("trash-2").onClick(()=>confirmCanvasDeletion(store,canvas,()=>{
+            this.refresh(true);this.saveLayout();
+          })));
+          menu.showAtMouseEvent(event);
+        });
+        this.libraryList.append(row);
       }
     }
     const documents=el("div",{class:"ms-workspace-library-group"});

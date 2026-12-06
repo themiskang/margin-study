@@ -2,6 +2,7 @@
  * [INPUT]: 依赖 Obsidian 存储适配器、模型、标注、升级备份、macOS 主数据交换和保存反馈。
  * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。限制保存心跳数量，保留审计事件。
  * [OUTPUT]: 判定自由摘录模式，校验摘录落点，原子编辑连线。加载与编辑共用校验。
+ * [OUTPUT]: 可撤销地删除独立脑图和复习卡组。保留源卡片与复习历史。
  * [POS]: 串行提交主数据和侧车。迁移内联图片并去除卡片节点的重复图片。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -2246,7 +2247,11 @@ export class Store {
           }
         }
       }
-      this.activeReviewDeckId = this.reviewDecks.some(deck => deck.id === current.activeReviewDeckId) ? current.activeReviewDeckId : snapshot.data.activeReviewDeckId;
+      const liveDeckId = current.activeReviewDeckId;
+      const historyDeckId = snapshot.data.activeReviewDeckId;
+      const selectable = (id?: string) => !!id && !!this.getReviewDeck(id);
+      this.activeReviewDeckId = liveDeckId !== previous.data.activeReviewDeckId && selectable(liveDeckId)
+        ? liveDeckId : selectable(historyDeckId) ? historyDeckId : undefined;
       for (const set of this.studySets) {
         const live = current.studySets?.find(item => item.id === set.id), prior = previous.data.studySets?.find(item => item.id === set.id);
         if (live) {
@@ -2258,9 +2263,14 @@ export class Store {
           if (live.reviewSettings === undefined) delete set.reviewSettings; else set.reviewSettings = clone(live.reviewSettings);
         }
         if (live && (same(set.practiceSettings, prior?.practiceSettings) || !same(live.practiceSettings, prior?.practiceSettings))) {
+          const targetDeck = set.practiceSettings?.deckId, priorDeck = prior?.practiceSettings?.deckId;
           if (live.practiceSettings === undefined) delete set.practiceSettings; else set.practiceSettings = clone(live.practiceSettings);
+          if (set.practiceSettings && targetDeck !== priorDeck && set.practiceSettings.deckId === priorDeck) {
+            if (targetDeck) set.practiceSettings.deckId = targetDeck; else delete set.practiceSettings.deckId;
+          }
         }
         if (set.reviewDeckId && !this.getReviewDeck(set.reviewDeckId)) delete set.reviewDeckId;
+        if (set.practiceSettings?.deckId && !this.getReviewDeck(set.practiceSettings.deckId)) delete set.practiceSettings.deckId;
       }
       // Restore only template changes owned by this history entry. Unrelated
       // library undo must not rewind a template saved after that entry.
@@ -3209,6 +3219,25 @@ export class Store {
     if (!this.studySets.some(s => s.id === studySetId)) throw new Error("学习集不存在");
     const canvas: MindCanvas = { id: uid("canvas"), studySetId, name: name.trim() || "未命名脑图", createdAt: new Date().toISOString() }; this.canvases.push(canvas); return canvas;
   }); }
+  deleteCanvas(id: string): boolean {
+    const canvas = this.canvases.find(item => item.id === id);
+    if (!canvas) return false;
+    return this.mutate("删除脑图", () => {
+      this.removeNodes(this.nodes.filter(node => node.canvasId === id).map(node => node.id));
+      this.canvases = this.canvases.filter(item => item.id !== id);
+      for (const set of this.studySets) {
+        if (set.fixedViews) set.fixedViews = set.fixedViews.filter(view => view.canvasId !== id);
+        if (set.excerptDestination?.canvasId === id) delete set.excerptDestination;
+      }
+      if (this.activeCanvasId === id) {
+        const remaining = this.canvases.filter(item => item.studySetId === canvas.studySetId);
+        const recent = remaining.filter(item => item.kind !== "review")
+          .sort((a, b) => (b.lastVisitedAt ?? "").localeCompare(a.lastVisitedAt ?? ""));
+        this.activeCanvasId = (recent[0] ?? remaining[0])?.id;
+      }
+      return true;
+    });
+  }
   setActiveCanvas(id: string, documentPath?: string): void {
     const c = this.canvases.find(c => c.id === id); if (!c) return;
     this.activeStudySetId = c.studySetId; this.activeCanvasId = c.id; c.lastVisitedAt = new Date().toISOString();
@@ -3268,7 +3297,11 @@ export class Store {
     return this.cards.filter(c => !c.groupId && !c.hidden && (set.docPaths.includes(c.docPath) || c.sources?.some(s => set.docPaths.includes(s.docPath)) || set.cardIds?.includes(c.id) || nodeCards.has(c.id)));
   }
   getScopedCards(): Card[] { return this.cardsForStudySet(); }
-  getScopedNodes(): MindNode[] { return this.activeStudySetId ? this.nodes.filter(n => n.canvasId === this.activeCanvasId) : this.nodes.filter(n => !n.canvasId); }
+  getScopedNodes(): MindNode[] {
+    if (!this.activeStudySetId) return this.nodes.filter(node => !node.canvasId);
+    const canvasId = this.activeCanvasId;
+    return canvasId ? this.nodes.filter(node => node.canvasId === canvasId) : [];
+  }
 
   getReviewState(id: string, questionId?: string): CardState {
     const key = questionId ?? id;
@@ -3289,6 +3322,20 @@ export class Store {
       this.reviewDecks.push(deck); this.activeReviewDeckId = deck.id;
       if (studySetId) this.bindReviewDeck(deck.id, studySetId);
       return deck;
+    });
+  }
+  deleteReviewDeck(id: string): boolean {
+    const deck = this.getReviewDeck(id);
+    if (!deck) return false;
+    return this.mutate("删除复习卡组", () => {
+      this.reviewDecks = this.reviewDecks.filter(item => item.id !== id);
+      this.reviewPending = this.reviewPending.filter(row => !this.pendingInDeck(row, deck));
+      for (const set of this.studySets) {
+        if (set.reviewDeckId === id) delete set.reviewDeckId;
+        if (set.practiceSettings?.deckId === id) delete set.practiceSettings.deckId;
+      }
+      if (this.activeReviewDeckId === id) this.activeReviewDeckId = this.reviewDecks[0]?.id;
+      return true;
     });
   }
   renameReviewDeck(id: string, name: string): void { this.mutate("重命名复习卡组", () => {

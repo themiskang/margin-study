@@ -1,11 +1,34 @@
+/**
+ * [INPUT]: 依赖 Store、文档格式与 Obsidian 文档服务。
+ * [OUTPUT]: 渲染学习集和脑图控制条，编辑文档成员，确认删除学习集或脑图。
+ * [POS]: 侧栏、主页和脑图共用删除确认与数据变更。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { Notice, TFile } from "obsidian";
 import type MarginStudyPlugin from "../main";
-import type { MindCanvas } from "../types";
+import type { MindCanvas, StudySet } from "../types";
 import { clear, el } from "../utils/dom";
-import { createModal, openTextModal } from "../utils/modal";
+import { createModal, openConfirm, openTextModal } from "../utils/modal";
 import { isStudyDocumentPath } from "../documents/formats";
 
 const CANVAS_KINDS = { study: "学习脑图", document: "文档脑图", review: "复习脑图" } as const;
+
+export function confirmStudySetDeletion(store: MarginStudyPlugin["store"], set: StudySet, onDeleted: () => void, action: "删除" | "移除" = "删除"): void {
+  const label = `${action}学习集`;
+  openConfirm(label, `${action}「${set.name}」及其所有脑图？关联卡片内容会保留，可撤销。`, () => {
+    if (!store.studySets.some(item => item.id === set.id)) return;
+    store.removeStudySet(set.id);
+    onDeleted();
+  }, label);
+}
+
+export function confirmCanvasDeletion(store: MarginStudyPlugin["store"], canvas: MindCanvas, onDeleted: () => void): void {
+  const last = !store.canvases.some(item => item.studySetId === canvas.studySetId && item.id !== canvas.id);
+  const empty = last ? "删除后该学习集暂时没有脑图。" : "";
+  openConfirm("删除脑图", `删除「${canvas.name}」？${empty}关联卡片会保留，可撤销。`, () => {
+    if (store.deleteCanvas(canvas.id)) onDeleted();
+  }, "删除脑图");
+}
 
 /** Shared study-set and canvas controls; the Store owns membership and selection. */
 export function renderStudyControls(container: HTMLElement, plugin: MarginStudyPlugin, onChange: () => void): void {
@@ -58,7 +81,9 @@ export function renderStudyControls(container: HTMLElement, plugin: MarginStudyP
       },
     });
   });
-  row.append(members, rename);
+  const removeSet = el("button", { type: "button", class: "ms-btn", text: "删除", "aria-label": "删除学习集" });
+  removeSet.addEventListener("click", () => confirmStudySetDeletion(store, active, onChange));
+  row.append(members, rename, removeSet);
 
   const canvasRow = el("div", { class: "ms-study-row ms-row" });
   const canvasSelection = el("select", { class: "ms-select", "aria-label": "脑图", title: "同一学习集可以有多个独立脑图" });
@@ -83,9 +108,12 @@ export function renderStudyControls(container: HTMLElement, plugin: MarginStudyP
       },
     });
   });
-  canvasRow.append(canvasSelection, createCanvas);
-  container.append(canvasRow);
   const canvas = store.canvases.find((candidate) => candidate.id === store.activeCanvasId && candidate.studySetId === active.id);
+  const removeCanvas = el("button", { type: "button", class: "ms-btn", text: "删脑图", "aria-label": "删脑图" }) as HTMLButtonElement;
+  removeCanvas.disabled = !canvas;
+  removeCanvas.addEventListener("click", () => { if (canvas) confirmCanvasDeletion(store, canvas, onChange); });
+  canvasRow.append(canvasSelection, createCanvas, removeCanvas);
+  container.append(canvasRow);
   if (!canvas) return;
   const details = el("div", { class: "ms-study-row ms-row", style: "flex-wrap:wrap" });
   const kind = el("select", { class: "ms-select", "aria-label": "脑图类型" });
