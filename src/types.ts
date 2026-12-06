@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型、脑图分支外观、摘录落点契约与默认设置。
+ * [OUTPUT]: 提供项目数据类型、脑图分支外观与鼠标模式、摘录落点契约及默认设置。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -423,6 +423,7 @@ export interface SyncStatusItem {
 // ===== 设置 =====
 export type ThemeMode = "light" | "dark" | "auto";
 export type ReadingTheme = "white" | "sepia" | "gray" | "dark" | "green";
+export type MindmapMouseMode = "trackpad" | "mouse";
 export interface MarginStudySettings {
   diagnosticNoPersist: boolean;
   hideHostTabBar?: boolean;
@@ -459,6 +460,7 @@ export interface MarginStudySettings {
   pageGap: number; // 页间距 px
   layout: string; // 全局脑图分支样式
   immersive: boolean; // 沉浸模式
+  mindmapMouseMode?: MindmapMouseMode;
   theme: ThemeMode; // 界面主题：亮/暗/跟随系统
   accent: string; // 主题色预设 id（见 ACCENTS）
   /** 在「摘录 / 书写」场景拖选文字松手后是否自动生成高亮（默认 false，仅选中并弹出操作菜单）。 */
@@ -497,6 +499,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   pageGap: 24,
   layout: "right",
   immersive: false,
+  mindmapMouseMode: "trackpad",
   theme: "light",
   readingTheme: "white",
   readingMode: "vertical",

@@ -93,6 +93,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   setting("settings.page-gap", "页间距 (px)", "调整阅读时页面之间的间距", ["页间距", "页面间距", "gap"]),
   setting("settings.branch-style", "默认分支样式", "选择新建或打开脑图时的分支布局", ["分支样式", "布局", "branch"]),
   setting("settings.immersive", "默认沉浸模式", "打开脑图时自动隐藏干扰元素", ["沉浸", "沉浸模式", "immersive"]),
+  setting("settings.mindmap-mouse-mode", "脑图鼠标操作模式", "切换触控板优先与桌面鼠标模式，调整框选、平移和缩放手势", ["触控板", "鼠标", "框选", "中键", "滚轮", "mindmapMouseMode"]),
   setting("settings.theme", "界面主题", "切换亮色、暗色或跟随系统", ["主题", "亮色", "暗色", "theme"]),
   setting("settings.accent", "主题色", "选择插件主色（按钮、高亮、强调）", ["主题色", "强调色", "accent"]),
   setting("settings.auto-highlight-select", "拖选文本自动高亮", "在摘录/书写场景拖选文字松手后是否自动高亮（默认关闭，仅选中并弹出菜单）", ["拖选高亮", "划选高亮", "自动高亮", "仅选中", "拖选即高亮", "autoHighlightOnSelect"]),

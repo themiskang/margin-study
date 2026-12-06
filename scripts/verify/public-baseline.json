@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 158,
-  "source": "Including FB5-02 excerpt-popup-and-toast-hygiene, scripts/verify.mjs registers 158 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 159,
+  "source": "Including FB5-03 mindmap-mouse-mode, scripts/verify.mjs registers 159 public automated suites with zero private fixture dependencies."
 }

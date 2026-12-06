@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置，包括摘录菜单、框选吸附、默认摘录连线和手写预测。
+ * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、默认摘录连线和手写预测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -184,6 +184,18 @@ export class MarginStudySettingTab extends PluginSettingTab {
         tg.onChange((v) => {
           s.immersive = v;
           this.plugin.store.save();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("脑图鼠标操作模式")
+      .addDropdown((dd) => {
+        dd.addOption("trackpad", "触控板优先（默认：左键移画布 · Ctrl/Cmd+滚轮缩放）");
+        dd.addOption("mouse", "桌面鼠标模式（左键框选 · 中键/右键拖拽移画布 · 滚轮缩放）");
+        dd.setValue(s.mindmapMouseMode === "mouse" ? "mouse" : "trackpad");
+        dd.onChange((value) => {
+          s.mindmapMouseMode = value === "mouse" ? "mouse" : "trackpad";
+          this.plugin.store.save("workspaceMeta");
         });
       });
 

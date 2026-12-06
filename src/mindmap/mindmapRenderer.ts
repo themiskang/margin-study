@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
+ * [INPUT]: 依赖脑图数据与鼠标模式、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
  * [OUTPUT]: 提供脑图渲染、事务化改挂、分支排列、分支样式面板与节点选择器。
- * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
+ * [POS]: 按鼠标模式分派画布手势。批量测量节点。图片加载后重测连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -84,6 +84,10 @@ const BRANCH_PREVIEWS: Record<string, { lines: string; nodes: [number, number][]
   timeline: { lines: "M6 14H38 M16 14V5 M26 14V23 M37 14V5", nodes: [[6, 14], [16, 14], [26, 14], [37, 14], [16, 5], [26, 23], [37, 5]] },
 };
 const MODAL_SELECTOR = ".ms-modal-bg,.modal-container,[aria-modal=true]";
+const CANVAS_GESTURE_EXCLUDED = "button,input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],.ms-map-floating-panel,.ms-node-toolbar,.ms-native-map-rail,.ms-toolbar,.ms-map-ink-palette,.ms-map-ink-settings";
+const MARQUEE_THRESHOLD = 4;
+const RIGHT_PAN_THRESHOLD = 5;
+const CONTEXT_MENU_DELAY = 100;
 type EdgeRef = Pick<Edge, "from" | "to"> & { kind: "structural" | "free" };
 type EdgeMetadata = NonNullable<MindNode["parentEdge"]>;
 type EdgeEnd = "from" | "to";
@@ -414,7 +418,12 @@ export class MindmapRenderer {
   // 绑定后的监听句柄，便于 destroy 移除
   private onWheelBound = (e: WheelEvent): void => this.onWheel(e);
   private onCanvasPointerDownBound = (e: PointerEvent): void => this.onCanvasPointerDown(e);
-  private finishCanvasPan: (() => void) | null = null;
+  private finishCanvasGesture: (() => void) | null = null;
+  private spacePanning = false;
+  private spaceKeyNodeId: string | undefined;
+  private suppressSpaceClick = false;
+  private rightPanPointer: number | null = null;
+  private recentRightPan: { pointerId: number; until: number } | null = null;
   private finishNodeDrag: (() => void) | null = null;
   private touchPoints = new Map<number, { x: number; y: number }>();
   private pinchDistance = 0;
@@ -447,6 +456,7 @@ export class MindmapRenderer {
         class: "ms-mindmap-root" + (this.options.nativeChrome ? " is-native-chrome" : ""),
         style: "display:flex;flex-direction:column;height:100%;overflow:hidden",
       });
+      this.root.addEventListener("keydown", this.onSpaceKeyDown, true);
       this.root.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && (this.multiSelect || this.selectedIds.size)) {
           event.preventDefault();
@@ -569,11 +579,21 @@ export class MindmapRenderer {
       this.viewportResize.observe(this.scrollEl);
 
       this.scrollEl.addEventListener("dblclick", (e) => this.onCanvasDblClick(e));
+      this.scrollEl.addEventListener("contextmenu", this.suppressRightContextMenu, true);
       this.scrollEl.addEventListener("contextmenu", (e) => this.openBackgroundMenu(e));
       this.scrollEl.addEventListener("wheel", this.onWheelBound, { passive: false });
       this.scrollEl.addEventListener("pointerdown", this.flushWheelZoom, true);
       this.scrollEl.addEventListener("pointerdown", this.onTouchPointerDown, true);
+      this.scrollEl.addEventListener("pointerdown", this.onCanvasToolPointerDown, true);
+      this.scrollEl.addEventListener("mousedown", this.preventMiddleDefault, true);
+      this.scrollEl.addEventListener("auxclick", this.preventMiddleDefault, true);
+      this.scrollEl.addEventListener("click", this.preventSpacePanClick, true);
+      this.scrollEl.addEventListener("dblclick", this.preventSpacePanClick, true);
       this.scrollEl.addEventListener("pointerdown", this.onCanvasPointerDownBound);
+      this.root.addEventListener("focusout", (event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Element) || !this.scrollEl?.contains(next) || next.closest(CANVAS_GESTURE_EXCLUDED)) this.resetSpacePan();
+      });
       this.scrollEl.addEventListener("dragover", (e) => this.onDragOver(e));
       this.scrollEl.addEventListener("drop", (e) => this.onDrop(e));
     }
@@ -628,7 +648,11 @@ export class MindmapRenderer {
     this.wheelBatch = null;
     closeCardActionMenu();
     stopCardActionSpeech();
-    this.finishCanvasPan?.();
+    this.finishCanvasGesture?.();
+    this.recentRightPan = null;
+    this.suppressSpaceClick = false;
+    this.resetSpacePan();
+    this.root?.removeEventListener("keydown", this.onSpaceKeyDown, true);
     this.finishNodeDrag?.();
     this.finishConnectDrag?.();
     this.finishPortDrag?.();
@@ -649,6 +673,12 @@ export class MindmapRenderer {
       this.scrollEl.removeEventListener("wheel", this.onWheelBound);
       this.scrollEl.removeEventListener("pointerdown", this.flushWheelZoom, true);
       this.scrollEl.removeEventListener("pointerdown", this.onTouchPointerDown, true);
+      this.scrollEl.removeEventListener("pointerdown", this.onCanvasToolPointerDown, true);
+      this.scrollEl.removeEventListener("contextmenu", this.suppressRightContextMenu, true);
+      this.scrollEl.removeEventListener("mousedown", this.preventMiddleDefault, true);
+      this.scrollEl.removeEventListener("auxclick", this.preventMiddleDefault, true);
+      this.scrollEl.removeEventListener("click", this.preventSpacePanClick, true);
+      this.scrollEl.removeEventListener("dblclick", this.preventSpacePanClick, true);
       this.scrollEl.removeEventListener("pointerdown", this.onCanvasPointerDownBound);
     }
     this.root?.remove();
@@ -863,6 +893,12 @@ export class MindmapRenderer {
     }));
     menu.addItem(item => item.setTitle("连接卡片").setChecked(this.connectMode).onClick(() => this.toggleSceneConnectMode()));
     menu.addItem(item => item.setTitle("脑图手写").setChecked(this.handwritingMode !== "off").onClick(() => this.setHandwritingMode(this.handwritingMode === "off" ? "pen" : "off")));
+    for (const [mode, label] of [["trackpad", "触控板优先"], ["mouse", "桌面鼠标模式"]] as const) {
+      menu.addItem(item => item.setTitle(label).setChecked(this.usesDesktopMouse === (mode === "mouse")).onClick(() => {
+        this.plugin.store.settings.mindmapMouseMode = mode;
+        this.plugin.store.save("workspaceMeta");
+      }));
+    }
     menu.addSeparator();
     menu.addItem(item => item.setTitle("全部展开").setDisabled(this.viewDepth !== null).onClick(() => this.setAllCollapsed(false)));
     menu.addItem(item => item.setTitle("全部折叠").setDisabled(this.viewDepth !== null).onClick(() => this.setAllCollapsed(true)));
@@ -893,7 +929,7 @@ export class MindmapRenderer {
       for (const level of [1, 2, 3, 4, 5, 6, 7, 8]) depth.addItem(entry => entry.setTitle(`展开到层级 ${level}`).onClick(() => this.setViewDepth(level)));
       depth.showAtPosition({ x: click instanceof MouseEvent ? click.clientX : event.clientX, y: click instanceof MouseEvent ? click.clientY : event.clientY });
     }));
-    menu.showAtMouseEvent(event);
+    menu.showAtPosition({ x: event.clientX, y: event.clientY });
   }
 
   private toggleNativePanel(kind: "outline" | "board"): void {
@@ -1483,19 +1519,29 @@ export class MindmapRenderer {
   }
 
   // ===== 缩放/平移 =====
+  private get usesDesktopMouse(): boolean {
+    return this.plugin.store.settings.mindmapMouseMode === "mouse";
+  }
+
   private onWheel(e: WheelEvent): void {
     const target = e.target as Element | null;
     if (target?.closest("input, textarea, select, [contenteditable='true'], .ms-map-floating-panel, .ms-node-toolbar, .ms-native-map-rail, .ms-toolbar, .ms-map-ink-palette, .ms-map-ink-settings")) return;
     const scroll = this.scrollEl;
-    const deltaY = this.normalizedWheelDelta(e.deltaY, e.deltaMode, this.viewportH || window.innerHeight);
-    if (!e.ctrlKey && !e.metaKey) {
-      const deltaX = this.normalizedWheelDelta(e.deltaX, e.deltaMode, this.viewportW || window.innerWidth);
-      if (!scroll || !Number.isFinite(deltaX) || !Number.isFinite(deltaY) || deltaX === 0 || deltaY === 0) return;
+    const mode = e.deltaMode;
+    const deltaY = this.normalizedWheelDelta(e.deltaY, mode, this.viewportH || window.innerHeight);
+    const desktop = this.usesDesktopMouse;
+    if (desktop ? e.shiftKey : !e.ctrlKey && !e.metaKey) {
+      const deltaX = this.normalizedWheelDelta(e.deltaX, mode, this.viewportW || window.innerWidth);
+      if (!scroll || !Number.isFinite(deltaX) || !Number.isFinite(deltaY) || (!desktop && (deltaX === 0 || deltaY === 0))) return;
       e.preventDefault();
-      scroll.scrollLeft += deltaX;
-      scroll.scrollTop += deltaY;
+      if (desktop && deltaX === 0) scroll.scrollLeft += deltaY;
+      else {
+        scroll.scrollLeft += deltaX;
+        scroll.scrollTop += deltaY;
+      }
       return;
     }
+    if (desktop && !deltaY && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     if (!Number.isFinite(deltaY) || deltaY === 0 || this.pinchGeom || !this.world) return;
     const factor = Math.exp(-PINCH_WHEEL_EXPONENT * deltaY);
@@ -1549,7 +1595,7 @@ export class MindmapRenderer {
       window.addEventListener("blur", this.clearTouchPointers);
     }
     if (this.touchPoints.size === 2) {
-      this.finishNodeDrag?.(); this.finishCanvasPan?.(); this.finishPortDrag?.();
+      this.finishNodeDrag?.(); this.finishCanvasGesture?.(); this.finishPortDrag?.();
       if (this.scrollEl && this.world && this.canvasWrap) {
         this.pinchGeom = {
           scrollRect: this.scrollEl.getBoundingClientRect(), worldRect: this.world.getBoundingClientRect(),
@@ -1602,46 +1648,202 @@ export class MindmapRenderer {
     window.removeEventListener("blur", this.clearTouchPointers);
   };
 
-  private onCanvasPointerDown(e: PointerEvent): void {
-    if (this.handwritingMode !== "off") return;
-    if ((e.target as Element).closest(EDGE_TARGET)) return;
-    if ((e.target as HTMLElement).closest(".ms-node")) return;
+  private onSpaceKeyDown = (event: KeyboardEvent): void => {
+    const scroll = this.scrollEl, target = event.target;
+    if (event.code !== "Space" || event.defaultPrevented || event.isComposing
+      || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      || !scroll || !(target instanceof Element) || !scroll.contains(target) || !this.canPanFrom(event)
+      || target.closest(`a,${EDGE_TARGET}`)) return;
+    event.preventDefault();
+    if (this.spacePanning) return;
+    this.spacePanning = true;
+    this.spaceKeyNodeId = target.matches(".ms-node[data-id]") ? (target as HTMLElement).dataset.id : undefined;
+    scroll.style.cursor = "grab";
+    window.addEventListener("keyup", this.onSpaceKeyUp, true);
+    window.addEventListener("blur", this.resetSpacePan);
+  };
+
+  private onSpaceKeyUp = (event: KeyboardEvent): void => {
+    if (event.code !== "Space" || !this.spacePanning) return;
+    const id = this.spaceKeyNodeId;
+    this.resetSpacePan();
+    if (!id) return;
+    const nodeEl = this.nodeEls.get(id);
+    // Space 单独按下时，沿用原来的键盘选卡行为。
+    if (!nodeEl || nodeEl.ownerDocument.activeElement !== nodeEl || !this.canPanFrom(event)) return;
+    const node = this.plugin.store.getNode(id);
+    if (node) this.selectNodeFromKeyboard(node, event);
+  };
+
+  private resetSpacePan = (): void => {
+    if (!this.spacePanning) return;
+    this.spacePanning = false;
+    this.spaceKeyNodeId = undefined;
+    window.removeEventListener("keyup", this.onSpaceKeyUp, true);
+    window.removeEventListener("blur", this.resetSpacePan);
+    this.scrollEl?.style.removeProperty("cursor");
+  };
+
+  private preventMiddleDefault = (event: MouseEvent): void => {
+    if (event.button === 1 && this.canPanFrom(event)) event.preventDefault();
+  };
+
+  private preventSpacePanClick = (event: MouseEvent): void => {
+    // pointerdown 的 preventDefault 不会阻止随后生成的 click。
+    if (!this.suppressSpaceClick || !event.detail) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  private canPanFrom(event: Event): boolean {
+    const target = event.target;
+    return this.handwritingMode === "off" && target instanceof Element
+      && !target.closest(CANVAS_GESTURE_EXCLUDED) && !target.ownerDocument.querySelector(MODAL_SELECTOR);
+  }
+
+  private onCanvasToolPointerDown = (event: PointerEvent): void => {
+    const spacePan = event.button === 0 && this.spacePanning;
+    const rightPan = event.button === 2 && this.usesDesktopMouse;
+    if (event.button === 0) this.suppressSpaceClick = false;
+    if (event.button === 2) this.recentRightPan = null;
+    if (!spacePan && !rightPan && event.button !== 1) return;
+    if (!this.canPanFrom(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (spacePan) {
+      this.spaceKeyNodeId = undefined;
+      this.suppressSpaceClick = true;
+    }
+    if (this.finishCanvasGesture || this.finishNodeDrag || this.pinchGeom) return;
+    this.startCanvasPan(event);
+  };
+
+  private suppressRightContextMenu = (event: MouseEvent): void => {
+    if (!this.usesDesktopMouse || event.button !== 2) return;
+    const recent = this.recentRightPan;
+    // 合成菜单和键盘菜单没有对应的右键手势，继续交给原菜单入口。
+    const followsRightPan = recent && performance.now() < recent.until
+      && (event.isTrusted || (event instanceof PointerEvent && event.pointerId === recent.pointerId));
+    if (this.rightPanPointer === null && !followsRightPan) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  private onCanvasPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 || !this.canPanFrom(event) || this.finishCanvasGesture || this.pinchGeom) return;
+    if ((event.target as Element).closest(`.ms-node,${EDGE_TARGET}`)) return;
     if (this.selectedEdge) this.selectEdge(null);
     if (this.connectMode) return;
-    if (this.finishCanvasPan) return;
-    if (!this.multiSelect && !e.ctrlKey && !e.metaKey && !e.shiftKey) this.clearSelection();
-    e.preventDefault();
-    if (!this.scrollEl) return;
-    const pointerId = e.pointerId;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const sl = this.scrollEl.scrollLeft;
-    const st = this.scrollEl.scrollTop;
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      if (!this.scrollEl) return;
-      this.scrollEl.scrollLeft = sl - (ev.clientX - startX);
-      this.scrollEl.scrollTop = st - (ev.clientY - startY);
+    this.scrollEl?.focus({ preventScroll: true });
+    if (this.usesDesktopMouse && !this.spacePanning && event.pointerType !== "touch") {
+      this.startMarqueeSelection(event);
+    } else {
+      if (!this.addsToSelection(event)) this.clearSelection();
+      this.startCanvasPan(event);
+    }
+  }
+
+  private addsToSelection(event: MouseEvent): boolean {
+    return this.multiSelect || event.shiftKey || event.ctrlKey || event.metaKey;
+  }
+
+  private startCanvasPan(event: PointerEvent): void {
+    const scroll = this.scrollEl;
+    if (!scroll) return;
+    const left = scroll.scrollLeft, top = scroll.scrollTop;
+    const rightPan = event.button === 2;
+    const nodeId = rightPan ? (event.target as Element).closest<HTMLElement>(".ms-node")?.dataset.id : undefined;
+    if (rightPan) this.rightPanPointer = event.pointerId;
+    let moved = false;
+    const move = (next: PointerEvent) => {
+      const dx = next.clientX - event.clientX, dy = next.clientY - event.clientY;
+      if (!moved && rightPan && Math.hypot(dx, dy) < RIGHT_PAN_THRESHOLD) return;
+      moved = true;
+      scroll.scrollLeft = left - dx;
+      scroll.scrollTop = top - dy;
     };
-    const finish = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("blur", blur);
-      if (this.finishCanvasPan === finish) this.finishCanvasPan = null;
+    this.trackCanvasGesture(event, move, (up) => {
+      if (!rightPan) return;
+      this.rightPanPointer = null;
+      if (!up) return;
+      move(up);
+      // 部分系统在 pointerup 后才发 contextmenu，短按的菜单也已由此处打开。
+      this.recentRightPan = { pointerId: event.pointerId, until: performance.now() + CONTEXT_MENU_DELAY };
+      if (moved) return;
+      const node = nodeId ? this.plugin.store.getNode(nodeId) : undefined;
+      const nodeEl = nodeId ? this.nodeEls.get(nodeId) : undefined;
+      if (node && nodeEl) this.showNodeContextMenu(up, node, nodeEl);
+      else this.openBackgroundMenu(up);
+    });
+  }
+
+  private startMarqueeSelection(event: PointerEvent): void {
+    const root = this.root;
+    if (!root) return;
+    const append = this.addsToSelection(event);
+    const initialIds = append ? new Set(this.selectedIds) : [];
+    let box: HTMLElement | undefined;
+    const move = (next: PointerEvent) => {
+      const x = next.clientX, y = next.clientY;
+      if (!box && Math.hypot(x - event.clientX, y - event.clientY) <= MARQUEE_THRESHOLD) return;
+      const left = Math.min(x, event.clientX), right = Math.max(x, event.clientX);
+      const top = Math.min(y, event.clientY), bottom = Math.max(y, event.clientY);
+      const origin = root.getBoundingClientRect();
+      const selected = new Set(initialIds);
+      for (const [id, node] of this.nodeEls) {
+        const rect = node.getBoundingClientRect();
+        if (rect.left <= right && rect.right >= left && rect.top <= bottom && rect.bottom >= top) selected.add(id);
+      }
+      if (!box) {
+        box = el("div", { class: "ms-lasso", "aria-hidden": "true" });
+        root.append(box);
+      }
+      box.style.left = `${left - origin.left}px`;
+      box.style.top = `${top - origin.top}px`;
+      box.style.width = `${right - left}px`;
+      box.style.height = `${bottom - top}px`;
+      if (this.selectionSource === "direct" && selected.size === this.selectedIds.size
+        && [...selected].every(id => this.selectedIds.has(id))) return;
+      this.selectionSource = "direct";
+      this.selectedIds = selected;
+      this.applySelectionClasses();
     };
-    const up = (ev: PointerEvent) => {
-      if (ev.pointerId === pointerId) finish();
+    this.trackCanvasGesture(event, move, (up) => {
+      if (up) {
+        move(up);
+        if (!box && !append) this.clearSelection();
+      }
+      box?.remove();
+      this.positionNodeToolbar();
+    });
+  }
+
+  private trackCanvasGesture(
+    start: PointerEvent,
+    move: (event: PointerEvent) => void,
+    complete: (event?: PointerEvent) => void,
+  ): void {
+    start.preventDefault();
+    const onMove = (event: PointerEvent) => {
+      if (event.pointerId === start.pointerId) move(event);
     };
-    const cancel = (ev: PointerEvent) => {
-      if (ev.pointerId === pointerId) finish();
+    const finish = (event?: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onEnd, true);
+      window.removeEventListener("pointercancel", onEnd, true);
+      window.removeEventListener("blur", abort);
+      this.finishCanvasGesture = null;
+      complete(event);
     };
-    const blur = () => finish();
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("blur", blur);
-    this.finishCanvasPan = finish;
+    const abort = () => finish();
+    const onEnd = (event: PointerEvent) => {
+      if (event.pointerId === start.pointerId) finish(event.type === "pointerup" ? event : undefined);
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onEnd, true);
+    window.addEventListener("pointercancel", onEnd, true);
+    window.addEventListener("blur", abort);
+    this.finishCanvasGesture = abort;
   }
 
   private zoomAt(clientX: number, clientY: number, factor: number): void {
@@ -2143,13 +2345,7 @@ export class MindmapRenderer {
       event.stopPropagation();
       if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select"))) return;
       event.preventDefault();
-      div.focus({ preventScroll: true });
-      if (!this.selectedIds.has(n.id)) this.toggleSelect(n.id);
-      else if (this.selectionSource === "linked") {
-        this.selectionSource = "direct";
-        this.applySelectionClasses();
-      }
-      this.openNodeContextMenu(event, n);
+      this.showNodeContextMenu(event, n, div);
     });
     div.addEventListener("click", (e) => {
       if(this.isLayeredRecall()&&!this.layeredOpenIds.has(n.id)&&!(e.target instanceof Element && e.target.closest("button,a,input"))){const open=div.querySelector<HTMLButtonElement>('[aria-label="揭开下一层"]');if(open&&!open.disabled)open.click();return;}
@@ -2169,17 +2365,21 @@ export class MindmapRenderer {
       }
     });
     div.addEventListener("keydown", (event) => {
-      if (event.target !== div || (event.key !== " " && event.key !== "Enter")) return;
+      if (event.defaultPrevented || event.target !== div || (event.key !== " " && event.key !== "Enter")) return;
       if (event.key === "Enter" && this.selectedIds.size === 1 && this.selectedIds.has(n.id)
         && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return;
       event.preventDefault();
-      if (this.multiSelect || event.ctrlKey || event.metaKey) this.toggleSelect(n.id);
-      else {
-        this.selectSingle(n.id);
-        if (n.cardId) this.notifyUserCardSelection(n.cardId);
-      }
+      this.selectNodeFromKeyboard(n, event);
     });
     return div;
+  }
+
+  private selectNodeFromKeyboard(node: MindNode, event: KeyboardEvent): void {
+    if (this.multiSelect || event.ctrlKey || event.metaKey) this.toggleSelect(node.id);
+    else {
+      this.selectSingle(node.id);
+      if (node.cardId) this.notifyUserCardSelection(node.cardId);
+    }
   }
 
   private onNodePointerDown(e: PointerEvent, n: MindNode, div: HTMLElement): void {
@@ -3907,6 +4107,16 @@ export class MindmapRenderer {
     }, true);
   }
 
+  private showNodeContextMenu(event: MouseEvent, node: MindNode, nodeEl: HTMLElement): void {
+    nodeEl.focus({ preventScroll: true });
+    if (!this.selectedIds.has(node.id)) this.toggleSelect(node.id);
+    else if (this.selectionSource === "linked") {
+      this.selectionSource = "direct";
+      this.applySelectionClasses();
+    }
+    this.openNodeContextMenu(event, node);
+  }
+
   private openNodeContextMenu(event: MouseEvent, node: MindNode): void {
     const store = this.plugin.store;
     const nodes = this.selectedNodes();
@@ -3944,7 +4154,7 @@ export class MindmapRenderer {
     }
     menu.addItem(item => item.setTitle("分支样式…").onClick(() => this.openBranchStyle()));
     menu.addItem(item => item.setTitle("更多…").onClick(() => this.showSelectionMore(event)));
-    menu.showAtMouseEvent(event);
+    menu.showAtPosition({ x: event.clientX, y: event.clientY });
   }
 
   private deleteSelectedNodes(): void {

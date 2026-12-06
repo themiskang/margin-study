@@ -19,6 +19,7 @@
 - `pdf-wheel-zoom-and-initial-fit-acceptance.mjs` 用合成 A4 PDF 验证滚轮锚点、双缓冲、首次适配、分栏重适配和偏好隔离。
 - `pdf-zoom-scroll-perf-acceptance.mjs` 在 DPR=2 下测密集文本列、滚轮预览和 50 页滚动。读取帧时、写入计数和 Chromium 样式重算时长。
 - `mindmap-edit-interaction-acceptance.mjs` 运行 FB-05 脑图编辑验收。
+- `mindmap-mouse-mode-acceptance.mjs` 在隔离 Chromium 检查鼠标模式设置、画布手势、选区和监听器清理。
 - `free-excerpt-and-edge-model-acceptance.mjs` 验证自由摘录落点、撤重和连线字段往返。发布阶段核对构建指纹与串行门禁报告。
 - `scanned-pdf-region-edge-acceptance.mjs` 用位图 PDF 验证区域摘录连线的主题对比度。核对延迟图片加载后的连线端点与画布尺寸。核对固定到根节点、跟着选中和自由拖放的落点。
 - `mindmap-edit-interaction-fixture.txt` 以合成宿主检验多选合并、拖拽落点、直达新增与单次撤销。
