@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 存储适配器、模型、标注、升级备份、macOS 主数据交换和保存反馈。
  * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。限制保存心跳数量，保留审计事件。
- * [OUTPUT]: 提供自由摘录模式判定与连线原子编辑。用同一契约校验加载与编辑。
+ * [OUTPUT]: 判定自由摘录模式，校验摘录落点，原子编辑连线。加载与编辑共用校验。
  * [POS]: 串行提交主数据和侧车。迁移内联图片并去除卡片节点的重复图片。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -64,7 +64,7 @@ const LOCAL_HEARTBEAT_LIMIT = 10;
 export const EDGE_LINE_STYLES = ["solid", "dashed", "dotted"] as const;
 export const EDGE_ARROWS = ["none", "end", "start", "both"] as const;
 export const EDGE_PORTS = ["auto", "top", "right", "bottom", "left"] as const;
-const EXCERPT_DESTINATION_MODES = ["default", "mindmap", "free", "document", "contents", "selection", "fixed", "parent"] as const;
+const EXCERPT_DESTINATION_MODES = ["default", "mindmap", "free", "document", "contents", "selection", "fixed", "parent", "last"] as const;
 const EDGE_STYLE_KEYS = ["color", "lineStyle", "width", "arrow", "fromPort", "toPort"] as const;
 type ParentEdge = NonNullable<MindNode["parentEdge"]>;
 
@@ -92,7 +92,8 @@ function isValidExcerptDestination(value: unknown): boolean {
   return value === undefined || isRecord(value) &&
     (value.mode === undefined || EXCERPT_DESTINATION_MODES.some(mode => mode === value.mode)) &&
     (value.canvasId === undefined || typeof value.canvasId === "string") &&
-    (value.nodeId === undefined || typeof value.nodeId === "string");
+    (value.nodeId === undefined || typeof value.nodeId === "string") &&
+    (value.asChild === undefined || typeof value.asChild === "boolean");
 }
 
 function setNodeParent(node: MindNode, parentId: string | null): void {

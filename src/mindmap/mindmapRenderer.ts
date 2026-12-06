@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。
- * [OUTPUT]: 提供脑图渲染、节点选择器、事务化改挂和分支排列、选区操作、节点新增和实时尺寸读取。
+ * [OUTPUT]: 提供脑图渲染、事务化改挂、分支排列、节点选择器与摘录起点操作。
  * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
-import { connectedExcerptPlacement, insertExcerptNode, placeExcerptChild } from "../annot/baseController";
+import { advanceLastExcerptDestination, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
 import { Menu, Notice, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import { MindNode, Edge, BRANCH_STYLES } from "../types";
@@ -76,7 +76,7 @@ export function openMindmapNodePicker(
   title: string,
   candidates: readonly MindNode[],
   choose: (id: string | null) => void,
-  allowRoot = false,
+  rootOption: boolean | string = false,
 ): void {
   const invoker = document.activeElement;
   const { modal, close } = createModal(title, () => {
@@ -111,7 +111,7 @@ export function openMindmapNodePicker(
   const cancel = el("button", { type: "button", class: "ms-btn", text: "取消" });
   cancel.addEventListener("click", close);
   modal.append(search);
-  if (allowRoot) modal.append(option("设为根节点（无父节点）", null));
+  if (rootOption) modal.append(option(typeof rootOption === "string" ? rootOption : "设为根节点（无父节点）", null));
   modal.append(list, cancel);
   modal.addEventListener("keydown", event => {
     if (event.key !== "Tab") return;
@@ -138,6 +138,63 @@ function collectNodeBranches(nodes: readonly MindNode[], roots: readonly MindNod
     branch.push(child);
   }
   return branch;
+}
+
+export function openExcerptNodePicker(
+  store: MarginStudyPlugin["store"], title: string, choose: (parent: MindNode | null, canvasId: string, setId: string) => void,
+  options: { rootLabel?: string; movingNodeId?: string } = {},
+): void {
+  const { activeStudySetId: setId, activeCanvasId: canvasId } = store;
+  if (!setId || !canvasId) { new Notice("请先选择学习集与脑图"); return; }
+  const candidates = () => {
+    const nodes = store.nodes.filter(node => node.canvasId === canvasId);
+    const moving = nodes.find(node => node.id === options.movingNodeId);
+    const excluded = new Set(moving ? collectNodeBranches(nodes, [moving]).map(node => node.id) : []);
+    return nodes.filter(node => !node.hidden && !excluded.has(node.id));
+  };
+  openMindmapNodePicker(store, title, candidates(), id => {
+    const parent = id === null ? null : candidates().find(node => node.id === id);
+    if (store.activeCanvasId !== canvasId || store.activeStudySetId !== setId || parent === undefined) {
+      new Notice("脑图或节点已变化，请重新选择落点");
+      return;
+    }
+    try { choose(parent, canvasId, setId); }
+    catch (error) { new Notice(error instanceof Error ? error.message : String(error)); }
+  }, options.rootLabel);
+}
+
+export function moveMindmapNodesToParent(
+  store: MarginStudyPlugin["store"], all: MindNode[], selected: MindNode[], parent: MindNode | null,
+  live?: ReadonlyMap<string, NodeBounds>,
+): void {
+  const parentId = parent?.id ?? null;
+  if (selected.every(node => node.parentId === parentId)) return;
+  const byId = new Map(all.map(node => [node.id, node]));
+  const selectedIds = new Set(selected.map(node => node.id));
+  const branch = collectNodeBranches(all, selected);
+  const moving = new Set(branch.map(node => node.id));
+  const bounds = (node: MindNode) => live?.get(node.id) ?? estimateNodeBounds(store, node);
+  const occupied = all.filter(node => !moving.has(node.id)).map(bounds);
+  const placed = new Map<string, NodeBounds>();
+  // 先安置选中的分支根，再按父子顺序安置后代。
+  const patches = branch.map(node => {
+    const ancestor = selectedIds.has(node.id) ? parent : byId.get(node.parentId!);
+    const previous = bounds(node);
+    const patch = ancestor
+      ? findChildNodePosition(placed.get(ancestor.id) ?? bounds(ancestor), previous, occupied)
+      : findFreeNodePosition(previous.x, previous.y, previous, occupied);
+    const next = { ...previous, ...patch };
+    placed.set(node.id, next);
+    occupied.push(next);
+    return { id: node.id, patch };
+  });
+  store.libraryTransaction("指定父节点", () => {
+    for (const node of selected) if (node.parentId !== parentId) store.reparentNode(node.id, parentId);
+    store.updateNodes(patches);
+    for (let ancestor = parent ?? undefined; ancestor; ancestor = byId.get(ancestor.parentId ?? "")) {
+      if (ancestor.collapsed) store.updateNode(ancestor.id, { collapsed: false });
+    }
+  });
 }
 
 interface RenderedEdgeEntry {
@@ -3392,13 +3449,13 @@ export class MindmapRenderer {
     const point = this.viewCoordinates(e.clientX, e.clientY);
     const excerpt = card;
     store.libraryTransaction("摘录拖入脑图", () => {
-      const { parentId, pinned, parentAnchor } = store.isFreeExcerptMode?.(studySetId)
+      const placement = store.isFreeExcerptMode?.(studySetId)
         ? { parentId: null }
         : connectedExcerptPlacement(store, destination, canvasId, excerpt, this.selectedViewNode()?.id,
           () => this.ensureRoot(docPath), chapter => this.addPlacedNode({ ...chapter, color: this.branchColor(1) }));
       const node: MindNode = {
         id: uid("node"),
-        parentId,
+        parentId: placement.parentId,
         title: excerpt.front,
         cardId: excerpt.id,
         docPath,
@@ -3409,10 +3466,10 @@ export class MindmapRenderer {
         x: Math.max(10, point.worldX - 60),
         y: Math.max(10, point.worldY - 20),
       };
-      const live = destination?.mode === "parent" ? this.getNodeBounds(canvasId) : undefined;
-      const positioned = parentAnchor ? placeExcerptChild(store, node, parentAnchor, live)
-        : destination?.mode === "parent" ? placeNode(store, node, live) : node;
-      insertExcerptNode(store, positioned, pinned);
+      const positioned = destination?.mode === "parent" || placement.advanceLast
+        ? placeConnectedExcerptNode(store, node, placement, this.getNodeBounds(canvasId)) : node;
+      insertExcerptNode(store, positioned, placement.pinned);
+      if (placement.advanceLast) advanceLastExcerptDestination(store, studySetId, canvasId, node.id);
     });
     this.plugin.sidebar?.setTab("mindmap");
     this.render();
@@ -3630,6 +3687,14 @@ export class MindmapRenderer {
       store.updateStudySet(set.id, { excerptDestination: isTarget ? undefined : { mode: "parent", canvasId, nodeId: id } });
       new Notice(isTarget ? "已恢复默认摘录落点" : `固定父节点 · 连到「${nodeContent(store, node).title || "未命名节点"}」下`);
     }));
+    const isLast = destination?.mode === "last" && destination.nodeId === id &&
+      (!destination.canvasId || destination.canvasId === canvasId);
+    menu.addItem(item => item.setTitle(isLast ? "取消跟随此节点" : "从此节点继续摘录（后续跟随）").onClick(() => {
+      const node = store.getNode(id);
+      if (!node || node.hidden || node.canvasId !== canvasId) return;
+      store.updateStudySet(set.id, { excerptDestination: isLast ? undefined : { mode: "last", canvasId, nodeId: id, asChild: true } });
+      new Notice(isLast ? "已恢复默认摘录落点" : "下一条摘录将放在此节点下");
+    }));
   }
 
   private pickParentForNodes(nodes: MindNode[]): void {
@@ -3653,30 +3718,8 @@ export class MindmapRenderer {
       }
       if (selected.every(node => node.parentId === parentId)) return;
 
-      // 选中节点先作为新分支的根落位，再按父子顺序安置未选中的后代。
-      const live = this.getNodeBounds(canvasId);
-      const bounds = (node: MindNode) => live.get(node.id) ?? estimateNodeBounds(store, node);
-      const occupied = all.filter(node => !moving.has(node.id)).map(bounds);
-      const placed = new Map<string, NodeBounds>();
-      const patches = branch.map(node => {
-        const ancestor = selectedIds.has(node.id) ? parent : byId.get(node.parentId!);
-        const previous = bounds(node);
-        const patch = ancestor
-          ? findChildNodePosition(placed.get(ancestor.id) ?? bounds(ancestor), previous, occupied)
-          : findFreeNodePosition(previous.x, previous.y, previous, occupied);
-        const next = { ...previous, ...patch };
-        placed.set(node.id, next);
-        occupied.push(next);
-        return { id: node.id, patch };
-      });
       try {
-        store.libraryTransaction("指定父节点", () => {
-          for (const node of selected) if (node.parentId !== parentId) store.reparentNode(node.id, parentId);
-          store.updateNodes(patches);
-          for (let ancestor = parent; ancestor; ancestor = byId.get(ancestor.parentId ?? "")) {
-            if (ancestor.collapsed) store.updateNode(ancestor.id, { collapsed: false });
-          }
-        });
+        moveMindmapNodesToParent(store, all, selected, parent ?? null, this.getNodeBounds(canvasId));
         this.render();
       } catch (error) {
         new Notice(error instanceof Error ? error.message : String(error));

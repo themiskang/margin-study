@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口、工作区图标和插件各视图。
- * [OUTPUT]: 注册 MarginStudy 插件、工作区图标、界面和命令。
+ * [OUTPUT]: 注册 MarginStudy 插件、工作区图标、界面和命令。摘录落点命令调用工作区选择器。
  * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -216,6 +216,11 @@ export default class MarginStudyPlugin extends Plugin {
     });
     this.addCommand({ id: "open-document-reader", name: "在 MarginStudy 中打开当前文档（PDF / Word / EPUB / HTML / Markdown）", callback: () => this.openCurrentDocument() });
     this.addCommand({ id: "open-study-workspace", name: "打开 MarginStudy 学习工作区", callback: () => { void this.openStudyWorkspace().catch(error => new Notice("打开学习工作区失败：" + String(error))); } });
+    this.addCommand({ id: "choose-excerpt-destination", name: "选择脑图摘录位置…", callback: () => {
+      if (this.studyWorkspace) { this.studyWorkspace.chooseExcerptDestination(); return; }
+      void this.openStudyWorkspace().then(view => view.chooseExcerptDestination())
+        .catch(error => new Notice("打开摘录位置选择器失败：" + String(error)));
+    } });
     this.addCommand({
       id: "open-active-in-study-workspace",
       name: OPEN_IN_STUDY_WORKSPACE,

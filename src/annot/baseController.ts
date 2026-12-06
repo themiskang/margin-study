@@ -1,11 +1,11 @@
 /**
- * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情和脑图落位计算。
- * [OUTPUT]: 提供阅读器标注控制器、批注编辑、填空制卡入口、摘录连线落点和固定父节点的子节点避让。
- * [POS]: 将阅读器摘录作为一个编辑提交。阅读器和脑图拖放共享落点规则。
+ * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情、脑图节点选择与落位计算。
+ * [OUTPUT]: 提供批注编辑、填空制卡和摘录落点规则。跟随模式读取锚点所在分支并推进锚点。
+ * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
-import { collectCanvasNodeBounds, estimateNodeBounds, findChildNodePosition, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
+import { collectCanvasNodeBounds, estimateNodeBounds, findChildNodePosition, findFreeNodePosition, NODE_VERTICAL_GAP, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
 import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
@@ -42,6 +42,24 @@ import { annotationTextRuns } from "./textRuns";
 import type { OverlayBox, OverlaySurface } from "./overlay";
 import { imageUrl } from "../review/content";
 
+type ExcerptPlacement = {
+  parentId: string | null;
+  pinned?: MindNode;
+  parentAnchor?: MindNode;
+  freeAnchor?: MindNode;
+  advanceLast?: boolean;
+};
+type DirectExcerptDestination = { mode: "last"; canvasId: string; nodeId?: string; asChild?: true };
+
+export function lastExcerptAnchor(
+  store: MarginStudyPlugin["store"], destination: StudySet["excerptDestination"], canvasId?: string,
+): MindNode | undefined {
+  if (destination?.mode !== "last" || !destination.nodeId ||
+      (destination.canvasId && destination.canvasId !== canvasId)) return;
+  const anchor = store.getNode(destination.nodeId);
+  if (anchor && anchor.canvasId === canvasId && !anchor.hidden) return anchor;
+}
+
 export function connectedExcerptPlacement(
   store: MarginStudyPlugin["store"],
   destination: StudySet["excerptDestination"],
@@ -50,8 +68,23 @@ export function connectedExcerptPlacement(
   selectedId: string | undefined,
   ensureRoot: () => string,
   addChapter: (node: MindNode) => void,
-): { parentId: string; pinned?: MindNode; parentAnchor?: MindNode } {
+): ExcerptPlacement {
   const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
+  if (mode === "last") {
+    const anchor = lastExcerptAnchor(store, destination, canvasId);
+    if (anchor) {
+      if (destination?.asChild || (anchor.parentId === null && !anchor.cardId)) {
+        return { parentId: anchor.id, parentAnchor: anchor, advanceLast: true };
+      }
+      if (anchor.parentId !== null) {
+        return { parentId: anchor.parentId, pinned: anchor, parentAnchor: store.getNode(anchor.parentId), advanceLast: true };
+      }
+      return { parentId: null, freeAnchor: anchor, advanceLast: true };
+    }
+    const selected = selectedId ? store.getNode(selectedId) : undefined;
+    const parentId = selected && selected.canvasId === canvasId && !selected.hidden ? selected.id : ensureRoot();
+    return { parentId, parentAnchor: store.getNode(parentId), advanceLast: true };
+  }
   if ((mode === "fixed" || mode === "parent") && destination?.nodeId && destination.canvasId === canvasId) {
     const target = store.getNode(destination.nodeId);
     if (target && target.canvasId === canvasId) {
@@ -75,7 +108,7 @@ export function connectedExcerptPlacement(
   return { parentId: id };
 }
 
-export function placeExcerptChild(
+function placeExcerptChild(
   store: MarginStudyPlugin["store"],
   node: MindNode,
   parent: MindNode,
@@ -87,6 +120,43 @@ export function placeExcerptChild(
     estimateNodeBounds(store, node),
     collectCanvasNodeBounds(store, node.canvasId, live),
   ) };
+}
+
+export function placeConnectedExcerptNode(
+  store: MarginStudyPlugin["store"], node: MindNode, placement?: ExcerptPlacement | null,
+  live?: ReadonlyMap<string, NodeBounds>,
+): MindNode {
+  const anchor = placement?.freeAnchor ?? (placement?.advanceLast ? placement.pinned : undefined);
+  if (anchor) {
+    const bounds = live?.get(anchor.id) ?? estimateNodeBounds(store, anchor);
+    const style = placement?.parentAnchor?.layout ?? store.settings.layout;
+    if (placement?.pinned && ["down", "org", "tree", "timeline"].includes(style)) {
+      // 纵向分支的同级节点横排。交换轴后复用纵向避让规则。
+      const child = estimateNodeBounds(store, node);
+      const occupied = collectCanvasNodeBounds(store, node.canvasId, live)
+        .map(box => ({ x: box.y, y: box.x, width: box.height, height: box.width }));
+      const position = findFreeNodePosition(anchor.y, anchor.x + bounds.width + NODE_VERTICAL_GAP,
+        { width: child.height, height: child.width }, occupied);
+      return { ...node, x: position.y, y: position.x };
+    }
+    return placeNode(store, { ...node, x: anchor.x, y: anchor.y + bounds.height + NODE_VERTICAL_GAP }, live);
+  }
+  const positioned = placement?.parentAnchor ? placeExcerptChild(store, node, placement.parentAnchor, live) : placeNode(store, node, live);
+  if (placement?.advanceLast) {
+    const lastOrder = store.nodes.reduce((order, sibling) =>
+      sibling.canvasId === node.canvasId && sibling.parentId === node.parentId ? Math.max(order, sibling.order ?? 0) : order, -1);
+    positioned.order = lastOrder + 1;
+  }
+  return positioned;
+}
+
+export function advanceLastExcerptDestination(
+  store: MarginStudyPlugin["store"], studySetId: string | undefined, canvasId: string | undefined, createdNodeId: string,
+): void {
+  const set = store.studySets?.find(item => item.id === studySetId);
+  if (set?.excerptDestination?.mode === "last") {
+    store.updateStudySet(set.id, { excerptDestination: { mode: "last", canvasId, nodeId: createdNodeId } });
+  }
 }
 
 export function insertExcerptNode(store: MarginStudyPlugin["store"], node: MindNode, pinned?: MindNode): void {
@@ -117,6 +187,7 @@ export interface CommitAnnotationOptions {
   forceCard?: boolean;
   showPopup?: boolean;
   focusCloze?: boolean;
+  excerptDestination?: DirectExcerptDestination;
 }
 export interface AnnotationMenuOptions {
   syncDocumentSelection?: boolean;
@@ -134,6 +205,24 @@ type ContinuousSessionSnapshot = {
   key: string;
   state: { cardId?: string; annotationId?: string; count: number } | null;
 };
+type LastExcerptChange = {
+  studySetId: string;
+  before: StudySet["excerptDestination"];
+  after: StudySet["excerptDestination"];
+};
+
+function restoreLastExcerptDestination(store: MarginStudyPlugin["store"], change: LastExcerptChange | undefined, redo: boolean): void {
+  if (!change) return;
+  const set = store.studySets.find(item => item.id === change.studySetId);
+  if (!set) return;
+  const current = set.excerptDestination;
+  const expected = redo ? change.before : change.after;
+  if (current?.mode !== expected?.mode || current?.canvasId !== expected?.canvasId ||
+      current?.nodeId !== expected?.nodeId || current?.asChild !== expected?.asChild) return;
+  if (redo && !lastExcerptAnchor(store, change.after, change.after?.canvasId)) return;
+  store.updateStudySet(set.id, { excerptDestination: redo ? change.after : change.before });
+}
+
 type LinkedCardCreationRecord = {
   card: Card;
   fingerprint: string;
@@ -144,6 +233,7 @@ type LinkedCardCreationRecord = {
   initialReviewLogs?: unknown[];
   initialReviewPending?: unknown[];
   initialDeckIds?: string[];
+  lastDestination?: LastExcerptChange;
 };
 type ClearedAnchorRecord = {
   cardId: string;
@@ -1352,6 +1442,14 @@ export abstract class BaseAnnotationController {
       if (existing) this.openAnnotationCloze(existing);
       else this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, focusCloze: true });
     }});
+    actions.push({ id: "choose-excerpt-destination", label: "摘录到…", group: "excerpt", run: () => {
+      if (!target || !selectionIsCurrent()) return;
+      return this.pickDirectExcerptDestination(destination => {
+        if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, {
+          forceCard: true, showPopup: false, excerptDestination: destination,
+        });
+      });
+    }});
     if (target) actions.push(...this.selectionActions(target, text).map((action, index) => ({
       ...action, id: action.id ?? `document-${index}`, group: "document",
     })));
@@ -1383,7 +1481,7 @@ export abstract class BaseAnnotationController {
       this.closeSelectionSpeech?.();
       this.closeSelectionSpeech = openExtendSpeech(this.getScrollContainer(), text, "选区朗读");
     }});
-    const defaultPrimary = ["highlight", "excerpt-card", "cloze-card", "copy", ...actions.filter(action => action.group === "color").map(action => action.id), "fold", "extend-ink", "extend-text", "ask", "research"];
+    const defaultPrimary = ["highlight", "excerpt-card", "cloze-card", "choose-excerpt-destination", "copy", ...actions.filter(action => action.group === "color").map(action => action.id), "fold", "extend-ink", "extend-text", "ask", "research"];
     renderContextActionMenu(pop, actions, {
       primaryIds: this.plugin.store.getEffectiveSceneSettings().textSelectionMenuActions ?? defaultPrimary,
       savePrimaryIds: ids => { this.plugin.store.setEffectiveSceneSettings({textSelectionMenuActions:ids}); },
@@ -1455,7 +1553,7 @@ export abstract class BaseAnnotationController {
     }
     ann.documentNotebookId ??= this.activeNotebookId;
     this.prepareAnnotation(ann);
-    const session = options?.focusCloze ? undefined : this.continuousExcerpt;
+    const session = options?.focusCloze || options?.excerptDestination ? undefined : this.continuousExcerpt;
     const previous = session?.annotationId && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")
       ? this.cache.find(item => item.id === session.annotationId) : undefined;
     if (previous && session) {
@@ -1526,7 +1624,7 @@ export abstract class BaseAnnotationController {
     });
     if (ann.type !== "pen") new Notice("已添加" + this.typeLabel(ann.type));
     // 高亮/下划线后自动成卡（设置开启且尚未关联卡片时）
-    const activeSession = options?.focusCloze ? undefined : this.continuousExcerpt;
+    const activeSession = session;
     if (activeSession && ann.docKind === "pdf" && (ann.type === "highlight" || ann.type === "underline" || ann.type === "region")) {
       activeSession.annotationId = ann.id;
       let card = activeSession.cardId ? this.plugin.store.getCard(activeSession.cardId) : undefined;
@@ -1594,7 +1692,7 @@ export abstract class BaseAnnotationController {
         meetsExcerptMinLength(ann.text ?? "", this.plugin.store.settings.autoExcerptMinChars)
       ))
     ) {
-      linkedCard = this.makeCard(ann, options?.focusCloze ? "flashcard" : "excerpt", true, true);
+      linkedCard = this.makeCard(ann, options?.focusCloze ? "flashcard" : "excerpt", true, true, options?.excerptDestination);
       if (!options?.focusCloze) new Notice(forceCard ? "已生成摘录卡（可在卡片管理中查看）" : "已自动生成摘录卡（可在卡片管理中查看）");
     }
     if (
@@ -2167,6 +2265,7 @@ export abstract class BaseAnnotationController {
               }
             }
           }
+          if (!protectedNotice) restoreLastExcerptDestination(store, change.linkedCard?.lastDestination, false);
         });
         if (protectedNotice) new Notice("卡片已修改/合并或存在复习记录，已保留卡片与复习进度，仅撤销文档标注");
         if (change.continuous) this.restoreContinuousSession(change.continuous.before);
@@ -2224,6 +2323,7 @@ export abstract class BaseAnnotationController {
             }
           }
         }
+        restoreLastExcerptDestination(store, change.linkedCard?.lastDestination, true);
       });
       if (change.continuous) this.restoreContinuousSession(change.continuous.after);
       this.persist();
@@ -3171,6 +3271,9 @@ export abstract class BaseAnnotationController {
         mk("闪卡", () => this.makeCard(ann, "flashcard")),
         mk("填空卡", () => this.openAnnotationCloze(ann))
       );
+      pop.append(mk("摘录到…", () => {
+        void this.chooseAnnotationExcerptDestination(ann).catch(error => new Notice("无法打开摘录位置：" + String(error)));
+      }));
       pop.append(mk("切换整卡遮挡", () => {
         if (!ann.cardId || !this.plugin.store.getCard(ann.cardId)) this.makeCard(ann,"excerpt",true);
         if (!ann.cardId) return;
@@ -3225,7 +3328,45 @@ export abstract class BaseAnnotationController {
     }).catch(error => new Notice("无法打开填空卡：" + String(error)));
   }
 
-  protected makeCard(ann: Annotation, type: CardType, silent = false, linkedToReaderEdit = false): LinkedCardCreationRecord | undefined {
+  private async pickDirectExcerptDestination(
+    choose: (destination: DirectExcerptDestination, move: typeof import("../mindmap/mindmapRenderer").moveMindmapNodesToParent) => void,
+    movingNodeId?: string,
+  ): Promise<void> {
+    const { openExcerptNodePicker, moveMindmapNodesToParent } = await import("../mindmap/mindmapRenderer");
+    if (this.disposed || this.releasing) return;
+    openExcerptNodePicker(this.plugin.store, "选择摘录位置", (parent, canvasId) => {
+      const destination: DirectExcerptDestination = parent
+        ? { mode: "last", canvasId, nodeId: parent.id, asChild: true } : { mode: "last", canvasId };
+      choose(destination, moveMindmapNodesToParent);
+    }, { rootLabel: "设为独立根节点（后续跟在旁边）", movingNodeId });
+  }
+
+  private chooseAnnotationExcerptDestination(ann: Annotation): Promise<void> {
+    const store = this.plugin.store, revision = this.documentRevision;
+    const currentNode = () => store.nodes.find(node =>
+      !!ann.cardId && node.cardId === ann.cardId && node.canvasId === store.activeCanvasId && !node.hidden);
+    return this.pickDirectExcerptDestination((destination, move) => {
+      if (this.disposed || this.releasing || revision !== this.documentRevision || !this.cache.includes(ann)) return;
+      const card = ann.cardId ? store.getCard(ann.cardId) : undefined;
+      if (!card) { this.makeCard(ann, "excerpt", true, false, destination); return; }
+      const { activeStudySetId: setId } = store;
+      if (!setId) return;
+      store.libraryTransaction("选择摘录位置", () => {
+        store.updateStudySet(setId, { excerptDestination: destination });
+        const node = currentNode();
+        if (!node) { this.addCardToMindmap(card, !destination.nodeId); return; }
+        const parent = destination.nodeId ? store.getNode(destination.nodeId)! : null;
+        move(store, store.nodes.filter(item => item.canvasId === destination.canvasId), [node], parent,
+          this.plugin.studyWorkspace?.getMindmapNodeBounds?.(destination.canvasId));
+        advanceLastExcerptDestination(store, setId, destination.canvasId, node.id);
+      });
+      this.plugin.refreshMindmap();
+      showExcerptNotice(this.plugin, card.id);
+    }, currentNode()?.id);
+  }
+
+  protected makeCard(ann: Annotation, type: CardType, silent = false, linkedToReaderEdit = false,
+    directDestination?: DirectExcerptDestination): LinkedCardCreationRecord | undefined {
     const front =
       ann.overlay?.kind === "image" ? ann.text || "[图片批注]" : ann.overlay?.kind === "text" ? ann.text : ann.type === "voice"
         ? "[语音批注]"
@@ -3258,13 +3399,18 @@ export abstract class BaseAnnotationController {
     const beforeSrsKeys = new Set(Object.keys(store.srs ?? {}));
     const beforeLogIds = new Set((store.reviewLogs ?? []).map(l => l.id));
     const beforeDeckMembership = new Map((store.reviewDecks ?? []).map(d => [d.id, d.cardIds.includes(card.id)]));
+    const set = store.studySets?.find(item => item.id === store.activeStudySetId);
+    const priorDestination = set?.excerptDestination;
     let autoReviewNotice = "";
     const run = () => {
       store.addCard(card);
       ann.cardId = card.id;
-      const destinationMode = store.studySets?.find(item => item.id === store.activeStudySetId)?.excerptDestination?.mode;
-      if (destinationMode === "mindmap" || destinationMode === "free" || destinationMode === "parent" ||
-          destinationMode !== "document" && store.settings?.autoNodeOnCard) this.addCardToMindmap(card);
+      if (directDestination && set) store.updateStudySet(set.id, { excerptDestination: directDestination });
+      const destinationMode = set?.excerptDestination?.mode;
+      if (destinationMode === "mindmap" || destinationMode === "free" || destinationMode === "parent" || destinationMode === "last" ||
+          destinationMode !== "document" && store.settings?.autoNodeOnCard) {
+        this.addCardToMindmap(card, !!directDestination && !directDestination.nodeId);
+      }
       if (store.settings?.autoReview) {
         const deck = store.reviewDeckForStudySet();
         if (deck) {
@@ -3282,6 +3428,9 @@ export abstract class BaseAnnotationController {
     this.plugin.refreshSidebar();
     const createdNodes = (store.nodes ?? []).filter(n => !beforeNodeIds.has(n.id)).map(n => structuredClone(n));
     const auxiliaryNodeIds = createdNodes.filter(n => n.cardId !== card.id).map(n => n.id);
+    const nextDestination = set?.excerptDestination;
+    const lastDestination = set && nextDestination?.mode === "last" && createdNodes.some(node => node.id === nextDestination.nodeId)
+      ? { studySetId: set.id, before: priorDestination, after: nextDestination } : undefined;
     const createdPending = (store.reviewPending ?? []).filter(p => !beforePendingIds.has(p.id)).map(p => structuredClone(p));
     const reviewPendingIds = createdPending.map(p => p.id);
     const initialSrs: Record<string, unknown> = {};
@@ -3312,6 +3461,7 @@ export abstract class BaseAnnotationController {
       initialReviewLogs: initialReviewLogs.length ? initialReviewLogs : undefined,
       initialReviewPending: createdPending.length ? createdPending : undefined,
       initialDeckIds: initialDeckIds.length ? initialDeckIds : undefined,
+      lastDestination,
     };
   }
 
@@ -3426,7 +3576,7 @@ export abstract class BaseAnnotationController {
   }
 
   /** 把卡片同步到当前文档脑图（仿 MarginNote：摘录即节点，实时联动）。已存在对应节点则跳过。 */
-  protected addCardToMindmap(card: Card): void {
+  protected addCardToMindmap(card: Card, detached = false): void {
     const docPath = card.docPath, store = this.plugin.store;
     if (store.nodes.some((n) => n.cardId === card.id && n.canvasId === store.activeCanvasId && !n.hidden)) return;
     const set = store.studySets.find(item => item.id === store.activeStudySetId), destination = set?.excerptDestination;
@@ -3444,32 +3594,29 @@ export abstract class BaseAnnotationController {
       this.plugin.refreshMindmap();
       return;
     }
-    const placement = mode === "selection" ? this.plugin.studyWorkspace?.excerptPlacement?.() : undefined;
-    const { parentId, pinned, parentAnchor } = connectedExcerptPlacement(
-      store, destination, store.activeCanvasId, card, placement?.parentId, () => this.ensureRoot(docPath),
-      chapter => store.addNode(this.placeExcerptNode({ ...chapter, color: this.branchColor(1) })),
-    );
-    const anchor = placement?.parentId === parentId ? placement : undefined;
-    const sibs = store.nodes.filter((n) => n.parentId === parentId && n.canvasId === store.activeCanvasId);
-    const i = sibs.length;
-    // 根节点在左侧，子节点单列排布到右侧；每个分支自动分配柔和底色
-    const newNode: MindNode = {
-      id: uid("node"),
-      parentId,
-      title: card.front.slice(0, 60),
-      cardId: card.id,
-      canvasId: store.activeCanvasId,
-      docPath,
-      image: card.image,
-      collapsed: false,
-      x: pinned?.x ?? anchor?.x ?? 320,
-      y: pinned ? pinned.y + 150 : anchor?.y ?? 40,
-      color: this.branchColor(i),
+    const add = () => {
+      const selected = mode === "selection" || mode === "last" ? this.plugin.studyWorkspace?.excerptPlacement?.() : undefined;
+      const placement = detached ? { parentId: null, advanceLast: true } : connectedExcerptPlacement(
+        store, destination, store.activeCanvasId, card, selected?.parentId, () => this.ensureRoot(docPath),
+        chapter => store.addNode(this.placeExcerptNode({ ...chapter, color: this.branchColor(1) })),
+      );
+      const { parentId, pinned } = placement;
+      const anchor = detached ? this.plugin.studyWorkspace?.freeExcerptAnchor?.()
+        : selected?.parentId === parentId ? selected : undefined;
+      const siblings = store.nodes.filter(node => node.parentId === parentId && node.canvasId === store.activeCanvasId);
+      const node: MindNode = {
+        id: uid("node"), parentId, title: card.front.slice(0, 60), cardId: card.id,
+        canvasId: store.activeCanvasId, docPath, image: card.image, collapsed: false,
+        x: pinned?.x ?? anchor?.x ?? (detached ? 40 : 320),
+        y: pinned ? pinned.y + 150 : anchor?.y ?? 40,
+        color: this.branchColor(siblings.length),
+      };
+      const positioned = placeConnectedExcerptNode(store, node, placement, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(node.canvasId));
+      insertExcerptNode(store, positioned, pinned);
+      if (placement.advanceLast) advanceLastExcerptDestination(store, set?.id, node.canvasId, node.id);
     };
-    const positioned = parentAnchor
-      ? placeExcerptChild(store, newNode, parentAnchor, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(newNode.canvasId))
-      : this.placeExcerptNode(newNode);
-    insertExcerptNode(store, positioned, pinned);
+    if (mode === "last") store.libraryTransaction("添加跟随摘录", add);
+    else add();
     this.plugin.refreshMindmap();
   }
 

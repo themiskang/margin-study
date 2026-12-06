@@ -1,10 +1,11 @@
 /**
- * [INPUT]: 读取当前学习集的摘录落点、脑图可见状态和新摘录节点。
- * [OUTPUT]: 提供摘录通知与定位、撤回和摘录操作入口。
+ * [INPUT]: 读取摘录落点、脑图可见状态和新摘录节点。使用脑图选择器改挂摘录。
+ * [OUTPUT]: 提供摘录定位、撤回、跟随锚点和改挂入口。
  * [POS]: 跟着选中时保留脑图选区，由用户点击通知定位新节点。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Menu, Notice } from "obsidian";
+import { advanceLastExcerptDestination } from "../annot/baseController";
 import type MarginStudyPlugin from "../main";
 
 export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, options: { timeout?: number } = {}): Notice {
@@ -50,6 +51,34 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
     menu.addItem(item => item.setTitle("复制摘录文本").onClick(() => {
       const text = plugin.store.getCard(cardId)?.front ?? "";
       void navigator.clipboard.writeText(text).catch(() => new Notice("复制失败"));
+    }));
+    const store = plugin.store;
+    const liveNode = () => {
+      const current = node && store.getNode(node.id);
+      return current && !current.hidden && current.canvasId === store.activeCanvasId ? current : undefined;
+    };
+    menu.addItem(item => item.setTitle("后续摘录跟随此位置").setDisabled(!liveNode()).onClick(() => {
+      const current = liveNode(), setId = store.activeStudySetId;
+      if (!current || !setId) return;
+      store.updateStudySet(setId, { excerptDestination: { mode: "last", canvasId: current.canvasId, nodeId: current.id } });
+      new Notice("后续摘录将跟随此位置");
+    }));
+    menu.addItem(item => item.setTitle("移动到其他节点…").setDisabled(!liveNode()).onClick(() => {
+      const moving = liveNode();
+      if (!moving) return;
+      void import("../mindmap/mindmapRenderer").then(({ moveMindmapNodesToParent, openExcerptNodePicker }) => {
+        if (!liveNode()) return;
+        openExcerptNodePicker(store, "移动到其他节点", (parent, canvasId, setId) => {
+          const current = liveNode();
+          if (!current || !parent) return;
+          store.libraryTransaction("移动摘录", () => {
+            moveMindmapNodesToParent(store, store.nodes.filter(item => item.canvasId === canvasId), [current], parent,
+              workspace?.getMindmapNodeBounds?.(canvasId));
+            advanceLastExcerptDestination(store, setId, canvasId, current.id);
+          });
+          plugin.refreshMindmap();
+        }, { movingNodeId: moving.id });
+      }).catch(error => new Notice("无法打开摘录位置：" + String(error)));
     }));
     const box = button.getBoundingClientRect();
     menu.showAtPosition({ x: box.left, y: box.bottom });

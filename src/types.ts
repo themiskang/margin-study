@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型、连线样式契约与默认设置。
+ * [OUTPUT]: 提供项目数据类型、连线样式、摘录落点契约与默认设置。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -316,8 +316,8 @@ export interface StudySet {
   pinned?: boolean;
   category?: string;
   fixedViews?: FixedMindmapView[];
-  /** 摘录去向；缺少 mode 的旧数据按 fixed 处理。 */
-  excerptDestination?: { mode?: "default" | "mindmap" | "free" | "document" | "contents" | "selection" | "fixed" | "parent"; canvasId?: string; nodeId?: string };
+  /** 缺少 mode 的旧落点按 fixed 处理。last 的 asChild 仅用于第一条摘录。 */
+  excerptDestination?: { mode?: "default" | "mindmap" | "free" | "document" | "contents" | "selection" | "fixed" | "parent" | "last"; canvasId?: string; nodeId?: string; asChild?: boolean };
   /** Absent in legacy data. Merely reading defaults never writes a migration. */
   scene?: StudySceneSelection;
   recallSettings?: { options: Record<RecallOptionKey, boolean>; coverAll: boolean; hintLanguage: "auto" | "zh" | "en"; mode?: "in-place" | "layered" };

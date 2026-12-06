@@ -30,6 +30,8 @@
 - `mindmap-branch-layout-fixture.txt` 验证三处样式入口、整图与选中子树、多选、落位、重开和撤销。
 - `mindmap-parent-target-acceptance.mjs` 使用工作区宿主替身与共用浏览器后端运行公开 BILI-02 父节点套件。
 - `mindmap-parent-target-fixture.txt` 验证搜索防循环、单选与多选改挂、事务撤销和各摘录入口的固定父节点。
+- `excerpt-follow-last-acceptance.mjs` 在隔离 Chromium 运行公开 BILI2-02 摘录套件。
+- `excerpt-follow-last-fixture.txt` 验证摘录直选、正序跟随、拖拽改挂、游离落点、撤重、失效回退与零写盘。
 - `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。验证目录开关的双主题全配色逐帧对比度及关闭后的持续悬停对比度。验证独立 Word 与文档阅读器（HTML/EPUB/MD）的双主题工具栏几何和工作区工具栏隐藏。
 - `replay_support.py` 将 Python 回放的缺失输入路径交给验收入口，并将回放报告写到独立目录。
 - `browser-backend.mjs` 唯一浏览器后端与可执行文件解析单源（`resolveBrowserExecutable` / `resolveBrowserBackend` / `isEgoBrowserBackend` / `resolveBrowserBinaryName`）。公开门禁需要 `ego-browser` 或 `agent-browser`：默认优先使用 `ego-browser`，未安装时自动回退 `agent-browser` 并在 stderr 输出 WARN；显式 `MARGINSTUDY_BROWSER=ego` 缺失或两者均缺失时明确报错退出；CI（`.github/workflows/ci.yml`）显式设置 `MARGINSTUDY_BROWSER=agent-browser` 保证行为确定。

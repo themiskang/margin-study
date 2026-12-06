@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。脑图提供摘录父节点选择器。libraryTree 提供资料库目录树与筛选。
- * [OUTPUT]: 导出学习集工作区视图、视图类型、自由摘录锚点和脑图节点的实时尺寸。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
+ * [OUTPUT]: 导出学习集工作区视图、摘录落点选择入口、锚点反馈与脑图节点实时尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡和连线设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -34,7 +34,8 @@ import { WordReaderView } from "../word/wordReader";
 import { DocumentReaderView } from "../documents/documentReader";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
 import { isStudyDocumentPath } from "../documents/formats";
-import { MindmapRenderer, openMindmapNodePicker } from "../mindmap/mindmapRenderer";
+import { MindmapRenderer, openExcerptNodePicker, openMindmapNodePicker } from "../mindmap/mindmapRenderer";
+import { lastExcerptAnchor } from "../annot/baseController";
 import { nodeContent } from "../study/nodeContent";
 import type { NodeBounds } from "../mindmap/nodePlacement";
 import { jumpToCardSource, openDetail, renderCardList, startReview } from "../cards/cardView";
@@ -967,7 +968,7 @@ export class StudyWorkspaceView extends ItemView {
       this.undoButton=null;
       this.redoButton=null;
       const destination=activeSet?.excerptDestination,target=destination?.nodeId&&destination.mode!=="document"&&destination.canvasId===store.activeCanvasId?store.getNode(destination.nodeId):undefined;
-      const label=destination?.mode==="parent"?this.excerptDestinationFeedback(activeSet):destination?.mode==="free"?"自由摘录（不自动连线）":destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
+      const label=destination?.mode==="parent"||destination?.mode==="last"?this.excerptDestinationFeedback(activeSet):destination?.mode==="free"?"自由摘录（不自动连线）":destination?.mode==="mindmap"?"自动加入脑图":destination?.mode==="document"?"只留在文档":destination?.mode==="contents"?"跟着目录":destination?.mode==="selection"?"跟着选中":target?`固定 · ${target.title}`:"目录 · 屏幕位置";
       const button=el("button",{type:"button",class:"ms-excerpt-destination clickable-icon","aria-label":"摘录落点："+label,title:label});
       setNativeIcon(button,"crosshair");
       button.addEventListener("click",()=>this.openExcerptDestinationMenu(button));
@@ -1031,8 +1032,9 @@ export class StudyWorkspaceView extends ItemView {
   private currentToolbarSignature():string {
     const store=this.plugin.store;
     const activeSet = store.studySets.find(set => set.id === store.activeStudySetId);
-    const parentFeedback = activeSet?.excerptDestination?.mode === "parent" ? this.excerptDestinationFeedback(activeSet) : "";
-    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),parentFeedback,store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
+    const destinationFeedback = activeSet?.excerptDestination?.mode === "parent" || activeSet?.excerptDestination?.mode === "last"
+      ? this.excerptDestinationFeedback(activeSet) : "";
+    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),destinationFeedback,store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
   }
   /** 跟随摘录去向时的“跟着选中”定位；未选中时由调用方回退到当前画面。 */
   public isMindmapVisible(): boolean { return this.state.mindmap; }
@@ -1271,6 +1273,13 @@ export class StudyWorkspaceView extends ItemView {
     const store = this.plugin.store;
     const destination = set.excerptDestination;
     const mode = destination?.mode ?? (destination?.nodeId ? "fixed" : "default");
+    if (mode === "last") {
+      const anchor = lastExcerptAnchor(store, destination, store.activeCanvasId);
+      if (!anchor) return "跟随上次摘录 · 从选中节点或文档根节点开始";
+      const title = nodeContent(store, anchor).title || "未命名节点";
+      const position = destination?.asChild || (anchor.parentId === null && !anchor.cardId) ? "下一条挂在其下" : "后续跟在其后";
+      return `跟随上次摘录 · 锚点「${title}」（${position}）`;
+    }
     if (mode === "document") return "只留在文档 · 不自动连线";
     if (store.isFreeExcerptMode?.(set.id)) return mode === "default" ? "跟随默认 · 自由摘录，不自动连线" : "自由摘录 · 不自动连线";
     if (mode === "selection") return "跟着选中 · 自动连线，未选中时连到文档根节点";
@@ -1290,6 +1299,16 @@ export class StudyWorkspaceView extends ItemView {
     }
     if (mode === "fixed") return "固定卡片不可用 · 自动连到文档根节点";
     return mode === "default" ? "跟随默认 · 自动连到文档根节点" : "自动加入脑图 · 连到文档根节点";
+  }
+  public chooseExcerptDestination(): void {
+    const store = this.plugin.store;
+    openExcerptNodePicker(store, "选择脑图摘录位置", (parent, canvasId, setId) => {
+      const set = store.studySets.find(item => item.id === setId);
+      if (!parent || !set) return;
+      store.updateStudySet(setId, { excerptDestination: { mode: "last", canvasId, nodeId: parent.id, asChild: true } });
+      this.drawToolbar();
+      new Notice(this.excerptDestinationFeedback(set));
+    });
   }
   private async openExcerptDestinationMenu(anchor: HTMLElement): Promise<void> {
     const store = this.plugin.store, set = store.studySets.find(item => item.id === store.activeStudySetId);
@@ -1319,6 +1338,12 @@ export class StudyWorkspaceView extends ItemView {
       setDestination({ mode: "document" });
     }));
     menu.addItem(item => item.setTitle("加入时放在哪里（保留设置）").setIsLabel(true));
+    menu.addItem(item => item.setTitle("跟随上次摘录（后续自动跟着前一条位置）").setChecked(mode === "last").onClick(() => {
+      setDestination(mode === "last" ? destination : { mode: "last" });
+    }));
+    menu.addItem(item => item.setTitle("选择摘录位置（后续摘录跟随）…").setDisabled(!canvasId).onClick(() => {
+      if (store.activeCanvasId === canvasId && store.activeStudySetId === set.id) this.chooseExcerptDestination();
+    }));
     menu.addItem(item => item.setTitle(outline.length ? "跟着目录" : "跟着目录，这本书没有目录").setChecked(mode === "contents").setDisabled(!outline.length).onClick(() => {
       setDestination({ mode: "contents" });
     }));

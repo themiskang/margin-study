@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 依赖 Obsidian 编辑器、学习库事务和脑图落点。
- * [OUTPUT]: 提供原生 Markdown 入口、选区摘录和独立阅读器的工作区按钮。
+ * [OUTPUT]: 提供原生 Markdown 入口、选区摘录和独立阅读器的工作区按钮。选区入图后推进摘录锚点。
  * [POS]: 原生笔记保留编辑器。显式摘录把选区文字及来源路径写入当前脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice, TFile } from "obsidian";
 import type { MarkdownView, View } from "obsidian";
 import type MarginStudyPlugin from "../main";
-import { connectedExcerptPlacement, insertExcerptNode, placeExcerptChild } from "../annot/baseController";
+import { advanceLastExcerptDestination, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
 import { placeNode } from "../mindmap/nodePlacement";
 import { showExcerptNotice } from "../study/excerptNotice";
 import { todayStr } from "../srs";
@@ -107,7 +107,7 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
     store.libraryTransaction("摘录 Markdown 选区", () => {
       store.addCard(card);
       const free = store.isFreeExcerptMode() || destination?.mode === "document";
-      const selected = destination?.mode === "selection" ? studyWorkspace?.excerptPlacement() : undefined;
+      const selected = destination?.mode === "selection" || destination?.mode === "last" ? studyWorkspace?.excerptPlacement() : undefined;
       const placement = free ? null : connectedExcerptPlacement(
         store, destination, canvasId, card, selected?.parentId, ensureRoot, node => store.addNode(place(node)),
       );
@@ -117,10 +117,9 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
         docPath: file.path, canvasId, collapsed: false,
         x: position?.x ?? (free ? 40 : 320), y: placement?.pinned ? placement.pinned.y + 150 : position?.y ?? 40,
       };
-      const positioned = placement?.parentAnchor
-        ? placeExcerptChild(store, node, placement.parentAnchor, studyWorkspace?.getMindmapNodeBounds(canvasId))
-        : place(node);
+      const positioned = placeConnectedExcerptNode(store, node, placement, studyWorkspace?.getMindmapNodeBounds(canvasId));
       insertExcerptNode(store, positioned, placement?.pinned);
+      if (placement?.advanceLast) advanceLastExcerptDestination(store, activeStudySetId, canvasId, node.id);
     });
   } catch (error) {
     new Notice("摘录失败：" + String(error));
