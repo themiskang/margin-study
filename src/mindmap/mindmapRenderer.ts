@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖脑图数据、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。
- * [OUTPUT]: 提供脑图渲染、事务化改挂、分支排列、节点选择器与摘录起点操作。
+ * [OUTPUT]: 提供脑图渲染、事务化改挂、分支排列、分支样式面板与节点选择器。
  * [POS]: 批量测量节点。图片加载后重测相关连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -44,14 +44,14 @@ import { handwritingSource } from "../documents/readingPosition";
 import { enrollCardsForReview } from "../review/decks";
 import { bindInlineCardLinks, cardUrl } from "../study/cardLink";
 import { estimateNodeBounds, findChildNodePosition, findFreeNodePosition, placeNode, type NodeBounds } from "./nodePlacement";
-import { findBranchChildPosition, layoutBranches } from "./branchLayout";
+import { branchDensityScale, findBranchChildPosition, layoutBranches } from "./branchLayout";
 import {
   applyEdgeArrowMarkers, BRANCH_APPEARANCE, EDGE_ARROW_OPTIONS, EDGE_COLORS, EDGE_LINE_STYLE_OPTIONS,
-  EDGE_WIDTH_PRESETS, resolveEdgeAppearance,
+  EDGE_WIDTH_PRESETS, effectiveBranchCardColor, effectiveBranchStyle, MAP_EDGE_COLOR, resolveEdgeAppearance,
 } from "./edgeStyle";
 import {
   computeEdgeGeometry, EDGE_PORT_CYCLE, EDGE_PORT_OPTIONS, nearestPort, portPoint,
-  type ComputedEdgeGeometry, type ConcreteEdgePort, type RectBox,
+  type ComputedEdgeGeometry, type ConcreteEdgePort, type EdgeRouting, type RectBox,
 } from "./edgeGeometry";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -62,6 +62,26 @@ const VIEW_OVERSCROLL_RATIO = 4;
 const MIN_VIEW_OVERSCROLL_CSS = 240;
 const VIEW_INITIAL_INSET_CSS = 52;
 const EDGE_TARGET = '[data-edge-hit="true"],[data-link-edge="true"],[data-branch-node],[data-edge-port-handle]';
+const BRANCH_APPEARANCE_MENU = "分支样式与外观…";
+const BRANCH_APPEARANCE_OPTIONS = {
+  branchConnector: { label: "连线形态", choices: [["auto", "自动（按样式）"], ["curve", "圆润曲线"], ["elbow", "圆角折线"], ["straight", "直线"]] },
+  branchColorMode: { label: "分支配色", choices: [["style", "样式柔和色"], ["uniform", "统一中性色"], ["card", "跟随卡片色"]] },
+  branchDensity: { label: "分支间距", choices: [["normal", "舒适"], ["compact", "紧凑"], ["relaxed", "宽松"]] },
+} as const;
+type BranchAppearanceSetting = keyof typeof BRANCH_APPEARANCE_OPTIONS;
+
+const BRANCH_PREVIEWS: Record<string, { lines: string; nodes: [number, number][] }> = {
+  right: { lines: "M7 14C20 14 19 5 32 5 M7 14H32 M7 14C20 14 19 23 32 23", nodes: [[7, 14], [32, 5], [32, 14], [32, 23]] },
+  left: { lines: "M37 14C24 14 25 5 12 5 M37 14H12 M37 14C24 14 25 23 12 23", nodes: [[37, 14], [12, 5], [12, 14], [12, 23]] },
+  both: { lines: "M22 14C15 14 16 7 7 7 M22 14C15 14 16 21 7 21 M22 14C29 14 28 7 37 7 M22 14C29 14 28 21 37 21", nodes: [[22, 14], [7, 7], [7, 21], [37, 7], [37, 21]] },
+  tree: { lines: "M6 14H38 M16 14V6 M26 14V22 M37 14V6", nodes: [[6, 14], [16, 6], [26, 22], [37, 6]] },
+  logic: { lines: "M7 5H36 M19 5V20Q19 23 22 23H36 M19 14H36", nodes: [[7, 5], [36, 5], [36, 14], [36, 23]] },
+  mind: { lines: "M19 14C13 14 12 6 6 6 M19 14C13 14 12 22 6 22 M19 14C29 14 25 8 32 8H39 M25 13C30 14 30 21 37 21", nodes: [[19, 14], [6, 6], [6, 22], [39, 8], [37, 21]] },
+  mini: { lines: "M9 14H20Q24 14 24 9H31 M9 14H31 M9 14H20Q24 14 24 19H31", nodes: [[9, 14], [31, 9], [31, 14], [31, 19]] },
+  down: { lines: "M22 6C22 15 7 12 7 23 M22 6V23 M22 6C22 15 37 12 37 23", nodes: [[22, 6], [7, 23], [22, 23], [37, 23]] },
+  org: { lines: "M22 5V22 M22 13H10Q7 13 7 16V22 M22 13H34Q37 13 37 16V22", nodes: [[22, 5], [7, 22], [22, 22], [37, 22]] },
+  timeline: { lines: "M6 14H38 M16 14V5 M26 14V23 M37 14V5", nodes: [[6, 14], [16, 14], [26, 14], [37, 14], [16, 5], [26, 23], [37, 5]] },
+};
 const MODAL_SELECTOR = ".ms-modal-bg,.modal-container,[aria-modal=true]";
 type EdgeRef = Pick<Edge, "from" | "to"> & { kind: "structural" | "free" };
 type EdgeMetadata = NonNullable<MindNode["parentEdge"]>;
@@ -206,9 +226,7 @@ interface RenderedEdgeEntry {
   baseWidth: number;
   baseOpacity: string;
   baseArrow: EdgeArrow;
-  fromPort?: EdgePort;
-  toPort?: EdgePort;
-  reverseStructural: boolean;
+  routing: EdgeRouting;
   geometry: ComputedEdgeGeometry;
 }
 type EdgeAction = { title: string; run: () => void };
@@ -230,6 +248,18 @@ function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement 
   const e = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
   return e;
+}
+
+function branchPreview(style: string): SVGElement {
+  const { lines, nodes } = BRANCH_PREVIEWS[style];
+  const color = BRANCH_APPEARANCE[style].color;
+  const svg = svgEl("svg", { width: 44, height: 28, viewBox: "0 0 44 28", "aria-hidden": "true", focusable: "false" });
+  svg.append(svgEl("path", { d: lines, stroke: color, "stroke-width": 1.6, "stroke-linecap": "round", fill: "none" }));
+  for (const [index, [x, y]] of nodes.entries()) {
+    svg.append(svgEl("rect", { x: x - 3, y: y - 1.65, width: 6, height: 3.3, rx: 1.4,
+      fill: index ? "var(--background-primary, #f2f2f2)" : color, stroke: color }));
+  }
+  return svg;
 }
 
 function basename(p: string): string {
@@ -359,6 +389,7 @@ export class MindmapRenderer {
   private renderedSelectionKey = "";
   private renderedNodesRevision = -1;
   private closeCardSpeech: (() => void) | null = null;
+  private closeBranchStyle: (() => void) | null = null;
 
   // 视图缩放/平移
   private viewScale = 1;
@@ -588,6 +619,7 @@ export class MindmapRenderer {
   /** 清理 DOM 与事件监听 */
   destroy(): void {
     this.closeCardSpeech?.();
+    this.closeBranchStyle?.();
     this.stopStore?.(); this.stopStore = null;
     if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
     if (this.wheelFrame) cancelAnimationFrame(this.wheelFrame);
@@ -732,6 +764,7 @@ export class MindmapRenderer {
     menu.addItem(item => item.setTitle("关闭脑图").setDisabled(!this.options.onCloseMindmap).onClick(() => this.options.onCloseMindmap?.()));
     menu.addItem(item => item.setTitle(canvas?.name ?? "未选择脑图").setChecked(!!canvas).setDisabled(!canvas).onClick(() => this.options.onShowMindmap?.()));
     menu.addItem(item => item.setTitle("管理脑图").onClick(() => this.openNativeTools()));
+    menu.addItem(item => item.setTitle(BRANCH_APPEARANCE_MENU).setDisabled(!canvas).onClick(() => this.openBranchStyle("canvas")));
     menu.addItem(item => item.setTitle("大纲").onClick(() => { this.options.onShowMindmap?.(); this.options.onOpenOutline ? this.options.onOpenOutline() : this.toggleNativePanel("outline"); }));
     menu.addItem(item => item.setTitle("卡片分组看板").onClick(() => { this.options.onShowMindmap?.(); this.openBoard(); }));
     menu.addItem(item => item.setTitle("导出思维导图").onClick(() => { void exportCanvas(this.plugin).catch(error => new Notice("导出思维导图失败：" + String(error))); }));
@@ -851,6 +884,7 @@ export class MindmapRenderer {
     menu.addItem(item => item.setTitle("新建卡片").onClick(() => this.newNodeAt(Math.max(10, point.worldX), Math.max(10, point.worldY))));
     menu.addItem(item => item.setTitle("粘贴").setDisabled(!cardClipboard.fragment).onClick(() => this.pasteNodes(cardClipboard.mode)));
     menu.addItem(item => item.setTitle("排列").onClick(() => { this.autoLayout(); this.render(); }));
+    menu.addItem(item => item.setTitle(BRANCH_APPEARANCE_MENU).onClick(() => this.openBranchStyle("canvas")));
     menu.addItem(item => item.setTitle("缩放至合适大小").onClick(() => this.resetView()));
     menu.addItem(item => item.setTitle("展开到层级").onClick(click => {
       const depth = new Menu();
@@ -1135,8 +1169,8 @@ export class MindmapRenderer {
         nodes.length ? this.applyBranchStyle(nodes, style.id) : this.setGlobalBranchLayout(style.id)));
     }
     menu.addSeparator();
-    if (nodes.length === 1) menu.addItem(item => item.setTitle("更多分支样式…").onClick(() => this.openBranchStyle()));
     menu.addItem(item => item.setTitle(`应用「${current.name}」到整张脑图并排列`).onClick(() => this.applyWholeMapStyle(current.id)));
+    menu.addItem(item => item.setTitle("更多分支样式…").onClick(() => this.openBranchStyle(nodes.length ? "selection" : "canvas")));
     menu.showAtMouseEvent(event);
   }
 
@@ -1793,6 +1827,7 @@ export class MindmapRenderer {
     const workspace = this.root?.closest(".ms-study-workspace");
     return JSON.stringify([this.currentCanvasId(), store.activeStudySetId, store.cardsRevision, store.reviewRevision,
       this.focusId, this.viewDepth, this.showHidden, this.reviewMode, this.maxDepth, this.recallHierarchyDepth,
+      this.currentCanvas()?.display,
       this.isRecallHierarchyActive(), workspace?.hasAttribute("data-recall-layered"),
       workspace?.hasAttribute("data-recall-mask-body"), workspace?.hasAttribute("data-recall-mask-emphasis-images")]);
   }
@@ -2208,8 +2243,7 @@ export class MindmapRenderer {
           ? { ...rect, x: rect.x + nextX - ox, y: rect.y + nextY - oy } : rect;
         for (const { entry, fromRect, toRect } of dragEdges) {
           this.updateEdgeGeometry(entry, computeEdgeGeometry({
-            from: offset(fromRect, entry.ref.from), to: offset(toRect, entry.ref.to),
-            fromPort: entry.fromPort, toPort: entry.toPort, reverseStructural: entry.reverseStructural,
+            ...entry.routing, from: offset(fromRect, entry.ref.from), to: offset(toRect, entry.ref.to),
           }));
         }
       });
@@ -2520,22 +2554,130 @@ export class MindmapRenderer {
       catch (error) { new Notice("无法删除子脑图：" + String(error)); }
     }, "删除子脑图");
   }
-  private openBranchStyle(): void {
-    const node = this.selectedViewNode(); if (!node) return;
-    const { modal, close } = createModal("设置节点分支样式");
-    const select = el("select", { "aria-label": "节点分支样式" }) as HTMLSelectElement;
+  private openBranchStyle(scope: "selection" | "canvas" = "selection"): void {
+    const store = this.plugin.store, canvas = this.currentCanvas();
+    const selected = scope === "selection" ? this.selectedNodes() : [];
+    if (!canvas) return;
+    this.closeBranchStyle?.();
+    const titleId = uid("branch-style-title");
+    const dialog = el("dialog", { class: "ms-modal-bg", "aria-labelledby": titleId,
+      style: "width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;padding:0;background:transparent" });
+    const modal = el("div", { class: "ms-modal",
+      style: "box-sizing:border-box;width:min(540px,calc(100% - 24px));max-height:86dvh;border:1px solid var(--divider-color,#d7dce4);overscroll-behavior:contain;font-family:var(--font-interface,system-ui,sans-serif)" });
+    const close = () => {
+      dialog.close();
+      dialog.remove();
+      if (this.closeBranchStyle === close) this.closeBranchStyle = null;
+    };
+    this.closeBranchStyle = close;
+    dialog.addEventListener("close", close, { once: true });
+    dialog.addEventListener("pointerdown", event => { if (event.target === dialog) close(); });
+    modal.append(el("h3", { id: titleId, text: "分支样式与外观", style: "margin:0 0 12px" }));
+
+    const grid = el("div", { role: "group", "aria-label": "图形分支样式",
+      style: "display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px" });
+    const select = el("select", { "aria-label": "节点分支样式" });
     select.append(el("option", { value: "", text: "默认" }));
     for (const style of BRANCH_STYLES) select.append(el("option", { value: style.id, text: style.name }));
-    select.value = node.layout ?? "";
-    const apply = el("button", { type: "button", text: "应用样式" });
-    apply.addEventListener("click", () => { if (this.applyBranchStyle([node], select.value || undefined)) close(); });
-    const wholeMap = el("button", { type: "button" }) as HTMLButtonElement;
-    const currentStyle = () => BRANCH_STYLES.find(style => style.id === (select.value || this.plugin.store.settings.layout)) ?? BRANCH_STYLES[0];
-    const updateWholeMapTitle = () => { wholeMap.textContent = `应用「${currentStyle().name}」到整张脑图并排列`; };
-    updateWholeMapTitle();
-    select.addEventListener("change", updateWholeMapTitle);
+    const selectedStyle = selected[0]?.layout;
+    const roots = scope === "canvas" ? this.scopedBranches().filter(node => !node.parentId) : [];
+    const rootStyle = roots[0]?.layout;
+    const inheritedStyle = selected[0]?.parentId
+      ? effectiveBranchStyle(store, store.getNode(selected[0].parentId)) : undefined;
+    select.value = (scope === "canvas" && roots.every(root => root.layout === rootStyle) ? rootStyle
+      : selected.every(node => node.layout === selectedStyle) ? selectedStyle : undefined) ?? "";
+    const currentStyle = () => BRANCH_STYLES.find(style => style.id === (select.value || inheritedStyle || store.settings.layout)) ?? BRANCH_STYLES[0];
+
+    const apply = el("button", { type: "button", class: selected.length ? "ms-btn primary" : "ms-btn",
+      text: "应用样式", style: selected.length ? "" : "opacity:0.5;cursor:default" });
+    const wholeMap = el("button", { type: "button", class: scope === "canvas" ? "ms-btn primary" : "ms-btn" });
+    apply.disabled = !selected.length;
+    apply.addEventListener("click", () => { if (this.applyBranchStyle(selected, select.value || undefined)) close(); });
     wholeMap.addEventListener("click", () => { if (this.applyWholeMapStyle(currentStyle().id)) close(); });
-    modal.append(select, apply, wholeMap);
+    const previews = BRANCH_STYLES.map(({ id, name }) => {
+      const button = el("button", { type: "button", class: "ms-btn", "data-branch-preview": id,
+        style: "display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;height:auto;min-height:56px;padding:5px 2px;white-space:normal;line-height:1.2" },
+        [branchPreview(id), name]);
+      button.addEventListener("click", () => { select.value = id; syncStyle(); });
+      grid.append(button);
+      return { id, button };
+    });
+    const setPressed = (button: HTMLButtonElement, pressed: boolean) => {
+      button.classList.toggle("is-active", pressed);
+      button.setAttribute("aria-pressed", String(pressed));
+    };
+    const syncStyle = () => {
+      const { id, name } = currentStyle();
+      for (const item of previews) {
+        setPressed(item.button, item.id === id);
+        item.button.autofocus = item.id === id;
+      }
+      wholeMap.textContent = `应用「${name}」到整张脑图并排列`;
+    };
+    syncStyle();
+    select.addEventListener("change", syncStyle);
+    const styleChoice = el("label", { style: "display:flex;align-items:center;gap:8px;margin:10px 0 0" }, ["节点分支样式", select]);
+
+    const fields = el("div", { class: "ms-map-display-settings" });
+    const appearanceButtons: { key: BranchAppearanceSetting; value: string; initial: string; button: HTMLButtonElement }[] = [];
+    const syncAppearance = () => {
+      const display = this.currentCanvas()?.display;
+      for (const { key, value, initial, button } of appearanceButtons) setPressed(button, value === (display?.[key] ?? initial));
+    };
+    for (const key of Object.keys(BRANCH_APPEARANCE_OPTIONS) as BranchAppearanceSetting[]) {
+      const { label, choices } = BRANCH_APPEARANCE_OPTIONS[key];
+      const [initial] = choices[0];
+      const title = el("div", { id: uid(key), text: label, style: "margin-bottom:5px;font-weight:600" });
+      const group = el("div", { role: "group", "aria-labelledby": title.id, style: "display:flex;gap:6px;flex-wrap:wrap" });
+      for (const [value, name] of choices) {
+        const button = el("button", { type: "button", class: "ms-btn", text: name });
+        button.addEventListener("click", () => {
+          if (button.getAttribute("aria-pressed") === "true") return;
+          this.updateBranchAppearance(canvas.id, { [key]: value === initial ? undefined : value });
+          syncAppearance();
+        });
+        appearanceButtons.push({ key, value, initial, button });
+        group.append(button);
+      }
+      fields.append(el("div", {}, [title, group]));
+    }
+    syncAppearance();
+    const reset = el("button", { type: "button", class: "ms-btn", text: "恢复默认", title: "恢复连线形态、分支配色和间距" });
+    reset.addEventListener("click", () => {
+      this.updateBranchAppearance(canvas.id, { branchConnector: undefined, branchColorMode: undefined, branchDensity: undefined });
+      syncAppearance();
+    });
+    const dismiss = el("button", { type: "button", class: "ms-btn", text: "关闭" });
+    dismiss.addEventListener("click", close);
+    modal.append(grid, styleChoice, fields, el("div", { class: "ms-modal-actions" }, [apply, wholeMap, reset, dismiss]));
+    dialog.append(modal);
+    (this.root?.ownerDocument ?? document).body.append(dialog);
+    dialog.showModal();
+  }
+
+  private updateBranchAppearance(canvasId: string, patch: Partial<Pick<MindmapDisplaySettings, BranchAppearanceSetting>>): void {
+    const canvas = this.currentCanvas();
+    if (!canvas || canvas.id !== canvasId) return;
+    const display = { ...canvas.display, ...patch };
+    const keys = Object.keys(patch) as BranchAppearanceSetting[];
+    if (keys.every(key => canvas.display?.[key] === patch[key])) return;
+    for (const key of keys) if (display[key] === undefined) delete display[key];
+    const store = this.plugin.store;
+    const density = branchDensityScale(display.branchDensity);
+    let positions: Map<string, Pick<NodeBounds, "x" | "y">> | undefined;
+    if (density !== branchDensityScale(canvas.display?.branchDensity)) {
+      const nodes = this.scopedBranches();
+      if (nodes.some(node => node.parentId)) {
+        const measured = this.layoutSizes(nodes, nodes);
+        if (!measured) return;
+        positions = layoutBranches(measured, this.layoutRootIds(measured), store.settings.layout, false, density);
+      }
+    }
+    store.libraryTransaction("调整分支外观", () => {
+      store.updateCanvas(canvasId, { display: Object.keys(display).length ? display : undefined });
+      if (positions) store.updateNodes([...positions].map(([id, patch]) => ({ id, patch })));
+    });
+    this.render();
   }
   private openDisplaySettings(): void {
     const canvasId = this.currentCanvasId(), canvas = this.currentCanvas();
@@ -2665,17 +2807,22 @@ export class MindmapRenderer {
     this.renderSelectedEdgeHandles(selected || undefined);
   }
 
-  private makeEdgePath(ref: EdgeRef, spec: EdgeMetadata | undefined, a: HTMLElement, b: HTMLElement, defs: SVGDefsElement): RenderedEdgeEntry {
+  private makeEdgePath(
+    ref: EdgeRef, spec: EdgeMetadata | undefined, a: HTMLElement, b: HTMLElement, defs: SVGDefsElement,
+    lookup: Pick<MarginStudyPlugin["store"], "getNode">, display: MindmapDisplaySettings | undefined,
+    timelineRow: (id: string) => readonly RectBox[],
+  ): RenderedEdgeEntry {
     const { from, to, kind } = ref;
+    const store = this.plugin.store;
     // 旧库的显式父子重边沿用原分支样式和识别属性。
-    const target = this.plugin.store.getNode(to), source = this.plugin.store.getNode(from);
+    const target = lookup.getNode(to), source = lookup.getNode(from);
     const structural = target?.parentId === from;
-    const style = structural ? target?.layout || source?.layout : undefined;
-    const defaultStructuralColor = structural && !spec?.color && !BRANCH_APPEARANCE[style ?? ""];
+    const style = structural ? effectiveBranchStyle(lookup, source, target) : undefined;
+    const branchColorMode = display?.branchColorMode;
+    const cardColor = structural && branchColorMode === "card" ? effectiveBranchCardColor(store, source, target) : undefined;
     const {
       stroke: baseStroke, width: baseWidth, opacity: baseOpacity, arrow: baseArrow, dasharray, linecap,
-    } = resolveEdgeAppearance({ spec, structural, layout: style, fallbackColor: "var(--ms-map-edge, #7b8494)",
-      opacity: defaultStructuralColor ? "1" : undefined });
+    } = resolveEdgeAppearance({ spec, structural, layout: style, fallbackColor: MAP_EDGE_COLOR, branchColorMode, cardColor });
     const path = svgEl("path", {
       fill: "none", stroke: baseStroke, "stroke-width": baseWidth, "stroke-opacity": baseOpacity,
       "pointer-events": "stroke", cursor: "pointer", tabindex: 0, role: "button",
@@ -2692,9 +2839,13 @@ export class MindmapRenderer {
     });
     const label = spec?.label ? svgEl("text", { class: "ms-edge-label", "pointer-events": "none" }) : undefined;
     if (label) label.textContent = spec?.label ?? "";
-    const fromPort = spec?.fromPort, toPort = spec?.toPort, reverseStructural = source?.parentId === to;
-    const geometry = computeEdgeGeometry({ from: nodeRect(a), to: nodeRect(b), fromPort, toPort, reverseStructural });
-    const entry = { ref, path, hitPath, label, baseStroke, baseWidth, baseOpacity, baseArrow, fromPort, toPort, reverseStructural, geometry };
+    const routing: EdgeRouting = {
+      fromPort: spec?.fromPort, toPort: spec?.toPort, reverseStructural: source?.parentId === to,
+      connector: structural ? display?.branchConnector : undefined, branchStyle: style,
+      timelineRow: style === "timeline" ? timelineRow(from) : undefined,
+    };
+    const geometry = computeEdgeGeometry({ ...routing, from: nodeRect(a), to: nodeRect(b) });
+    const entry = { ref, path, hitPath, label, baseStroke, baseWidth, baseOpacity, baseArrow, routing, geometry };
     this.updateEdgeGeometry(entry, geometry);
     return entry;
   }
@@ -2773,7 +2924,7 @@ export class MindmapRenderer {
 
   private commitEdgePort(entry: RenderedEdgeEntry, end: EdgeEnd, port: ConcreteEdgePort): void {
     const field = EDGE_PORT_FIELDS[end];
-    if (entry[field] !== port) this.updateEdgeMetadata(entry.ref, { [field]: port });
+    if (entry.routing[field] !== port) this.updateEdgeMetadata(entry.ref, { [field]: port });
     this.edgeHandle(end)?.focus({ preventScroll: true });
   }
 
@@ -2788,8 +2939,7 @@ export class MindmapRenderer {
     const { pointerId, clientX: startX, clientY: startY } = event;
     const original = entry.geometry;
     const input = {
-      from: nodeRect(from), to: nodeRect(to), fromPort: entry.fromPort, toPort: entry.toPort,
-      reverseStructural: entry.reverseStructural,
+      ...entry.routing, from: nodeRect(from), to: nodeRect(to),
     };
     const rect = input[end];
     const field = EDGE_PORT_FIELDS[end];
@@ -2844,8 +2994,19 @@ export class MindmapRenderer {
     const hitAreas = this.svg.ownerDocument.createDocumentFragment();
     this.edgeEls.clear();
     const ids = new Set(nodes.map(node => node.id));
+    const byId = new Map(this.plugin.store.nodes.map(node => [node.id, node]));
+    const lookup = { getNode: (id: string) => byId.get(id) };
+    const display = this.currentCanvas()?.display;
+    const rows = new Map<string, RectBox[]>();
+    const timelineRow = (id: string) => {
+      const cached = rows.get(id);
+      if (cached) return cached;
+      const rects = this.timelineRowRects(nodes, id);
+      rows.set(id, rects);
+      return rects;
+    };
     const edges = new Map<string, { ref: EdgeRef; spec?: EdgeMetadata }>();
-    if (!this.currentCanvas()?.display?.hideLinks) {
+    if (!display?.hideLinks) {
       for (const edge of this.plugin.store.edges) {
         const { from, to } = edge;
         if (ids.has(from) && ids.has(to)) edges.set(edgeKey(edge), { ref: { kind: "free", from, to }, spec: edge });
@@ -2860,7 +3021,7 @@ export class MindmapRenderer {
     for (const [key, { ref, spec }] of edges) {
       const a = this.nodeEls.get(ref.from), b = this.nodeEls.get(ref.to);
       if (!a || !b) continue;
-      const entry = this.makeEdgePath(ref, spec, a, b, defs);
+      const entry = this.makeEdgePath(ref, spec, a, b, defs, lookup, display, timelineRow);
       this.bindEdgeEvents(entry);
       hitAreas.append(entry.hitPath);
       visible.append(entry.path);
@@ -3068,7 +3229,7 @@ export class MindmapRenderer {
     if (!entry) return;
     const draft: EdgeStyleSpec = {};
     const { addPortChoices, commit, show } = this.createEdgeSettingsModal(ref, "连线接口方向");
-    addPortChoices(entry, draft);
+    addPortChoices(entry.routing, draft);
     const reset = el("button", { type: "button", class: "ms-btn", text: "重置为自动" });
     reset.addEventListener("click", () => commit({ fromPort: undefined, toPort: undefined }));
     const apply = el("button", { type: "button", class: "ms-btn primary", text: "应用接口" });
@@ -3200,15 +3361,25 @@ export class MindmapRenderer {
     cancel.focus();
   }
 
-  /** 拖拽时只更新与该节点相连的边 */
+  private timelineRowRects(nodes: readonly MindNode[], parentId: string): RectBox[] {
+    return nodes.filter(node => node.parentId === parentId).flatMap(node => {
+      const element = this.nodeEls.get(node.id);
+      return element ? [nodeRect(element)] : [];
+    });
+  }
+
+  /** 更新端点和同一时间轴主干受阻挡的边。 */
   private drawEdgesFor(nodeId: string): void {
+    const parentId = this.plugin.store.getNode(nodeId)?.parentId;
+    let row: RectBox[] | undefined;
     for (const entry of this.edgeEls.values()) {
       const { from, to } = entry.ref;
-      if (from !== nodeId && to !== nodeId) continue;
+      const sharesRow = from === parentId && !!entry.routing.timelineRow;
+      if (from !== nodeId && to !== nodeId && !sharesRow) continue;
+      if (sharesRow) entry.routing.timelineRow = row ??= this.timelineRowRects(this.scopedNodes(), from);
       const a = this.nodeEls.get(from), b = this.nodeEls.get(to);
       if (a && b) this.updateEdgeGeometry(entry, computeEdgeGeometry({
-        from: nodeRect(a), to: nodeRect(b), fromPort: entry.fromPort, toPort: entry.toPort,
-        reverseStructural: entry.reverseStructural,
+        ...entry.routing, from: nodeRect(a), to: nodeRect(b),
       }));
     }
   }
@@ -3319,7 +3490,7 @@ export class MindmapRenderer {
     if (parent && !occupied.some(item => item.id === parent.id)) occupied.push({ ...parent, ...this.nodeBounds(parent) });
     const size = this.measureLayoutNode(node) ?? this.nodeBounds(node);
     Object.assign(node, parent
-      ? findBranchChildPosition(occupied, parent.id, size, store.settings.layout)
+      ? findBranchChildPosition(occupied, parent.id, size, store.settings.layout, branchDensityScale(this.currentCanvas()?.display?.branchDensity))
       : findFreeNodePosition(anchor.x, anchor.y, size, occupied));
     try {
       store.libraryTransaction(label, () => {
@@ -3540,7 +3711,7 @@ export class MindmapRenderer {
       const measured = this.layoutSizes(scope, moving);
       if (!measured) return false;
       for (const node of measured) if (selectedIds.has(node.id)) node.layout = style;
-      positions = layoutBranches(measured, roots, store.settings.layout, true);
+      positions = layoutBranches(measured, roots, store.settings.layout, true, branchDensityScale(this.currentCanvas()?.display?.branchDensity));
     }
     store.libraryTransaction("切换分支布局", () => {
       store.updateNodes(overrides.map(node => ({ id: node.id, patch: { layout: style } })));
@@ -3560,7 +3731,7 @@ export class MindmapRenderer {
     if (!measured) return false;
     const roots = this.layoutRootIds(measured), rootIds = new Set(roots);
     for (const node of measured) node.layout = rootIds.has(node.id) ? style : undefined;
-    const positions = layoutBranches(measured, roots, style);
+    const positions = layoutBranches(measured, roots, style, false, branchDensityScale(this.currentCanvas()?.display?.branchDensity));
     this.plugin.store.libraryTransaction("切换分支布局", () => {
       this.plugin.store.updateNodes(measured.map(node => ({
         id: node.id, patch: { ...positions.get(node.id), layout: node.layout },
@@ -3577,7 +3748,7 @@ export class MindmapRenderer {
     const measured = this.layoutSizes(nodes, nodes);
     if (!measured?.length) return;
     const store = this.plugin.store;
-    const positions = layoutBranches(measured, this.layoutRootIds(measured), store.settings.layout);
+    const positions = layoutBranches(measured, this.layoutRootIds(measured), store.settings.layout, false, branchDensityScale(this.currentCanvas()?.display?.branchDensity));
     store.libraryTransaction("排列脑图", () => {
       store.updateNodes([...positions].map(([id, patch]) => ({ id, patch })));
     });
@@ -3762,6 +3933,7 @@ export class MindmapRenderer {
       const ref: EdgeRef = { kind: "structural", from: node.parentId, to: node.id };
       menu.addItem(item => item.setTitle("断开与父节点的连线").onClick(() => this.disconnectEdge(ref)));
     }
+    menu.addItem(item => item.setTitle("分支样式…").onClick(() => this.openBranchStyle()));
     menu.addItem(item => item.setTitle("更多…").onClick(() => this.showSelectionMore(event)));
     menu.showAtMouseEvent(event);
   }

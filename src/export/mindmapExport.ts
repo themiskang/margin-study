@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖工作区节点、连线几何与样式、手写投影和卡片流布局。
  * [OUTPUT]: 提供全图和分支图像导出，以及卡片流 PDF 入口。
- * [POS]: 按画布几何重建连线。用曲线边界扩展 SVG 视口，并复用该图生成 PNG。
+ * [POS]: 按画布的分支样式与连线边界重建 SVG，并复用该图生成 PNG。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice } from "obsidian";
@@ -9,7 +9,10 @@ import type MarginStudyPlugin from "../main";
 import type { Edge, MindNode } from "../types";
 import { createModal } from "../utils/modal";
 import { createMindmapInkStroke, visibleMindmapInkLayers } from "../mindmap/handwritingSvg";
-import { applyEdgeArrowMarkers, resolveEdgeAppearance, resolveExportStroke } from "../mindmap/edgeStyle";
+import {
+  applyEdgeArrowMarkers, effectiveBranchCardColor, effectiveBranchStyle, MAP_EDGE_COLOR,
+  resolveEdgeAppearance, resolveExportStroke, UNIFORM_EDGE_COLOR,
+} from "../mindmap/edgeStyle";
 import { computeEdgeGeometry, edgeGeometryBounds, type RectBox } from "../mindmap/edgeGeometry";
 import { projectBoundInk } from "../annot/penGeometry";
 import { buildCardFlowPdf } from "./cardFlow";
@@ -113,8 +116,10 @@ export async function exportMindmapNodes(plugin: MarginStudyPlugin, nodeIds: str
 
 /** 按 store 的 nodes/edges 重建一张自包含 SVG（含白底、连线、节点） */
 function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { svg: SVGSVGElement; width: number; height: number } | null {
-  const all = plugin.store.getScopedNodes().filter(node => !includeIds || includeIds.has(node.id));
-  const activeCanvas = plugin.store.canvases.find((canvas) => canvas.id === plugin.store.activeCanvasId);
+  const store = plugin.store, scope = store.getScopedNodes();
+  const all = scope.filter(node => !includeIds || includeIds.has(node.id));
+  const activeCanvas = store.canvases.find((canvas) => canvas.id === store.activeCanvasId);
+  const display = activeCanvas?.display;
   const handwriting = activeCanvas?.handwriting;
   const visibleInk = visibleMindmapInkLayers(handwriting).map(layer => ({ ...layer, strokes: layer.strokes.filter(stroke => !includeIds
     || (!!stroke.focusNodeId && includeIds.has(stroke.focusNodeId))
@@ -125,12 +130,15 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   // 若当前脑图未打开（DOM 中无 .ms-node），回退到固定尺寸。
   const domRects = new Map<string, RectBox>();
   const domColors = new Map<string, string>();
+  const scopeIds = new Set(scope.map(node => node.id));
+  let mapRoot: HTMLElement | null = null;
   document.querySelectorAll<HTMLElement>(".ms-node").forEach((el) => {
     const id = el.getAttribute("data-id");
-    if (id) {
+    if (id && scopeIds.has(id)) {
       const { offsetLeft: x, offsetTop: y, offsetWidth: width, offsetHeight: height } = el;
       if (!width || !height) return;
       domRects.set(id, { x, y, width, height });
+      mapRoot ??= el.closest(".ms-mindmap-root");
       if (el.style.backgroundColor) domColors.set(id, el.style.backgroundColor);
     }
   });
@@ -163,8 +171,7 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     maxX = Math.max(maxX, point.x + stroke.width); maxY = Math.max(maxY, point.y + stroke.width);
   }
   const nodeMap = new Map(all.map(node => [node.id, node]));
-  const freeEdges = activeCanvas?.display?.hideLinks ? []
-    : plugin.store.edges.filter(({ from, to }) => nodeMap.has(from) && nodeMap.has(to));
+  const freeEdges = display?.hideLinks ? [] : store.edges.filter(({ from, to }) => nodeMap.has(from) && nodeMap.has(to));
   const freeTargets = new Map<string, Set<string>>();
   for (const { from, to } of freeEdges) {
     if (!freeTargets.has(from)) freeTargets.set(from, new Set());
@@ -178,14 +185,20 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   }
   const edgeGeometries = edges.map(({ edge, free }) => {
     const from = nodeMap.get(edge.from)!, to = nodeMap.get(edge.to)!;
+    const structural = to.parentId === from.id;
+    const branchStyle = structural ? effectiveBranchStyle(store, from, to) : undefined;
     const geometry = computeEdgeGeometry({
       from: rectOf(from), to: rectOf(to), fromPort: edge.fromPort, toPort: edge.toPort,
-      reverseStructural: from.parentId === to.id,
+      reverseStructural: from.parentId === to.id, branchStyle,
+      connector: structural ? display?.branchConnector : undefined,
+      timelineRow: branchStyle === "timeline" ? scope
+        .filter(node => node.parentId === from.id && (domRects.has(node.id) || !node.hidden) && (!mapRoot || domRects.has(node.id)))
+        .map(rectOf) : undefined,
     });
     const bounds = edgeGeometryBounds(geometry);
     minX = Math.min(minX, bounds.minX); minY = Math.min(minY, bounds.minY);
     maxX = Math.max(maxX, bounds.maxX); maxY = Math.max(maxY, bounds.maxY);
-    return { edge, free, from, to, geometry };
+    return { edge, free, from, to, structural, branchStyle, geometry };
   });
   const pad = 40;
   const x0 = minX - pad;
@@ -211,13 +224,19 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   bg.setAttribute("fill", "#ffffff");
   svg.append(bg);
 
-  for (const { edge: e, free, from: a, to: b, geometry } of edgeGeometries) {
-    const structural = b.parentId === a.id;
+  for (const { edge: e, free, from: a, to: b, structural, branchStyle, geometry } of edgeGeometries) {
+    const branchColorMode = display?.branchColorMode;
     const appearance = resolveEdgeAppearance({
-      spec: e, structural, layout: b.layout || a.layout,
-      fallbackColor: domColors.get(b.id) || "var(--divider-color)",
+      spec: e, structural, layout: branchStyle, branchColorMode,
+      cardColor: structural && branchColorMode === "card" ? effectiveBranchCardColor(store, a, b) : undefined,
+      fallbackColor: structural ? MAP_EDGE_COLOR : domColors.get(b.id) || "var(--divider-color)",
     });
-    const stroke = resolveExportStroke(appearance.stroke, "#c4c4c4", document);
+    const sharedMapStroke = appearance.stroke === MAP_EDGE_COLOR || appearance.stroke === UNIFORM_EDGE_COLOR;
+    if (sharedMapStroke && !svg.style.getPropertyValue("--ms-map-edge")) {
+      const mapStroke = mapRoot && getComputedStyle(mapRoot).getPropertyValue("--ms-map-edge").trim();
+      svg.style.setProperty("--ms-map-edge", mapStroke || "#7b8494");
+    }
+    const stroke = sharedMapStroke ? appearance.stroke : resolveExportStroke(appearance.stroke, "#c4c4c4", document);
     const path = document.createElementNS(SVG_NS, "path");
     path.setAttribute("d", geometry.d);
     path.setAttribute("fill", "none");
@@ -226,7 +245,10 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     path.setAttribute("stroke-opacity", appearance.opacity);
     if (appearance.dasharray) path.setAttribute("stroke-dasharray", appearance.dasharray);
     if (appearance.linecap) path.setAttribute("stroke-linecap", appearance.linecap);
-    if (structural) path.setAttribute("data-branch-node", e.to);
+    if (structural) {
+      path.setAttribute("data-branch-node", e.to);
+      path.setAttribute("data-branch-style", branchStyle ?? "default");
+    }
     if (free) {
       path.setAttribute("data-link-from", e.from);
       path.setAttribute("data-link-to", e.to);

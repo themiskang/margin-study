@@ -242,7 +242,7 @@ const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
       EDGE_COLORS.every(color => isSafeEdgeColor(color.value) && color.label), "色板包含重复色或非法色");
     equal(resolveEdgeAppearance({ structural: false, layout: "left", fallbackColor: "#64748b", defaultWidth: 1.5, opacity: "1" }),
       { stroke: "#64748b", width: 1.5, opacity: "1", arrow: "none" }, "自由线使用回退值");
-    equal(visual(branch()).slice(0, 5), ["#c05a4a", "2", "0.75", "8 4", null], "left 分支默认样式");
+    equal(visual(branch()).slice(0, 5), ["#9b6f61", "2", "1", null, null], "left 分支默认实线样式");
     store.updateParentEdge("child", { color: "#1fb98c", lineStyle: "solid", width: 4 });
     map.render();
     equal(visual(branch()).slice(0, 5), ["#1fb98c", "4", "0.75", null, null], "显式实线覆盖分支虚线");
@@ -253,7 +253,7 @@ const checks: [string, (fixture: Fixture) => string | Promise<string>][] = [
     capture("FX-01");
     choose(modal, "重置默认样式");
     clearSelection();
-    equal(visual(branch()).slice(0, 5), ["#c05a4a", "2", "0.75", "8 4", null], "重置回退至分支样式");
+    equal(visual(branch()).slice(0, 5), ["#9b6f61", "2", "1", null, null], "重置回退至分支实线样式");
     return "八色及默认色在弹窗可用，显式实线覆盖 left 虚线，重置恢复 8 4";
   }],
   ["FX-02", async ({ store, snapshot, history, undo, reload }) => {

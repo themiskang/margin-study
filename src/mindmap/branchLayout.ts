@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 接收节点层级、实测矩形、分支样式与子树锚点。
+ * [INPUT]: 接收节点层级、实测矩形、分支样式、间距倍率与子树锚点。
  * [OUTPUT]: 计算子树、整图和新增子节点的位置。
  * [POS]: 先排子树，再按子树边界装箱。渲染器一次提交计算结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import type { MindmapDisplaySettings } from "../types";
 import type { NodeBounds } from "./nodePlacement";
 
 type Point = Pick<NodeBounds, "x" | "y">;
@@ -28,6 +29,12 @@ const PRESETS: Readonly<Record<string, Flow>> = {
   tree: { mode: "tree", gapX: 48, gapY: 44 },
 };
 const CANVAS_INSET = 40;
+const DENSITY_SCALE = { compact: 0.78, normal: 1, relaxed: 1.32 } as const;
+
+export function branchDensityScale(density: MindmapDisplaySettings["branchDensity"]): number {
+  const scale = DENSITY_SCALE[density ?? "normal"];
+  return Number.isFinite(scale) ? scale : 1;
+}
 
 function preset(style: string | undefined): Flow | undefined {
   return style && Object.prototype.hasOwnProperty.call(PRESETS, style) ? PRESETS[style] : undefined;
@@ -53,7 +60,7 @@ function branchDirections(flow: Flow, weights: readonly number[]): Direction[] {
   });
 }
 
-function layoutTree(nodes: readonly LayoutNode[], style: string) {
+function layoutTree(nodes: readonly LayoutNode[], style: string, density: number) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const children = new Map<string, LayoutNode[]>();
   for (const node of nodes) {
@@ -74,9 +81,16 @@ function layoutTree(nodes: readonly LayoutNode[], style: string) {
   };
   const directions = (flow: Flow, siblings: readonly LayoutNode[]) =>
     branchDirections(flow, siblings.map(node => flow.mode === "mind" ? weight(node) : 0));
-  const defaultFlow = preset(style) ?? PRESETS.right;
-  const flowFor = (node: LayoutNode): Flow => {
+  const scaled = (flow: Flow): Flow => density === 1 ? flow : {
+    ...flow, gapX: flow.gapX * density, gapY: flow.gapY * density,
+  };
+  const overrideFor = (node: LayoutNode) => {
     const override = preset(node.layout);
+    return override && scaled(override);
+  };
+  const defaultFlow = scaled(preset(style) ?? PRESETS.right);
+  const flowFor = (node: LayoutNode): Flow => {
+    const override = overrideFor(node);
     if (override) return override;
     const parent = node.parentId ? byId.get(node.parentId) : undefined;
     if (!parent) return defaultFlow;
@@ -84,7 +98,7 @@ function layoutTree(nodes: readonly LayoutNode[], style: string) {
     const mode = directions(flow, siblings)[siblings.indexOf(node)];
     return { ...flow, mode };
   };
-  return { byId, kids, weight, directions, flowFor, defaultFlow };
+  return { byId, kids, weight, directions, flowFor, defaultFlow, overrideFor };
 }
 
 function placeLine(node: Size, branches: readonly Branch[], direction: Direction, flow: Flow): PlacedBranch[] {
@@ -124,12 +138,12 @@ function placeAlongSpine(node: Size, branches: readonly Branch[], directions: re
 }
 
 /** 未传锚点时沿纵轴堆放根树。锚点空间不足时整体移入画布。 */
-export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly string[], style: string, anchored = false): Map<string, Point> {
-  const tree = layoutTree(nodes, style);
+export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly string[], style: string, anchored = false, density = 1): Map<string, Point> {
+  const tree = layoutTree(nodes, style, density);
   const measure = (node: LayoutNode, flow: Flow): Branch => {
     const kids = tree.kids(node), directions = tree.directions(flow, kids);
     const branches = kids.map((child, index) =>
-      measure(child, preset(child.layout) ?? { ...flow, mode: directions[index] }));
+      measure(child, tree.overrideFor(child) ?? { ...flow, mode: directions[index] }));
     const children = flow.mode === "timeline" || flow.mode === "tree"
       ? placeAlongSpine(node, branches, directions, flow)
       : flow.mode === "both" || flow.mode === "mind"
@@ -154,7 +168,7 @@ export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly s
   for (const id of rootIds) {
     const root = tree.byId.get(id);
     if (!root) continue;
-    const branch = measure(root, anchored ? tree.flowFor(root) : preset(root.layout) ?? tree.defaultFlow);
+    const branch = measure(root, anchored ? tree.flowFor(root) : tree.overrideFor(root) ?? tree.defaultFlow);
     const { left, top: branchTop, bottom } = branch.bounds;
     const x = anchored ? Math.max(root.x, -left) : CANVAS_INSET - left;
     const y = anchored ? Math.max(root.y, -branchTop) : top - branchTop;
@@ -165,8 +179,8 @@ export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly s
 }
 
 /** 在有效方向上寻找空位，保留已有节点的相对位置。 */
-export function findBranchChildPosition(nodes: readonly LayoutNode[], parentId: string, child: Size, style: string): Point {
-  const tree = layoutTree(nodes, style);
+export function findBranchChildPosition(nodes: readonly LayoutNode[], parentId: string, child: Size, style: string, density = 1): Point {
+  const tree = layoutTree(nodes, style, density);
   const parent = tree.byId.get(parentId)!;
   const flow = tree.flowFor(parent), siblings = tree.kids(parent);
   const siblingWeights = siblings.map(node => flow.mode === "mind" ? tree.weight(node) : 0);

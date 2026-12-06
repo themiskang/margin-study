@@ -1,0 +1,376 @@
+/**
+ * [INPUT]: 连线几何、真实 Store 与脑图渲染器。
+ * [OUTPUT]: 验证连线和分支样式面板的公开行为。
+ * [POS]: 在合成 Obsidian 宿主运行浏览器断言。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { computeEdgeGeometry, edgeGeometryBounds } from "__PROJECT__/src/mindmap/edgeGeometry";
+import { BRANCH_APPEARANCE, effectiveBranchStyle, resolveEdgeAppearance } from "__PROJECT__/src/mindmap/edgeStyle";
+import { exportMindmapPng } from "__PROJECT__/src/export/mindmapExport";
+import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
+import { Store } from "__PROJECT__/src/model/store";
+import { BRANCH_STYLES, type MindNode } from "__PROJECT__/src/types";
+
+(HTMLElement.prototype as any).empty = function () { this.replaceChildren(); };
+const host = document.querySelector<HTMLElement>("#fixtures")!;
+const report = window as any;
+const results: { name: string; passed: boolean; detail?: string; error?: string }[] = [];
+report.results = results;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual: unknown, expected: unknown, message: string): void {
+  assert(JSON.stringify(actual) === JSON.stringify(expected), `${message}。实际 ${JSON.stringify(actual)}，预期 ${JSON.stringify(expected)}`);
+}
+
+function element<T extends Element = HTMLElement>(selector: string, scope: ParentNode = document): T {
+  const target = scope.querySelector<T>(selector);
+  assert(target, `未找到 ${selector}`);
+  return target;
+}
+
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+const ns = "http://www.w3.org/2000/svg";
+const pathFor = (id: string) => element<SVGPathElement>(`path[data-branch-node="${id}"]`, host);
+const node = (id: string) => element(`.ms-node[data-id="${id}"]`, host);
+const openMenu = (receiver: Element) => receiver.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+const branchPanel = () => element("dialog[open] > .ms-modal");
+const picker = () => element<HTMLSelectElement>('select[aria-label="节点分支样式"]', branchPanel());
+const item = (title: string, scope: ParentNode) => {
+  const button = [...scope.querySelectorAll<HTMLButtonElement>("button")]
+    .find(candidate => (candidate.getAttribute("aria-label") ?? candidate.textContent) === title);
+  assert(button, `未找到「${title}」`);
+  return button;
+};
+const click = (title: string, scope: ParentNode) => {
+  const button = item(title, scope);
+  assert(!button.disabled && button.checkVisibility(), `「${title}」不可用`);
+  button.click();
+};
+const menuItem = (title: string) => click(title, element("#test-menu"));
+const panelAction = (title: string) => click(title, branchPanel());
+const appearance = (group: string, title: string) => {
+  const field = [...branchPanel().querySelectorAll('[role="group"][aria-labelledby]')]
+    .find(candidate => document.getElementById(candidate.getAttribute("aria-labelledby")!)?.textContent === group);
+  assert(field, `未找到「${group}」`);
+  return item(title, field);
+};
+const setAppearance = (group: string, title: string) => {
+  appearance(group, title).click();
+  equal(appearance(group, title).getAttribute("aria-pressed"), "true", `「${title}」已激活`);
+};
+
+function geometryCheck(): string {
+  const from = { x: 0, y: 0, width: 240, height: 66 };
+  for (const [branchStyle, x, y, axis] of [
+    ["down", 310, 114, "Y"], ["org", 310, 122, "Y"], ["mini", 268, 35, "X"],
+  ] as const) {
+    const to = { ...from, x, y };
+    for (const connector of ["curve", "elbow", "straight", undefined] as const) {
+      const geometry = computeEdgeGeometry({ from, to, branchStyle, connector });
+      const bounds = edgeGeometryBounds(geometry);
+      const [start, end, first, second] = axis === "Y"
+        ? [geometry.sy, geometry.ty, geometry.c1y, geometry.c2y]
+        : [geometry.sx, geometry.tx, geometry.c1x, geometry.c2x];
+      assert(start <= first && first <= second && second <= end, `${branchStyle}/${connector} 控制点反转或穿卡`);
+      assert(bounds[`min${axis}`] >= start && bounds[`max${axis}`] <= end, `${branchStyle}/${connector} 路径边界穿卡`);
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", geometry.d);
+      host.appendChild(document.createElementNS(ns, "svg")).append(path);
+      const browserBounds = path.getBBox();
+      const middle = path.getPointAtLength(path.getTotalLength() / 2);
+      const command = connector === "straight" ? "L" : (connector === "elbow" || (!connector && branchStyle === "org")) ? "Q" : "C";
+      assert(geometry.d.includes(` ${command} `), `${branchStyle}/${connector} 路径命令错误`);
+      assert(Math.abs(middle.x - geometry.labelX) < 0.15 && Math.abs(middle.y - geometry.labelY - 4) < 0.15, "标签偏离路径中点");
+      assert(Math.abs(bounds.minX - browserBounds.x) < 0.01 && Math.abs(bounds.maxX - browserBounds.x - browserBounds.width) < 0.01, "X 包围盒与浏览器不符");
+      assert(Math.abs(bounds.minY - Math.min(browserBounds.y, geometry.labelY)) < 0.01 && Math.abs(bounds.maxY - browserBounds.y - browserBounds.height) < 0.01, "Y 包围盒与浏览器不符");
+      path.parentElement!.remove();
+    }
+  }
+  const tight = computeEdgeGeometry({ from, to: { ...from, x: 250, y: 15 }, branchStyle: "mini" });
+  assert(tight.c1x <= tight.c2x && tight.c1x >= tight.sx && tight.c2x <= tight.tx, "小于 28 px 的净空也不能反转");
+  const front = { x: 290, y: -22, width: 240, height: 110 };
+  const timeline = computeEdgeGeometry({ from, to: { ...from, x: 580 }, branchStyle: "timeline", timelineRow: [front] });
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", timeline.d);
+  host.appendChild(document.createElementNS(ns, "svg")).append(path);
+  for (let distance = 0; distance < path.getTotalLength(); distance += 1) {
+    const { x, y } = path.getPointAtLength(distance);
+    assert(x <= front.x || x >= front.x + front.width || y < front.y || y > front.y + front.height, "时间轴主干穿过前排卡片");
+  }
+  path.parentElement!.remove();
+  return "12 条路径校验控制点、包围盒和标签中点，时间轴主干避开前排卡片";
+}
+
+function luminance(color: string): number {
+  assert(/^#[\da-f]{6}$/i.test(color), `无效色值 ${color}`);
+  const rgb = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255);
+  const [r, g, b] = rgb.map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  return r * 0.2126 + g * 0.7152 + b * 0.0722;
+}
+
+function contrast(color: string, background: string): number {
+  const foreground = luminance(color), base = luminance(background);
+  return (Math.max(foreground, base) + 0.05) / (Math.min(foreground, base) + 0.05);
+}
+
+function paletteCheck(): string {
+  const colors = new Set<string>();
+  for (const { id } of BRANCH_STYLES) {
+    const style = resolveEdgeAppearance({ structural: true, layout: id, fallbackColor: "#000000" });
+    assert(style.stroke === BRANCH_APPEARANCE[id].color && !style.dasharray && style.opacity === "1", `${id} 不是完整可读的实线`);
+    assert(style.width >= 2 && style.width <= 2.5, `${id} 线宽超出预算`);
+    assert(contrast(style.stroke, "#f2f2f2") >= 3 && contrast(style.stroke, "#242424") >= 3, `${id} 浅深对比度不足`);
+    colors.add(style.stroke);
+  }
+  assert(colors.size === 10, "十种样式色必须互异");
+  for (const cardColor of ["#fff", "#000000", "#ff0000", "#00ff00", "#0000ff"]) {
+    const { stroke } = resolveEdgeAppearance({ structural: true, branchColorMode: "card", cardColor, fallbackColor: "#000000" });
+    assert(contrast(stroke, "#f2f2f2") >= 3 && contrast(stroke, "#242424") >= 3, `${cardColor} 卡片色对比度不足`);
+  }
+  return "10 个独立的实线色和极端卡片色均达到浅深画布 3:1";
+}
+
+async function fresh() {
+  let disk = {};
+  const files = new Map<string, string>();
+  const app = { vault: { configDir: ".obsidian", getFiles: () => [], adapter: {
+    exists: async (path: string) => files.has(path),
+    mkdir: async (path: string) => { files.set(path, ""); },
+    read: async (path: string) => files.get(path),
+    write: async (path: string, content: string) => { files.set(path, content); },
+    remove: async (path: string) => { files.delete(path); },
+  } } };
+  const storage = {
+    app,
+    loadData: async () => structuredClone(disk),
+    saveData: async (value: object) => { disk = structuredClone(value); },
+  };
+  const store = new Store(storage as any);
+  await store.load();
+  store.createStudySet("BILI2-01");
+  const canvasId = store.activeCanvasId!;
+  for (const partial of [
+    { id: "root", parentId: null, x: 180, y: 160, layout: "org", color: "#DDDDEB" },
+    { id: "child", parentId: "root", x: 480, y: 300, color: "#ADD2FF" },
+    { id: "grand", parentId: "child", x: 240, y: 490, parentEdge: { label: "继承连线" } },
+    { id: "peer", parentId: "root", x: 70, y: 300 },
+    { id: "other", parentId: null, x: 650, y: 110 },
+    { id: "other-child", parentId: "other", x: 860, y: 460 },
+  ] as readonly (Pick<MindNode, "id" | "parentId" | "x" | "y"> & Partial<MindNode>)[]) {
+    store.addNode({ title: partial.id, canvasId, collapsed: false, ...partial });
+  }
+  store.addEdge("peer", "other-child", "自由线");
+  store.updateCanvas(canvasId, { display: { cardWidth: 230 } });
+  const mount = (current: Store) => {
+    const plugin = { app, store: current, refreshSidebar() {}, refreshMindmap() {} } as any;
+    const map = new MindmapRenderer(plugin, { nativeChrome: true });
+    map.mount(host);
+    return { map, plugin };
+  };
+  const { map, plugin } = mount(store);
+  await frame();
+  return { store, map, plugin, canvasId, storage, mount };
+}
+
+type Fixture = Awaited<ReturnType<typeof fresh>>;
+const settings = ({ store, canvasId }: Fixture) => store.canvases.find(canvas => canvas.id === canvasId)?.display;
+const openCanvasPanel = () => {
+  element<HTMLButtonElement>(".ms-native-canvas-menu", host).click();
+  menuItem("分支样式与外观…");
+};
+
+async function panelCheck({ store }: Fixture): Promise<string> {
+  node("root").click();
+  const toolbar = element(".ms-node-toolbar", host);
+  const main = ["分支布局", "焦点", "链接", "添加复习", "更多"];
+  equal([...toolbar.querySelectorAll("button")].map(button => button.getAttribute("aria-label")).filter(label => main.includes(label ?? "")), main, "浮动栏主按钮顺序");
+  click("分支布局", toolbar);
+  menuItem("更多分支样式…");
+  const tiles = [...branchPanel().querySelectorAll<HTMLButtonElement>("button.ms-btn[data-branch-preview]")];
+  equal(tiles.map(tile => tile.dataset.branchPreview), BRANCH_STYLES.map(style => style.id), "样式卡片按登记顺序");
+  const rects = tiles.map(tile => tile.getBoundingClientRect());
+  equal(new Set(rects.map(rect => rect.y)).size, 2, "2 行预览");
+  equal(new Set(rects.map(rect => rect.x)).size, 5, "5 列预览");
+  equal(new Set(tiles.map(tile => element("svg path", tile).getAttribute("d"))).size, 10, "拓扑图互异");
+  for (const tile of tiles) {
+    const svg = element("svg", tile);
+    equal([svg.getAttribute("width"), svg.getAttribute("height")], ["44", "28"], "图形尺寸");
+  }
+  const pressed = () => element<HTMLButtonElement>("[data-branch-preview].is-active[aria-pressed=true]", branchPanel());
+  equal(pressed().dataset.branchPreview, "org", "打开时高亮现有样式");
+  equal(document.activeElement, pressed(), "打开时焦点位于当前图形");
+  appearance("连线形态", "自动（按样式）");
+  appearance("分支配色", "样式柔和色");
+  appearance("分支间距", "舒适");
+  tiles.find(tile => tile.dataset.branchPreview === "mini")!.click();
+  equal(picker().value, "mini", "预览同步到下拉框");
+  equal(store.getNode("root")?.layout, "org", "挑选预览尚未提交样式");
+  picker().value = "down";
+  picker().dispatchEvent(new Event("change", { bubbles: true }));
+  equal(pressed().dataset.branchPreview, "down", "下拉框同步到预览");
+  panelAction("应用样式");
+  equal(store.getNode("root")?.layout, "down", "应用选中分支");
+  await frame();
+
+  openMenu(node("root"));
+  menuItem("分支样式…");
+  assert(!item("应用样式", branchPanel()).disabled, "节点右键保留选择范围");
+  panelAction("关闭");
+  openMenu(element(".ms-mindmap", host));
+  menuItem("分支样式与外观…");
+  assert(item("应用样式", branchPanel()).disabled, "画布右键使用整图范围");
+  panelAction("关闭");
+  openCanvasPanel();
+  assert(item("应用样式", branchPanel()).disabled, "顶部胶囊使用整图范围");
+  click("逻辑图", element('[aria-label="图形分支样式"]', branchPanel()));
+  panelAction("应用「逻辑图」到整张脑图并排列");
+  equal([store.getNode("root")?.layout, store.getNode("other")?.layout], ["logic", "logic"], "整图应用触及两棵根树");
+  assert(store.getNode("other-child")!.x > store.getNode("other")!.x, "整图即时排列");
+  return "四处入口可达，2×5 图形与下拉框双向同步，选中分支和整图分别可应用";
+}
+
+function inheritanceCheck({ store }: Fixture): string {
+  const child = pathFor("child"), grand = pathFor("grand"), fallback = pathFor("other-child");
+  for (const path of [child, grand]) {
+    equal(path.getAttribute("data-branch-style"), "org", "祖先继承");
+    equal(path.getAttribute("stroke"), BRANCH_APPEARANCE.org.color, "继承组织架构线色");
+    assert(path.getAttribute("d")?.includes(" Q "), "组织架构自动采用圆角折线");
+  }
+  equal(fallback.getAttribute("data-branch-style"), "default", "全链无显式样式仍是默认");
+  equal(fallback.getAttribute("stroke-opacity"), "1", "默认结构线完整不透明");
+  const a = { ...store.getNode("root")!, layout: undefined, parentId: "child" };
+  const b = { ...store.getNode("child")!, parentId: "root" };
+  const cycle = new Map([[a.id, a], [b.id, b]]);
+  equal(effectiveBranchStyle({ getNode: id => cycle.get(id) }, a, b), undefined, "断开循环祖先查找");
+  return "孙节点继承组织架构线形和线色，无显式样式与循环旧数据均安全回退";
+}
+
+async function exportSvg(plugin: Fixture["plugin"]): Promise<Document> {
+  const oldCreate = URL.createObjectURL;
+  const clickAnchor = HTMLAnchorElement.prototype.click;
+  let blob: Blob | undefined;
+  try {
+    URL.createObjectURL = value => { blob = value as Blob; return oldCreate.call(URL, value); };
+    HTMLAnchorElement.prototype.click = () => {};
+    await exportMindmapPng(plugin);
+    click("SVG 矢量", element(".ms-modal"));
+    assert(blob, "导出未生成 SVG");
+    const svg = new DOMParser().parseFromString(await blob.text(), "image/svg+xml");
+    assert(!svg.querySelector("parsererror"), "导出文件不是有效 SVG");
+    for (const rendered of host.querySelectorAll("path[data-branch-node]")) {
+      const selector = `path[data-branch-node="${rendered.getAttribute("data-branch-node")}"]`;
+      const exported = element(selector, svg);
+      for (const attribute of ["d", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "data-branch-style"]) {
+        equal(exported.getAttribute(attribute), rendered.getAttribute(attribute), `${selector} 的 ${attribute} 逐字一致`);
+      }
+    }
+    return svg;
+  } finally {
+    URL.createObjectURL = oldCreate;
+    HTMLAnchorElement.prototype.click = clickAnchor;
+  }
+}
+
+async function appearanceCheck(fixture: Fixture): Promise<string> {
+  const { store, map, plugin, storage, mount } = fixture;
+  const snapshot = () => ({
+    display: settings(fixture),
+    nodes: store.nodes.map(({ id, x, y }) => ({ id, x, y })),
+    edge: pathFor("grand").getAttribute("d"),
+  });
+  const initial = snapshot();
+  const originalRevision = store.getLibraryHistoryState().revision;
+  openCanvasPanel();
+  setAppearance("连线形态", "自动（按样式）");
+  setAppearance("分支间距", "舒适");
+  panelAction("恢复默认");
+  equal(store.getLibraryHistoryState().revision, originalRevision, "默认状态零冗余写入");
+  const undoStep = async (change: () => void, verify: () => void) => {
+    const before = snapshot(), revision = store.getLibraryHistoryState().revision;
+    change();
+    await frame();
+    verify();
+    equal(store.getLibraryHistoryState().revision, revision + 1, "每次修改只有一条撤销");
+    panelAction("关闭");
+    assert(store.undoLibraryChange(), "可以撤销外观调整");
+    await frame();
+    equal(snapshot(), before, "单次撤销恢复设置、路径和节点坐标");
+    openCanvasPanel();
+  };
+  for (const [label, command] of [["圆润曲线", "C"], ["直线", "L"]] as const) {
+    await undoStep(() => setAppearance("连线形态", label), () => {
+      assert(pathFor("grand").getAttribute("d")?.includes(` ${command} `), `${label}即时生效`);
+      if (command === "L") assert(!/ [CQ] /.test(pathFor("grand").getAttribute("d")!), "直线只有线段");
+      const hitPaths = [...host.querySelectorAll("path[data-edge-hit]")];
+      assert(hitPaths.some(path => path.getAttribute("d") === pathFor("grand").getAttribute("d")), "同时更新连线命中层");
+    });
+  }
+  await undoStep(() => setAppearance("分支配色", "统一中性色"), () => {
+    equal(pathFor("grand").getAttribute("stroke"), "var(--ms-map-edge)", "统一使用画布中性色");
+    equal(pathFor("other-child").getAttribute("stroke"), "var(--ms-map-edge)", "各分支统一配色");
+  });
+  const gap = () => node("child").offsetTop - node("root").offsetTop - node("root").offsetHeight;
+  for (const [label, scale] of [["紧凑", 0.78], ["宽松", 1.32]] as const) {
+    await undoStep(() => setAppearance("分支间距", label), () => {
+      assert(Math.abs(gap() - 56 * scale) < 2, `${label}应按倍率重排父子间距，实际 ${gap()}`);
+    });
+  }
+  setAppearance("连线形态", "圆角折线");
+  setAppearance("分支配色", "跟随卡片色");
+  const cardStroke = pathFor("grand").getAttribute("stroke")!;
+  assert(cardStroke !== BRANCH_APPEARANCE.org.color && contrast(cardStroke, "#f2f2f2") >= 3 && contrast(cardStroke, "#242424") >= 3, "继承卡片色的明度已校准");
+  setAppearance("分支间距", "宽松");
+  const saved = snapshot();
+  equal(saved.display, { cardWidth: 230, branchConnector: "elbow", branchColorMode: "card", branchDensity: "relaxed" }, "合并保留现有画布偏好");
+  await undoStep(() => panelAction("恢复默认"), () => equal(settings(fixture), initial.display, "只清除三项分支外观设置"));
+  panelAction("关闭");
+  await exportSvg(plugin);
+  await store.flush();
+  map.destroy();
+  const reloaded = new Store(storage as any);
+  await reloaded.load();
+  const reopened = mount(reloaded);
+  try {
+    await frame();
+    equal(reloaded.canvases.find(canvas => canvas.id === fixture.canvasId)?.display, saved.display, "重开保留外观");
+    equal(reloaded.nodes.map(({ id, x, y }) => ({ id, x, y })), saved.nodes, "重开保留重新排列坐标");
+    equal(pathFor("grand").getAttribute("d"), saved.edge, "重开还原同一路径");
+    openCanvasPanel();
+    equal(appearance("分支配色", "跟随卡片色").getAttribute("aria-pressed"), "true", "面板同步已保存设置");
+    setAppearance("分支配色", "统一中性色");
+    panelAction("关闭");
+    const exported = await exportSvg(reopened.plugin);
+    assert(exported.documentElement.getAttribute("style")?.includes("--ms-map-edge:"), "独立 SVG 内置画布中性色");
+  } finally {
+    reopened.map.destroy();
+  }
+  return "三组即时设置逐次可撤销，重开保真，卡片色和统一色与 SVG 路径字面一致";
+}
+
+async function inFixture(check: (fixture: Fixture) => string | Promise<string>): Promise<string> {
+  const fixture = await fresh();
+  try { return await check(fixture); }
+  finally { fixture.map.destroy(); host.replaceChildren(); }
+}
+
+const checks: [string, () => string | Promise<string>][] = [
+  ["几何", geometryCheck],
+  ["色板", paletteCheck],
+  ["祖先继承", () => inFixture(inheritanceCheck)],
+  ["面板入口", () => inFixture(panelCheck)],
+  ["应用与导出", () => inFixture(appearanceCheck)],
+];
+void (async () => {
+  for (const [name, run] of checks) {
+    try { results.push({ name, passed: true, detail: await run() }); }
+    catch (error) { results.push({ name, passed: false, error: error instanceof Error ? error.stack : String(error) }); }
+  }
+  await fresh();
+  openCanvasPanel();
+  report.acceptanceScenes = ["panel-light", "panel-dark"];
+  report.showAcceptanceScene = (scene: string) => { document.body.classList.toggle("ms-theme-dark", scene === "panel-dark"); };
+  report.done = true;
+})().catch(error => { report.fatal = String(error); report.done = true; });

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型、连线样式、摘录落点契约与默认设置。
+ * [OUTPUT]: 提供项目数据类型、脑图分支外观、摘录落点契约与默认设置。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -374,6 +374,9 @@ export interface MindmapDisplaySettings {
   hideLinks?: boolean;
   cardWidth?: number;
   handwritingBackground?: "plain" | "lines" | "grid" | "dots";
+  branchConnector?: "auto" | "curve" | "elbow" | "straight";
+  branchColorMode?: "style" | "uniform" | "card";
+  branchDensity?: "compact" | "normal" | "relaxed";
 }
 
 export interface MindmapFragment {

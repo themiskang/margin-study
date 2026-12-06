@@ -1,11 +1,11 @@
 /**
- * [INPUT]: 依赖连线模型类型与 Store 的颜色校验。
- * [OUTPUT]: 提供色板、样式优先级、SVG 箭头定义与 Canvas 转换。
+ * [INPUT]: 依赖 Store 的节点层级、卡片色与颜色校验。
+ * [OUTPUT]: 提供分支样式继承、连线色板、SVG 箭头与 Canvas 样式转换。
  * [POS]: 统一脑图渲染、样式弹窗和多格式导出的连线样式。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import type { EdgeArrow, EdgeLineStyle, EdgeStyleSpec } from "../types";
-import { isSafeEdgeColor } from "../model/store";
+import type { EdgeArrow, EdgeLineStyle, EdgeStyleSpec, MindmapDisplaySettings, MindNode } from "../types";
+import { isSafeEdgeColor, type Store } from "../model/store";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -41,23 +41,64 @@ export const EDGE_ARROW_OPTIONS: { value: EdgeArrow; label: string }[] = [
   { value: "both", label: "双向箭头" },
 ];
 
-export const BRANCH_APPEARANCE: Record<string, { color: string; width: number; dash?: string }> = {
-  right: { color: "#4078bd", width: 2 },
-  left: { color: "#c05a4a", width: 2, dash: "8 4" },
-  both: { color: "#8064b4", width: 3 },
-  tree: { color: "#458967", width: 3, dash: "2 4" },
-  logic: { color: "#b17828", width: 2, dash: "10 3 2 3" },
-  mind: { color: "#c55d8c", width: 4 },
-  mini: { color: "#668593", width: 1.5, dash: "3 3" },
-  down: { color: "#327e9c", width: 3, dash: "12 5" },
-  org: { color: "#6559a6", width: 2.5, dash: "1 3" },
-  timeline: { color: "#b46c39", width: 4, dash: "7 3" },
+export const BRANCH_APPEARANCE: Record<string, { color: string; width: number }> = {
+  right: { color: "#5d7898", width: 2 },
+  left: { color: "#9b6f61", width: 2 },
+  both: { color: "#81749a", width: 2.25 },
+  tree: { color: "#607d69", width: 2.5 },
+  logic: { color: "#8a7857", width: 2 },
+  mind: { color: "#917086", width: 2.5 },
+  mini: { color: "#667b85", width: 2 },
+  down: { color: "#537e8d", width: 2.25 },
+  org: { color: "#7473a0", width: 2.5 },
+  timeline: { color: "#93755d", width: 2.25 },
 };
+export const MAP_EDGE_COLOR = "var(--ms-map-edge, #7b8494)";
+export const UNIFORM_EDGE_COLOR = "var(--ms-map-edge)";
+
+function* branchAncestors(store: Pick<Store, "getNode">, source?: MindNode, target?: MindNode) {
+  const visited = new Set<string>();
+  if (target) { visited.add(target.id); yield target; }
+  for (let node = source; node && !visited.has(node.id); node = node.parentId ? store.getNode(node.parentId) : undefined) {
+    visited.add(node.id);
+    yield node;
+  }
+}
+
+export function effectiveBranchStyle(store: Pick<Store, "getNode">, source?: MindNode, target?: MindNode): string | undefined {
+  for (const node of branchAncestors(store, source, target)) if (node.layout) return node.layout;
+  return undefined;
+}
+
+export function effectiveBranchCardColor(store: Pick<Store, "getNode" | "getCard">, source?: MindNode, target?: MindNode): string | undefined {
+  for (const node of branchAncestors(store, source, target)) {
+    const color = (node.cardId ? store.getCard(node.cardId)?.color : undefined) ?? node.color;
+    if (color) return color;
+  }
+  return undefined;
+}
+
+function readableCardColor(color?: string): string | undefined {
+  if (!color || !/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color)) return;
+  const hex = color.length === 4 ? color.replace(/[\da-f]/gi, digit => digit + digit) : color;
+  const channels = [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255)
+    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  if (luminance >= 0.165 && luminance <= 0.245) return hex;
+  // 在线性 RGB 中调明度，保留色相并留出 8 位量化余量。
+  const target = luminance < 0.165 ? 0.169 : 0.241;
+  const adjusted = channels.map(value => luminance > target ? value * target / luminance
+    : value + (1 - value) * (target - luminance) / (1 - luminance));
+  const srgb = adjusted.map(value => value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055);
+  return "#" + srgb.map(value => Math.round(value * 255).toString(16).padStart(2, "0")).join("");
+}
 
 export interface ResolveEdgeAppearanceInput {
   spec?: EdgeStyleSpec;
   structural: boolean;
   layout?: string;
+  branchColorMode?: MindmapDisplaySettings["branchColorMode"];
+  cardColor?: string;
   fallbackColor: string;
   defaultWidth?: number;
   opacity?: string;
@@ -73,15 +114,17 @@ export interface ResolvedEdgeAppearance {
 }
 
 export function resolveEdgeAppearance({
-  spec, structural, layout, fallbackColor, defaultWidth = 2.5, opacity = "0.75",
+  spec, structural, layout, branchColorMode, cardColor, fallbackColor, defaultWidth = 2.5, opacity,
 }: ResolveEdgeAppearanceInput): ResolvedEdgeAppearance {
-  const branch = structural && layout ? BRANCH_APPEARANCE[layout] : undefined;
+  const uniform = structural && branchColorMode === "uniform";
+  const branch = structural && !uniform && layout ? BRANCH_APPEARANCE[layout] : undefined;
+  const cardStroke = structural && branchColorMode === "card" ? readableCardColor(cardColor) : undefined;
   const pattern = spec?.lineStyle ? EDGE_LINE_STYLE_OPTIONS[spec.lineStyle] : undefined;
   return {
-    stroke: spec?.color || branch?.color || fallbackColor,
+    stroke: spec?.color || (uniform ? UNIFORM_EDGE_COLOR : cardStroke || branch?.color || fallbackColor),
     width: spec?.width ?? branch?.width ?? defaultWidth,
-    opacity,
-    dasharray: pattern ? pattern.dasharray : branch?.dash,
+    opacity: opacity ?? (structural && !spec?.color ? "1" : "0.75"),
+    dasharray: pattern?.dasharray,
     linecap: pattern?.linecap,
     arrow: spec?.arrow ?? "none",
   };
