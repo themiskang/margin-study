@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 160,
-  "source": "Including FB5-04 pdf-nested-region-occlusion, scripts/verify.mjs registers 160 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 161,
+  "source": "Including FB5-05 edit-highlight-selection, scripts/verify.mjs registers 161 public automated suites with zero private fixture dependencies."
 }

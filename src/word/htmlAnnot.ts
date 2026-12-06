@@ -1,6 +1,6 @@
 /**
  * [INPUT]: HTML 阅读器的正文 DOM、已保存批注和公共批注控制器。
- * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。行内高亮向样式层传递原始批注色。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。文字重选从已包裹的正文解析字符锚点，并重新渲染行内批注。
  * [POS]: Word、EPUB、HTML 与 Markdown 阅读器共用的批注渲染和定位层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -106,6 +106,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     this.lassoActive = false;
     this.lassoOverlay?.remove();
     this.lassoOverlay = null;
+    super.cancelRegionGesture();
   }
   protected onReleaseDocument(): void {
     this.cancelRegionGesture();
@@ -722,7 +723,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       span.title = ann.noteText || (ann.type === "note" ? "批注" : ann.text.slice(0, 80));
       span.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        this.onAnnClick(ann, ev);
+        if (!this.reselectingTextAnnId) this.onAnnClick(ann, ev);
       });
       frag.append(span);
       if (after) frag.append(document.createTextNode(after));

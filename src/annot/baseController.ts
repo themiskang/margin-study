@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖文档阅读器、标注模型、插件存储、卡片详情、脑图节点选择与落位计算。
- * [OUTPUT]: 提供批注编辑、摘录菜单和提示、填空制卡与摘录落点。调用方可在一次阅读器编辑内统一反馈。跟随模式读取锚点所在分支并推进锚点。
+ * [INPUT]: 依赖文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
+ * [OUTPUT]: 提供批注编辑、文字范围重选、摘录菜单、填空制卡与摘录落点。选区与关联卡片共用阅读器撤重。跟随模式推进分支锚点。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,6 +41,8 @@ import { openInlineTextEditor } from "./inlineTextEditor";
 import { annotationTextRuns } from "./textRuns";
 import type { OverlayBox, OverlaySurface } from "./overlay";
 import { imageUrl } from "../review/content";
+import { hasCloze } from "../utils/markdown";
+import { sha256Hex } from "../utils/sha256";
 
 type ExcerptPlacement = {
   parentId: string | null;
@@ -178,6 +180,37 @@ export function insertExcerptNode(store: MarginStudyPlugin["store"], node: MindN
 export type SelTarget =
   | { kind: "pdf"; pageNum: number; rects: PdfRect[]; pdfGeometry?: PdfPageGeometry[]; pdfCoordinateSpace?: "pdf" | "legacy-viewport" }
   | { kind: "html"; range: DomRange };
+
+type SelectionEditAnnotation = Partial<Pick<Annotation,
+  "text" | "range" | "page" | "rects" | "pdfGeometry" | "pdfCoordinateSpace" | "pdfReferencePages" | "image"
+>> & { clozeSpans?: unknown };
+type SelectionEditCard = Partial<Pick<Card, "front" | "page" | "sources" | "image" | "images" | "occlusions">>;
+
+function selectionEditFields<T extends object>(value: T, fields: object): Partial<T> {
+  return Object.fromEntries(Object.keys(fields).map(key => [key, value[key as keyof T]])) as Partial<T>;
+}
+
+function selectionMediaIdentity(value: string): string {
+  const stored = /^_marginstudy-media\/([a-f0-9]{64})\.[a-z0-9]+$/.exec(value);
+  if (stored) return "media-sha256:" + stored[1];
+  const inline = /^data:image\/[^;,]+;base64,([a-z0-9+/=]+)$/i.exec(value);
+  if (!inline || inline[1].length <= 8192) return value;
+  try { return "media-sha256:" + sha256Hex(Uint8Array.from(atob(inline[1]), char => char.charCodeAt(0))); }
+  catch { return value; }
+}
+
+function selectionEditFieldsMatch<T extends object>(value: T, expected: Partial<T>): boolean {
+  const current = selectionEditFields(value, expected);
+  if (JSON.stringify(current) === JSON.stringify(expected)) return true;
+  // 落盘可以改变媒体引用和对象键顺序。
+  const normalize = (_key: string, item: unknown) => {
+    if (typeof item === "string") return selectionMediaIdentity(item);
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const fields = item as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(fields).sort().map(key => [key, fields[key]]));
+  };
+  return JSON.stringify(current, normalize) === JSON.stringify(expected, normalize);
+}
 
 /** 语音落点（归一化坐标；PDF 附带页码） */
 export type VoiceTarget = { x: number; y: number; page?: number };
@@ -393,6 +426,7 @@ export abstract class BaseAnnotationController {
   protected popEl: HTMLElement | null = null;
   protected lastPoint = { x: 0, y: 0 };
   protected selTimer: number | null = null;
+  protected reselectingTextAnnId: string | null = null;
   private selectionSession = 0;
   private closeSelectionPop: (() => void) | null = null;
   private closeCompetingMenuListener: (() => void) | null = null;
@@ -480,7 +514,7 @@ export abstract class BaseAnnotationController {
   private selectedBlocks = new Set<string>();
   private blockHistory: Set<string>[] = [];
   protected regionSession = 0;
-  protected cancelRegionGesture(): void {}
+  protected cancelRegionGesture(): void { this.cancelSelectionEdit(); }
   protected onReadingPreferencesChanged():void {}
   protected onTitleLinksChanged():void {}
   protected assistiveCandidates(): AssistiveCandidate[] {
@@ -497,6 +531,7 @@ export abstract class BaseAnnotationController {
   getBlockSelectionMode():boolean { return this.assistiveMode === "block"; }
   setBlockSelectionMode(on:boolean):void {
     if(on&&(this.disposed||this.releasing||!this.docPath))return;
+    if (on) this.cancelSelectionEdit();
     this.closeBlockCondense?.();this.closeBlockCondense=null;
     if (this.getBlockSelectionMode() !== on) this.selectionSession++;
     this.clearAssistiveExcerpt();this.selectedBlocks.clear();this.blockHistory=[];this.assistiveMode="off";
@@ -857,7 +892,7 @@ export abstract class BaseAnnotationController {
   /** 加载文档时的子类钩子（如 PDF 清 elMap） */
   protected onLoadDoc(): void {}
   /** 子类移除区域选框及其 window 监听。 */
-  protected onReleaseDocument(): void {}
+  protected onReleaseDocument(): void { this.cancelSelectionEdit(); }
   protected onAnnotationsChanged(): void {}
   protected onDocumentNotebookChanged(): void {}
   protected prepareAnnotation(_ann: Annotation, _geometryChanged = true): void {}
@@ -949,6 +984,7 @@ export abstract class BaseAnnotationController {
 
   /** 视图关闭时清理：移除全局监听，退出语音/手写模式，移除浮动工具条（防内存泄漏，见 OPTIMIZATION_REVIEW A） */
   async destroy(): Promise<void> {
+    this.cancelSelectionEdit();
     this.closeSelectionSpeech?.(); this.closeSelectionSpeech = null;
     this.closeOverlayEditor?.();
     this.removeRecallHint();
@@ -1295,6 +1331,142 @@ export abstract class BaseAnnotationController {
     }, 200);
   };
 
+  protected canEditRegionSelection(_ann: Annotation): boolean { return false; }
+  protected beginRegionResize(_ann: Annotation): void {}
+  protected beginRegionReselect(_ann: Annotation): void {}
+
+  protected editableSelectionAnnotation(id: string): Annotation | undefined {
+    if (this.disposed || this.releasing || !this.docPath) return;
+    const ann = this.cache.find(item => item.id === id);
+    if (ann && !ann.overlay && !this.isNotebookReference(ann)) return ann;
+  }
+
+  protected prepareSelectionEdit(preserveLasso = false): void {
+    this.cancelSelectionEdit();
+    this.setBlockSelectionMode(false);
+    this.setHandwritingMode("off");
+    if (!preserveLasso) this.setRegionMode(false);
+    this.selectionSession++;
+    if (this.selTimer !== null) window.clearTimeout(this.selTimer);
+    this.selTimer = null;
+    this.onSelectionPointerCancel();
+    this.lastSelectionDrag = null;
+    this.removePop();
+    window.getSelection()?.removeAllRanges();
+  }
+
+  private canReselectText(ann: Annotation): boolean {
+    return !ann.overlay && ["highlight", "underline", "strike", "note"].includes(ann.type);
+  }
+
+  protected beginTextReselect(ann: Annotation): void {
+    if (!this.editableSelectionAnnotation(ann.id) || !this.canReselectText(ann)) return;
+    this.prepareSelectionEdit();
+    this.reselectingTextAnnId = ann.id;
+    this.onTextReselectModeChange(true);
+    document.addEventListener("keydown", this.onSelectionEditEscape, true);
+    new Notice("请重新划选文字以替换原选区；按 Esc 取消");
+  }
+
+  protected onSelectionEditEscape = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.cancelSelectionEdit();
+  };
+
+  protected cancelSelectionEdit(): void { this.cancelTextReselect(); }
+
+  private cancelTextReselect(): void {
+    if (!this.reselectingTextAnnId) return;
+    this.reselectingTextAnnId = null;
+    document.removeEventListener("keydown", this.onSelectionEditEscape, true);
+    this.onTextReselectModeChange(false);
+    this.onSelectionPointerCancel();
+    if (this.selTimer !== null) window.clearTimeout(this.selTimer);
+    this.selTimer = null;
+    const selection = window.getSelection();
+    if (selection?.rangeCount && this.getScrollContainer().contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      selection.removeAllRanges();
+    }
+  }
+
+  protected onTextReselectModeChange(_active: boolean): void {}
+
+  private applyTextReselect(ann: Annotation, target: SelTarget, text: string): void {
+    if (!this.editableSelectionAnnotation(ann.id) || !this.canReselectText(ann) || ann.docKind !== target.kind) return;
+    const patch: SelectionEditAnnotation = target.kind === "pdf"
+      ? { text, page: target.pageNum, rects: target.rects, pdfGeometry: target.pdfGeometry, pdfCoordinateSpace: target.pdfCoordinateSpace }
+      : { text, range: target.range };
+    if ("clozeSpans" in ann) patch.clozeSpans = undefined;
+    const card = ann.cardId ? this.plugin.store.getCard(ann.cardId) : undefined;
+    const untouchedFront = card && !hasCloze(card.front) && !card.mergedCards?.length && !card.excerptBlocks?.length &&
+      card.front.trim() === ann.text.trim();
+    const cardPatch: SelectionEditCard = {};
+    if (card) {
+      const page = patch.page ?? ann.page;
+      if (untouchedFront) cardPatch.front = text;
+      if (target.kind === "pdf" && (!card.anchorAnnId || card.anchorAnnId === ann.id)) cardPatch.page = page;
+      if (card.sources) cardPatch.sources = card.sources.map(source =>
+        source.anchorAnnId === ann.id && source.docPath === ann.docPath
+          ? { ...source, ...(target.kind === "pdf" ? { page } : {}), ...(untouchedFront ? { text } : {}) }
+          : source);
+    }
+    if (this.commitSelectionEdit(ann, patch, "重选高亮范围", cardPatch)) {
+      new Notice(untouchedFront ? "已更新选区并同步卡片正文，可撤销" : card
+        ? "已更新高亮选区；卡片正文已编辑或含挖空，已保留原内容"
+        : "已更新高亮选区，可撤销");
+    }
+  }
+
+  protected isSameSelectionImage(first?: string, second?: string): boolean {
+    return first === second || (!!first && !!second && selectionMediaIdentity(first) === selectionMediaIdentity(second));
+  }
+
+  protected commitSelectionEdit(ann: Annotation, patch: SelectionEditAnnotation, label: string, cardPatch: SelectionEditCard): boolean {
+    if (this.applyingEditHistory) return false;
+    const path = this.docPath, revision = this.documentRevision, cardId = ann.cardId;
+    const annId = ann.id;
+    const store = this.plugin.store;
+    const after = { ...ann, ...patch };
+    if (ann.docKind === "pdf") {
+      this.prepareAnnotation(after);
+      patch = { ...patch, pdfReferencePages: after.pdfReferencePages };
+    }
+    const beforeAnn = structuredClone(selectionEditFields(ann, patch));
+    const afterAnn = structuredClone(patch);
+    const card = cardId ? store.getCard(cardId) : undefined;
+    const afterCard = card ? structuredClone(cardPatch) : undefined;
+    const beforeCard = card && afterCard ? structuredClone(selectionEditFields(card, afterCard)) : undefined;
+    if (selectionEditFieldsMatch(ann, afterAnn) && (!card || !afterCard || selectionEditFieldsMatch(card, afterCard))) return false;
+    const apply = (redo: boolean) => {
+      if (path !== this.docPath || revision !== this.documentRevision) throw new Error("文档已切换，无法修改选区");
+      const current = this.editableSelectionAnnotation(annId);
+      const liveCard = cardId ? store.getCard(cardId) : undefined;
+      const expectedCard = redo ? beforeCard : afterCard;
+      if (!current || current.cardId !== cardId || !selectionEditFieldsMatch(current, redo ? beforeAnn : afterAnn) ||
+          (expectedCard && (!liveCard || !selectionEditFieldsMatch(liveCard, expectedCard)))) {
+        throw new Error("批注或卡片已在其他位置修改，无法重放选区编辑");
+      }
+      const previous = { ...current };
+      const nextCard = redo ? afterCard : beforeCard;
+      if (liveCard && nextCard && !selectionEditFieldsMatch(liveCard, nextCard)) {
+        store.applyLinkedSilentMutation(() => store.updateCard(liveCard.id, structuredClone(nextCard)));
+      }
+      Object.assign(current, structuredClone(redo ? afterAnn : beforeAnn));
+      this.persist();
+      this.renderSelectionEdit(previous, current);
+      this.plugin.refreshSidebar();
+      this.plugin.refreshMindmap();
+    };
+    try { apply(true); }
+    catch (error) { new Notice(String(error)); return false; }
+    this.recordDocumentEdit(label, async redo => { this.cancelSelectionEdit(); apply(redo); });
+    return true;
+  }
+
+  protected renderSelectionEdit(_before: Annotation, _after: Annotation): void { this.onAnnotationsChanged(); }
+
   private handleSelection(fromBlock = false): void {
     if (this.disposed || this.releasing || !this.docPath || this.voicePlacing || this.penMode || this.lassoMode || this.assistiveMode === "block" || !this.getScrollContainer().isConnected) return;
     if (!fromBlock && this.pointerSelecting) return;
@@ -1338,6 +1510,14 @@ export abstract class BaseAnnotationController {
     const target = this.resolveSelection(range);
     if (!target) {
       this.removePop();
+      return;
+    }
+    if (this.reselectingTextAnnId) {
+      const ann = this.cache.find(item => item.id === this.reselectingTextAnnId);
+      this.cancelTextReselect();
+      sel.removeAllRanges();
+      this.removePop();
+      if (ann) this.applyTextReselect(ann, target, selectedText);
       return;
     }
     const targetKey = JSON.stringify(target), last = this.lastAutomaticSelection;
@@ -2598,6 +2778,7 @@ export abstract class BaseAnnotationController {
   }
   setHandwritingMode(mode: HandwritingMode): void {
     if (this.disposed || this.releasing || !this.docPath || !["pen","highlight","eraser","lasso","off"].includes(mode)) return;
+    this.cancelSelectionEdit();
     this.flushPen(mode !== "eraser" || this.getHandwritingMode() === mode);
     if (mode === "pen" || mode === "highlight") {
       const highlighted = mode === "highlight", wanted = highlighted ? this.highlightHandwritingPreset : this.normalHandwritingPreset;
@@ -2848,6 +3029,7 @@ export abstract class BaseAnnotationController {
     if (redraw && switched && this.penMode) this.teardownPen();
     this.activeNotebookId = state.active; this.documentNotebooks?.refresh();
     if (redraw && switched) {
+      this.cancelSelectionEdit();
       this.setBlockSelectionMode(false);this.setRegionMode(false);
       this.documentRevision++; this.removePop(); this.currentTarget = null; this.currentText = ""; this.recall.clear();
       this.cancelOverlayPlacement(); this.closeOverlayEditor?.(); this.clearEditHistory();
@@ -3039,6 +3221,8 @@ export abstract class BaseAnnotationController {
   // ===== 套索/区域摘录 =====
   toggleLasso(): void {
     if (this.disposed || this.releasing || !this.docPath) return;
+    const on = !this.lassoMode;
+    this.cancelRegionGesture();
     this.setBlockSelectionMode(false);
     this.closeOverlayEditor?.(); this.cancelOverlayPlacement();
     if (this.penMode) {
@@ -3047,15 +3231,23 @@ export abstract class BaseAnnotationController {
       this.teardownPen();
       this.syncPenButtons();
     }
-    this.selectionSession++; this.removePop();
-    this.lassoMode = !this.lassoMode;this.getScrollContainer().classList.toggle("ms-region-selecting",this.lassoMode);this.getScrollContainer().style.touchAction=this.lassoMode?"none":"";this.regionSession++;this.cancelRegionGesture();
-    this.lassoBtn?.classList.toggle("is-active", this.lassoMode);
+    this.setLassoCapture(on);
     if (this.lassoMode) {
       window.getSelection()?.removeAllRanges();
       new Notice("区域摘录模式：在页面上拖拽框选区域，松开后生成摘录");
     } else {
       new Notice("已退出区域摘录模式");
     }
+  }
+
+  protected setLassoCapture(on: boolean): void {
+    this.selectionSession++;
+    this.regionSession++;
+    this.removePop();
+    this.lassoMode = on;
+    this.getScrollContainer().classList.toggle("ms-region-selecting", on);
+    this.getScrollContainer().style.touchAction = on ? "none" : "";
+    this.lassoBtn?.classList.toggle("is-active", on);
   }
 
   isLassoMode(): boolean {
@@ -3286,6 +3478,11 @@ export abstract class BaseAnnotationController {
         this.syncOcclusionElements();
       }));
       pop.append(mk(ann.noteText ? "编辑批注" : "加批注", () => this.editNote(ann)));
+      if (!ann.overlay && ann.type === "region" && this.canEditRegionSelection(ann)) {
+        pop.append(mk("调整选区", () => this.beginRegionResize(ann)), mk("重新框选", () => this.beginRegionReselect(ann)));
+      } else if (this.canReselectText(ann)) {
+        pop.append(mk("重选范围", () => this.beginTextReselect(ann)));
+      }
       if (ann.type === "region") {
         pop.append(mk("加入脑图", () => this.addRegionToMindmap(ann)));
       }

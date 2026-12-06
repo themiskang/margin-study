@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器、存储与复习遮盖契约。
- * [OUTPUT]: 提供 PDF 标注控制器与区域摘录。预览与提交共用纸面边界。区域内再框选将遮盖写入卡片与阅读器撤重栈。以 `--ms-hl-color` 注入高亮色。
+ * [OUTPUT]: 提供 PDF 标注控制器、区域摘录与选区调整。重框或缩放时将截图、遮盖和来源写入同一次撤重。文字重选临时放行文字命中。
  * [POS]: 将手写栅格、回忆遮罩、摘录与批注提示渲染到页面层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -38,6 +38,43 @@ type PageAnnotation = { annId: string; els: HTMLElement[]; scale: number; page: 
 type PageInkEntry = { ann: Annotation; strokes: Stroke[][]; projected: Stroke[][]; fingerprint: string; reference: boolean; masks: HTMLElement[] };
 type PageInkRaster = { canvas: HTMLCanvasElement; maskLayer: HTMLElement; layer: HTMLElement; wrapper: HTMLElement; width: number; height: number; ratio: number; scale: number; projection: string; recall: boolean; entries: PageInkEntry[]; observer: ResizeObserver | null; click: (event: MouseEvent) => void };
 
+const textReselectMarks = ":is(.ms-ann-highlight,.ms-ann-underline,.ms-ann-strike,.ms-ann-note):not(.ms-recall-mask)";
+const regionHandles = [
+  ["nw", 0, 0, "左上角"], ["n", 50, 0, "上边"], ["ne", 100, 0, "右上角"], ["e", 100, 50, "右边"],
+  ["se", 100, 100, "右下角"], ["s", 50, 100, "下边"], ["sw", 0, 100, "左下角"], ["w", 0, 50, "左边"],
+] as const;
+
+function resizeRegionBox(start: CssRect, direction: string, dx: number, dy: number, width: number, height: number): CssRect {
+  let { left, top } = start;
+  let right = left + start.width, bottom = top + start.height;
+  if (direction.includes("w") && dx) left = Math.max(0, Math.min(right - REGION_MIN_SIZE_PX, left + dx));
+  if (direction.includes("e") && dx) right = Math.min(width, Math.max(left + REGION_MIN_SIZE_PX, right + dx));
+  if (direction.includes("n") && dy) top = Math.max(0, Math.min(bottom - REGION_MIN_SIZE_PX, top + dy));
+  if (direction.includes("s") && dy) bottom = Math.min(height, Math.max(top + REGION_MIN_SIZE_PX, bottom + dy));
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+function remapRegionMasks(masks: ImageOcclusion[], oldBox: CssRect, newBox: CssRect) {
+  const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  let changedBounds = false;
+  const project = (x: number, y: number) => {
+    const nx = (oldBox.left + x * oldBox.width - newBox.left) / newBox.width;
+    const ny = (oldBox.top + y * oldBox.height - newBox.top) / newBox.height;
+    const point = { x: clamp(nx), y: clamp(ny) };
+    if (Math.abs(nx - point.x) > 1e-8 || Math.abs(ny - point.y) > 1e-8) changedBounds = true;
+    return point;
+  };
+  const occlusions = masks.flatMap(mask => {
+    const points = mask.points?.length ? mask.points.map(point => project(point.x, point.y)) : undefined;
+    const bounds = points ?? [project(mask.x, mask.y), project(mask.x + mask.width, mask.y + mask.height)];
+    const x = Math.min(...bounds.map(point => point.x)), y = Math.min(...bounds.map(point => point.y));
+    const width = Math.max(...bounds.map(point => point.x)) - x, height = Math.max(...bounds.map(point => point.y)) - y;
+    if (width < 0.01 || height < 0.01) { changedBounds = true; return []; }
+    return [{ ...mask, x, y, width, height, ...(points ? { points } : {}) }];
+  });
+  return { occlusions, changedBounds };
+}
+
 function regionMaskFields(mask: ImageOcclusion) {
   return [mask.id, mask.x, mask.y, mask.width, mask.height, mask.label, mask.points?.map(point => [point.x, point.y])];
 }
@@ -70,6 +107,8 @@ export class AnnotationController extends BaseAnnotationController {
   private lassoStart = { x: 0, y: 0, page: 0 };
   private lassoActive = false;
   private cleanupLasso: (() => void) | null = null;
+  private resizingRegion: { annId: string; page: number; cleanup: () => void } | null = null;
+  private reselectingRegion: { annId: string; restoreLasso: boolean } | null = null;
 
   constructor(plugin: MarginStudyPlugin, reader: ReaderView) {
     super(plugin);
@@ -97,6 +136,18 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   protected onAnnotationsChanged(): void { this.refreshAll(); }
+  protected renderSelectionEdit(before: Annotation, after: Annotation): void {
+    const pages = new Set([before, after].flatMap(ann => annotationGeometry(this.mapAnnotationForDisplay(ann)).map(part => part.page)));
+    for (const page of pages) this.renderPage(page);
+    this.onReadingPreferencesChanged();
+  }
+  protected onTextReselectModeChange(active: boolean): void {
+    for (const entry of this.elMap.values()) {
+      for (const mark of entry.els) {
+        if (mark.matches(textReselectMarks)) mark.style.pointerEvents = active ? "none" : "";
+      }
+    }
+  }
   protected onTitleLinksChanged(): void { this.refreshAll(); this.renderTitleLinks(); }
   protected onDocumentNotebookChanged(): void { this.reader.applyDocumentNotebookView(); }
   protected prepareAnnotation(ann: Annotation, geometryChanged = true): void {
@@ -124,6 +175,7 @@ export class AnnotationController extends BaseAnnotationController {
     const source=(ann as LinkedPageAnnotation).referenceSource;
     if(source){ev.stopPropagation();if(this.handleRecallClick(ann,ev))return;void(async()=>{const file=this.plugin.app.vault.getAbstractFileByPath(source.docPath);if(!(file instanceof TFile))throw new Error("源文档已不存在");const reader=await this.plugin.openDocument(file);await (reader as any).selectDocumentNotebook?.(source.notebookId);reader.flashAnnotation(source.anchorAnnId);})().catch(error=>new Notice(String(error)));return;}
     const stored = this.cache.find(item => item.id === ann.id) ?? ann;
+    if (this.resizingRegion?.annId === stored.id || this.reselectingRegion) { ev.stopPropagation(); return; }
     const previous = this.popEl;
     super.onAnnClick(stored,ev,options);
     if (this.popEl && this.popEl !== previous && this.hasExtendSource(stored.id)) {
@@ -134,6 +186,10 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   protected cancelRegionGesture(): void {
+    this.clearLassoGesture();
+    super.cancelRegionGesture();
+  }
+  private clearLassoGesture(): void {
     this.cleanupLasso?.();
     this.cleanupLasso = null;
     this.lassoActive = false;
@@ -158,6 +214,7 @@ export class AnnotationController extends BaseAnnotationController {
 
   /** 页面回收时同时清掉覆盖层引用，保留 sidecar 中的批注。 */
   releasePage(pageNum: number): void {
+    if (this.resizingRegion?.page === pageNum || (this.lassoActive && this.lassoStart.page === pageNum)) this.cancelRegionGesture();
     const pen = this.penControllers.get(pageNum);
     pen?.destroy();
     this.penControllers.delete(pageNum);
@@ -543,6 +600,197 @@ export class AnnotationController extends BaseAnnotationController {
     sc.addEventListener("pointerdown", this.onLassoPointerDown);
   }
 
+  protected canEditRegionSelection(ann: Annotation): boolean {
+    return ann.docKind === "pdf" && this.editableSelectionAnnotation(ann.id) === ann;
+  }
+
+  protected beginRegionResize(ann: Annotation): void {
+    if (!this.canEditRegionSelection(ann)) return;
+    const shown = this.mapAnnotationForDisplay(ann);
+    const parts = annotationGeometry(shown);
+    if (annotationGeometry(ann).reduce((count, part) => count + part.rects.length, 0) !== 1) {
+      new Notice("连续合并的多块区域请使用「重新框选」替换");
+      return;
+    }
+    const part = parts.find(item => item.rects.length);
+    if (!part) return;
+    const page = part.page, rec = this.reader.getPageRecord(page), viewport = rec?.viewport;
+    const projected = this.reader.projectRect(page, part.rects[0], shown.pdfCoordinateSpace);
+    if (!rec || !viewport || !projected || rec.renderedScale !== this.reader.getScale()) return;
+    const canvas = rec.canvas.getBoundingClientRect(), layer = rec.handlesLayer.getBoundingClientRect();
+    const left = Math.max(0, projected.left), top = Math.max(0, projected.top);
+    const width = Math.min(canvas.width, projected.left + projected.width) - left;
+    const height = Math.min(canvas.height, projected.top + projected.height) - top;
+    if (!isValidRegionSize(width, height)) { new Notice("当前区域太小，请使用「重新框选」"); return; }
+    this.prepareSelectionEdit();
+    let box: CssRect = { left, top, width, height };
+    const frame = el("div", { "data-region-resize": ann.id, role: "group", "aria-label": "调整区域选区" });
+    Object.assign(frame.style, {
+      position: "absolute", border: "2px solid var(--interactive-accent, #5b6cff)", boxSizing: "border-box", pointerEvents: "none",
+    });
+    const controls = el("div");
+    Object.assign(controls.style, {
+      position: "absolute", right: "0", display: "flex", gap: "4px", padding: "3px", whiteSpace: "nowrap",
+      borderRadius: "4px", background: "var(--background-primary, #fff)", pointerEvents: "auto",
+    });
+    const close = () => this.cancelSelectionEdit();
+    for (const text of ["完成", "取消"]) {
+      const button = el("button", { type: "button", class: "ms-btn", text });
+      button.addEventListener("click", close);
+      controls.append(button);
+    }
+    const paint = (draft: CssRect) => {
+      Object.assign(frame.style, {
+        left: `${canvas.left - layer.left + draft.left}px`, top: `${canvas.top - layer.top + draft.top}px`,
+        width: `${draft.width}px`, height: `${draft.height}px`,
+      });
+      const below = canvas.height - draft.top - draft.height > 42 || draft.top < 42;
+      controls.style.top = below ? "calc(100% + 8px)" : "";
+      controls.style.bottom = below ? "" : "calc(100% + 8px)";
+    };
+    const isCurrent = () => frame.isConnected && viewport === rec.viewport && rec.renderedScale === this.reader.getScale() &&
+      Math.abs(rec.canvas.getBoundingClientRect().width - canvas.width) < 1;
+    const submit = (draft: CssRect) => {
+      if (!isCurrent() || !this.editableSelectionAnnotation(ann.id)) { close(); return; }
+      const change = Math.max(Math.abs(draft.left - box.left), Math.abs(draft.top - box.top),
+        Math.abs(draft.left + draft.width - box.left - box.width), Math.abs(draft.top + draft.height - box.top - box.height));
+      if (change >= 1 && this.applyRegionGeometryUpdate(ann.id, page, draft, "调整区域选区")) box = draft;
+      paint(box);
+    };
+    let drag: { id: number; x: number; y: number } | null = null;
+    for (const [direction, x, y, label] of regionHandles) {
+      const handle = el("button", {
+        type: "button", "data-resize-handle": direction, "aria-label": `调整${label}，使用方向键`,
+      });
+      Object.assign(handle.style, {
+        position: "absolute", left: `${x}%`, top: `${y}%`, width: "12px", height: "12px",
+        border: "2px solid #fff", borderRadius: "50%", boxSizing: "border-box", padding: "0", margin: "0",
+        minWidth: "0", minHeight: "0", background: "var(--interactive-accent, #5b6cff)", boxShadow: "none",
+        transform: "translate(-50%, -50%)", pointerEvents: "auto", touchAction: "none", userSelect: "none",
+        cursor: `${direction}-resize`,
+      });
+      handle.style.setProperty("-webkit-user-select", "none");
+      const adjust = (dx: number, dy: number) => resizeRegionBox(box, direction, dx, dy, canvas.width, canvas.height);
+      handle.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || !event.isPrimary || drag) return;
+        event.preventDefault();
+        if (!isCurrent()) { close(); return; }
+        handle.focus({ preventScroll: true });
+        handle.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      });
+      handle.addEventListener("pointermove", event => {
+        if (drag?.id !== event.pointerId) return;
+        if (!isCurrent()) { close(); return; }
+        paint(adjust(event.clientX - drag.x, event.clientY - drag.y));
+      });
+      handle.addEventListener("pointerup", event => {
+        if (drag?.id !== event.pointerId) return;
+        const draft = adjust(event.clientX - drag.x, event.clientY - drag.y);
+        drag = null;
+        submit(draft);
+      });
+      const cancelDrag = (event: PointerEvent) => {
+        if (drag?.id !== event.pointerId) return;
+        drag = null;
+        paint(box);
+      };
+      handle.addEventListener("pointercancel", cancelDrag);
+      handle.addEventListener("lostpointercapture", cancelDrag);
+      handle.addEventListener("keydown", event => {
+        if (drag || !event.key.startsWith("Arrow")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.shiftKey ? 10 : 1;
+        const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+        const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+        submit(adjust(dx, dy));
+      });
+      frame.append(handle);
+    }
+    const outside = (event: PointerEvent) => {
+      if (frame.contains(event.target as Node)) return;
+      const bounds = frame.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
+    };
+    this.resizingRegion = { annId: ann.id, page, cleanup: () => {
+      frame.remove();
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", this.onSelectionEditEscape, true);
+      window.removeEventListener("blur", close);
+    } };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", this.onSelectionEditEscape, true);
+    window.addEventListener("blur", close);
+    frame.append(controls);
+    rec.handlesLayer.append(frame);
+    paint(box);
+    frame.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  protected beginRegionReselect(ann: Annotation): void {
+    if (!this.canEditRegionSelection(ann)) return;
+    this.prepareSelectionEdit(true);
+    this.reselectingRegion = { annId: ann.id, restoreLasso: this.isLassoMode() };
+    this.setLassoCapture(true);
+    document.addEventListener("keydown", this.onSelectionEditEscape, true);
+    window.addEventListener("blur", this.cancelRegionReselect);
+    new Notice("请重新框选区域以替换原摘录；按 Esc 取消");
+  }
+
+  private cancelRegionReselect = (): void => {
+    const reselect = this.reselectingRegion;
+    if (!reselect) return;
+    this.reselectingRegion = null;
+    this.clearLassoGesture();
+    if (!reselect.restoreLasso) this.setLassoCapture(false);
+    document.removeEventListener("keydown", this.onSelectionEditEscape, true);
+    window.removeEventListener("blur", this.cancelRegionReselect);
+  };
+
+  protected cancelSelectionEdit(): void {
+    super.cancelSelectionEdit();
+    this.cancelRegionReselect();
+    this.resizingRegion?.cleanup();
+    this.resizingRegion = null;
+  }
+
+  private applyRegionGeometryUpdate(annId: string, page: number, box: CssRect, label: string): boolean {
+    const ann = this.editableSelectionAnnotation(annId), rec = this.reader.getPageRecord(page);
+    if (!ann || !this.canEditRegionSelection(ann) || !rec?.viewport || rec.renderedScale !== this.reader.getScale()) return false;
+    const canvas = rec.canvas.getBoundingClientRect();
+    const left = canvas.left + box.left, top = canvas.top + box.top;
+    const rect = clientRectToPdfRect({ ...box, left, top, right: left + box.width, bottom: top + box.height }, canvas, rec.viewport);
+    if (!rect) return false;
+    const image = this.captureRegion(page, box.left, box.top, box.width, box.height);
+    if (!image) { new Notice("无法截取新区域，请重试"); return false; }
+    const card = ann.cardId ? this.plugin.store.getCard(ann.cardId) : undefined;
+    let cardPatch = {};
+    let changedBounds = false;
+    if (card) {
+      const shown = this.mapAnnotationForDisplay(ann);
+      const first = annotationGeometry(shown).find(part => part.rects.length);
+      const oldBox = first?.page === page ? this.reader.projectRect(page, first.rects[0], shown.pdfCoordinateSpace) : null;
+      const masks = card.occlusions;
+      const remap = masks?.length && oldBox ? remapRegionMasks(masks, oldBox, box) : undefined;
+      changedBounds = remap?.changedBounds ?? !!masks?.length;
+      const replacesImage = (value?: string) => this.isSameSelectionImage(value, ann.image);
+      cardPatch = {
+        page,
+        image: !card.image || replacesImage(card.image) ? image : card.image,
+        images: card.images?.map(value => replacesImage(value) ? image : value),
+        sources: card.sources?.map(source => source.anchorAnnId === ann.id && source.docPath === ann.docPath
+          ? { ...source, page, image } : source),
+        occlusions: masks?.length ? (remap?.occlusions ?? []) : masks,
+      };
+    }
+    const applied = this.commitSelectionEdit(ann, {
+      page, rects: [rect], pdfGeometry: [{ page, rects: [rect] }], pdfCoordinateSpace: "pdf", image,
+    }, label, cardPatch);
+    if (applied) new Notice(changedBounds ? "区域选区已更新；已裁剪/移除超界图片遮盖，可撤销" : "区域选区已更新，可撤销");
+    return applied;
+  }
+
   private onLassoPointerDown = (e: PointerEvent): void => {
     if (!this.isLassoMode() || this.lassoActive || e.button !== 0 || e.isPrimary === false) return;
     const pageEl = this.findPageEl(e.clientX, e.clientY);
@@ -630,6 +878,14 @@ export class AnnotationController extends BaseAnnotationController {
     const canvas = rec.canvas.getBoundingClientRect();
     const client = this.lassoClientRect(e, pageEl.getBoundingClientRect(), canvas);
     if (!client || !isValidRegionSize(client.width, client.height, LASSO_MIN_SIZE_PX)) return;
+    if (this.reselectingRegion) {
+      const { annId } = this.reselectingRegion;
+      this.cancelRegionReselect();
+      this.applyRegionGeometryUpdate(annId, pageNum, {
+        left: client.left - canvas.left, top: client.top - canvas.top, width: client.width, height: client.height,
+      }, "重新框选区域");
+      return;
+    }
     if (this.plugin.store.settings.nestedRegionOcclusion !== false && !e.shiftKey &&
         !this.getContinuousExcerpt().active && this.addNestedRegionMask(pageNum, canvas, client)) return;
     if(this.plugin.store.settings.excerptAutoExpandRect){
@@ -1134,6 +1390,7 @@ export class AnnotationController extends BaseAnnotationController {
       if (!projected) continue;
       const { left, top, width, height } = projected;
       const div = el("div", { class: `ms-ann ms-ann-${ann.type}` });
+      if (this.reselectingTextAnnId && div.matches(textReselectMarks)) div.style.pointerEvents = "none";
       div.style.left = `${left}px`;
       div.style.top = `${top}px`;
       div.style.width = `${width}px`;
