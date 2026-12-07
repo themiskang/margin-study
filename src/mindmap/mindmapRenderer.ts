@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖脑图数据与鼠标模式、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
- * [OUTPUT]: 绘制共享主干。提供事务化分支编辑、自动排列、分支样式面板与节点选择器。
+ * [OUTPUT]: 绘制共享主干。提供事务化分支编辑、带避让的调序与自动排列、分支样式面板与节点选择器。
  * [POS]: 按鼠标模式分派画布手势。批量测量节点。图片加载后重测连线和画布。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -875,14 +875,31 @@ export class MindmapRenderer {
     this.plugin.store.libraryTransaction("移动卡片顺序", () => {
       ids.forEach((id, position) => this.plugin.store.updateNode(id, { order: position }));
       if (node.parentId && this.plugin.store.settings.mindmapAutoLayout !== false && !this.arrangeChangedTrees([node.id])) {
-        const sibling = siblings[target];
-        this.plugin.store.updateNodes([
-          { id: node.id, patch: { x: sibling.x, y: sibling.y } },
-          { id: sibling.id, patch: { x: node.x, y: node.y } },
-        ]);
+        this.swapSiblingPositionsIfClear(node, siblings[target]);
       }
     });
     this.render();
+  }
+
+  private swapSiblingPositionsIfClear(first: MindNode, second: MindNode): void {
+    const store = this.plugin.store;
+    const measured = this.getNodeBounds(first.canvasId);
+    const bounds = (node: MindNode) => measured.get(node.id) ?? estimateNodeBounds(store, node);
+    const firstTarget = { ...bounds(first), x: second.x, y: second.y };
+    const secondTarget = { ...bounds(second), x: first.x, y: first.y };
+    const occupied = store.nodes.filter(node => node.canvasId === first.canvasId && node.id !== first.id && node.id !== second.id)
+      .map(bounds);
+    const clearance = 4;
+    const fits = (target: NodeBounds, otherTarget: NodeBounds) =>
+      findFreeNodePosition(target.x, target.y, target, [...occupied, otherTarget], clearance).y === target.y;
+    if (!fits(firstTarget, secondTarget) || !fits(secondTarget, firstTarget)) {
+      new Notice("卡片顺序已更新，当前空间不足，坐标保持原位");
+      return;
+    }
+    store.updateNodes([
+      { id: first.id, patch: { x: firstTarget.x, y: firstTarget.y } },
+      { id: second.id, patch: { x: secondTarget.x, y: secondTarget.y } },
+    ]);
   }
 
   /** MN5 删除卡片树：删除选中节点及其子孙的脑图引用（保留源卡片与标注）。 */

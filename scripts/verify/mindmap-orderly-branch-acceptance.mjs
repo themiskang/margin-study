@@ -240,6 +240,42 @@ async function runCases() {
       }
       return "org/left 按 1.32 倍间距改挂，菜单上下调序同步交换视觉顺序，逐次撤销";
     }],
+    ["调序回退净空", async () => {
+      const { store, snapshot, revision, undo } = await fresh([
+        ["root", null, 60, 100, "logic"], ["tall", "root", 500, 100],
+        ["short", "root", 500, 300], ["below", null, 500, 360], ["blocker", null, 230, 100],
+      ]);
+      const sizes = document.createElement("style");
+      sizes.textContent = '#fixtures .ms-node { box-sizing: border-box; width: 120px !important; height: 40px !important; min-height: 0 !important; }'
+        + ' #fixtures .ms-node[data-id="tall"] { height: 100px !important; }';
+      host.append(sizes);
+      await frame();
+      const height = id => rect(id).height;
+      equal([rect("root").width, height("tall"), height("short")], [120, 100, 40], "实测复核场景卡片尺寸");
+      const upperLeft = ({ x, y }) => [x, y];
+      for (const [belowY, willSwap] of [[360, false], [403, false], [404, true]]) {
+        if (rect("below").y !== belowY) store.updateNode("below", { y: belowY });
+        await frame();
+        assertClear();
+        const measured = store.nodes.map(item => ({
+          ...item, ...rect(item.id), order: item.id === "short" ? 0 : item.id === "tall" ? 1 : item.order,
+        }));
+        equal(layoutTreeSubtreeGuarded(measured, "root", store.settings.layout), null, "独立卡阻挡整树重排");
+        const original = ["tall", "short"].map(id => upperLeft(rect(id)));
+        const before = snapshot(), prior = revision();
+        node("short").click();
+        tools("向上移动");
+        await frame();
+        assertClear();
+        assert(rect("below").y - rect("tall").y - height("tall") >= 4, "换位后高卡至少留出 4px");
+        equal(["tall", "short"].map(id => upperLeft(rect(id))), willSwap ? original.slice().reverse() : original,
+          "有足够净空才交换两兄弟坐标");
+        equal([store.getNode("short").order, store.getNode("tall").order], [0, 1], "落盘顺序已调整");
+        equal([upperLeft(rect("blocker")), upperLeft(rect("below"))], [[230, 100], [500, belowY]], "无关卡坐标保持");
+        await undo(before, prior);
+      }
+      return "覆盖重叠、3px 与 4px 净空，独立卡坐标保持，每种情况一步撤销";
+    }],
     ["邻树与折叠", async () => {
       const { store, canvasId, snapshot, revision, undo } = await fresh([
         ["root", null, 30, 70, "logic"], ["peer", null, 310, 70],
@@ -421,6 +457,7 @@ import { MindmapRenderer } from "__PROJECT__/src/mindmap/mindmapRenderer";
 import { BaseAnnotationController } from "__PROJECT__/src/annot/baseController";
 import { excerptMarkdownSelection } from "__PROJECT__/src/documents/markdownQuickExcerpt";
 import { computeEdgeGeometry, computeSiblingBusCoords } from "__PROJECT__/src/mindmap/edgeGeometry";
+import { layoutTreeSubtreeGuarded } from "__PROJECT__/src/mindmap/branchLayout";
 import { exportMindmapPng } from "__PROJECT__/src/export/mindmapExport";
 (${runCases.toString()})().catch(error => { window.fatal = error.stack; window.done = true; });
 `);
@@ -428,7 +465,7 @@ import { exportMindmapPng } from "__PROJECT__/src/export/mindmapExport";
     fixtureName: "../../.tmp/" + basename(temporary) + "/scenario.txt",
     prefix: "mindmap-orderly-branch", label: "FB6-01",
   });
-  assert.equal(result.results?.length, 6);
+  assert.equal(result.results?.length, 7);
   for (const { name, passed, detail } of result.results) console.log(`${passed ? "PASS" : "FAIL"} ${name} ${detail}`);
 } finally {
   if (!process.argv.includes("--keep-evidence")) await rm(temporary, { recursive: true, force: true });
