@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 编辑器、学习库事务和脑图落点。
- * [OUTPUT]: 提供原生 Markdown 入口、选区摘录和独立阅读器的工作区按钮。入图时推进锚点并整理连接分支。
+ * [OUTPUT]: 提供 Markdown 选区摘录和独立阅读器的工作区、脑图与复习按钮。入图时推进锚点并整理分支。
  * [POS]: 原生笔记保留编辑器。显式摘录把选区文字及来源路径写入当前脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -19,6 +19,12 @@ import { WORKSPACE_ICON_ID } from "../workspace/workspaceIcon";
 export const OPEN_IN_STUDY_WORKSPACE = "在学习工作区中打开";
 export const EXCERPT_MARKDOWN_SELECTION = "摘录选中内容到脑图";
 export const AUTO_EXCERPT_TO_MINDMAP = "摘录自动进脑图";
+
+export function documentExcerptCards(store: MarginStudyPlugin["store"], path: string): Card[] {
+  return store.cardsForStudySet("*").filter(card =>
+    (card.docPath === path && (card.type === "excerpt" || !!card.anchorAnnId)) ||
+    card.sources?.some(source => source.docPath === path && (card.type === "excerpt" || !!source.anchorAnnId)));
+}
 
 export function isMarkdownView(view: View | undefined): view is MarkdownView {
   return view?.getViewType?.() === "markdown";
@@ -153,20 +159,71 @@ export function syncStandaloneWorkspaceActions(
     type: "button", class: "ms-tb-btn ms-tb-text-btn", text: AUTO_EXCERPT_TO_MINDMAP,
     title: AUTO_EXCERPT_TO_MINDMAP,
   });
+  const mindmap = el("button", {
+    type: "button", class: "ms-tb-btn ms-tb-text-btn", text: "脑图",
+    title: "在学习工作区中打开脑图", "aria-label": "打开脑图",
+  });
+  const review = el("button", {
+    type: "button", class: "ms-tb-btn ms-tb-text-btn", text: "复习",
+    title: "复习当前文档摘录卡", "aria-label": "打开复习卡",
+  });
   open.addEventListener("click", () => {
     const path = getPath();
     const file = path ? plugin.app.vault.getAbstractFileByPath(path) : null;
     openFileInStudyWorkspace(plugin, file instanceof TFile ? file : null);
   });
+  mindmap.addEventListener("click", () => {
+    const path = getPath();
+    if (!path) { new Notice("请先打开文档"); return; }
+    void plugin.openDocumentMindmap(path)
+      .then(found => { if (!found) new Notice("未能定位文档摘录卡"); })
+      .catch(error => new Notice("无法打开脑图：" + String(error)));
+  });
+  review.addEventListener("click", () => {
+    const path = getPath();
+    if (!path) { new Notice("请先打开文档"); return; }
+    void reviewDocumentExcerpt(plugin, path).catch(error => new Notice("无法打开复习卡：" + String(error)));
+  });
   toggle.addEventListener("click", () => toggleAutoExcerptToMindmap(plugin));
   syncAutoExcerptButton(toggle, plugin);
   const unsubscribe = plugin.store.subscribe?.(() => syncAutoExcerptButton(toggle, plugin));
   const spacer = toolbar.querySelector(".ms-tb-spacer");
-  toolbar.insertBefore(open, spacer);
-  toolbar.insertBefore(toggle, spacer);
+  const buttons = [open, mindmap, review, toggle];
+  for (const button of buttons) toolbar.insertBefore(button, spacer);
   standaloneActions.set(toolbar, () => {
     unsubscribe?.();
-    open.remove();
-    toggle.remove();
+    for (const button of buttons) button.remove();
   });
+}
+
+async function reviewDocumentExcerpt(plugin: MarginStudyPlugin, path: string): Promise<void> {
+  const { store } = plugin;
+  const cards = documentExcerptCards(store, path);
+  if (cards.length) {
+    const { openSingleCardReview, questionsForReview, startReview } = await import("../review/reviewView");
+    const deck = store.reviewDeckForStudySet()
+      ?? store.reviewDecks.find(item => cards.some(card => item.cardIds.includes(card.id)));
+    const enrolled = deck ? cards.filter(card => deck.cardIds.includes(card.id)) : [];
+    if (deck && enrolled.length > 1) {
+      const options = { deckId: deck.id, studySetId: "*", cardIds: enrolled.map(card => card.id) };
+      await store.flush();
+      if (questionsForReview(plugin, options).length) await startReview(plugin, { ...options, presentation: "score" });
+      else {
+        const { openReviewDeckBrowser } = await import("../review/decks");
+        await openReviewDeckBrowser(plugin, deck.id, { ...options, presentation: "browse" });
+      }
+      return;
+    }
+    await openSingleCardReview(plugin, enrolled[0]?.id ?? cards[cards.length - 1].id);
+    return;
+  }
+  const notice = new Notice("当前文档还没有摘录卡片，先在页面划选文字或框选区域生成摘录", 8000);
+  const manage = el("button", { type: "button", class: "ms-excerpt-notice-locate", text: "打开卡组管理" });
+  manage.addEventListener("click", event => {
+    event.stopPropagation();
+    notice.hide();
+    void import("../review/decks").then(({ openReviewDecks }) => openReviewDecks(plugin))
+      .catch(error => new Notice("无法打开卡组管理：" + String(error)));
+  });
+  notice.noticeEl?.append(manage);
 }

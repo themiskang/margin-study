@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Store、保存反馈、卡片编辑、填空语法、删除确认和 Obsidian 宿主。
- * [OUTPUT]: 提供卡片列表、卡片详情、删除入口和来源跳转。
+ * [OUTPUT]: 提供卡片列表、详情、单卡复习、删除入口和来源跳转。
  * [POS]: 卡片列表提示已解除登记的来源。详情将修改交给 Store，并显示桌面停写反馈。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,7 @@ import { Card, CardType } from "../types";
 import { el, clear } from "../utils/dom";
 import { createModal, openTextModal, openConfirm, openImageLightbox } from "../utils/modal";
 import { isDue } from "../srs";
-import { startReview, openReviewHistory } from "../review/reviewView";
+import { startReview, openReviewHistory, openSingleCardReview } from "../review/reviewView";
 export { startReview } from "../review/reviewView";
 import { questionsForCard, questionWasWrong, validOcclusions } from "../review/questions";
 import { cardImages, imageUrl, appendSources, speakCardText, stopCardSpeech } from "../review/content";
@@ -724,7 +724,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
     occlusion.addEventListener("click", () => openOcclusionEditor(plugin, card, () => { refreshCopyMasks(); onChanged?.(); })); actions.append(occlusion);
   }
   const review = el("button", { class: "ms-btn", text: "复习此卡" });
-  review.addEventListener("click", () => startReview(plugin, { studySetId: "*", cardIds: [card.id] }));
+  review.addEventListener("click", () => { void openSingleCardReview(plugin, card.id); });
   const enroll = el("button", { class: "ms-btn", text: "加入复习", title: "保存当前内容并加入复习卡组；再次加入会立即到期。" });
   enroll.addEventListener("click", () => {
     if (!saveCard()) return;

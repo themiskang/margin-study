@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口、工作区图标和插件各视图。
- * [OUTPUT]: 注册 MarginStudy 插件、工作区图标、界面和命令。摘录落点命令调用工作区选择器。
+ * [OUTPUT]: 注册插件界面和命令。提供文档与摘录卡直达脑图的入口。
  * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,7 +11,7 @@ import { WordReaderView, VIEW_TYPE_WORD } from "./word/wordReader";
 import { DocumentReaderView, VIEW_TYPE_DOCUMENT } from "./documents/documentReader";
 import {
   AUTO_EXCERPT_TO_MINDMAP, EXCERPT_MARKDOWN_SELECTION, OPEN_IN_STUDY_WORKSPACE,
-  MarkdownQuickActions, excerptMarkdownSelection, isMarkdownView, openFileInStudyWorkspace, toggleAutoExcerptToMindmap,
+  MarkdownQuickActions, documentExcerptCards, excerptMarkdownSelection, isMarkdownView, openFileInStudyWorkspace, toggleAutoExcerptToMindmap,
 } from "./documents/markdownQuickExcerpt";
 import { openCardManager, startReview } from "./cards/cardView";
 import { SidebarView, VIEW_TYPE_SIDEBAR } from "./sidebar/sidebarView";
@@ -27,12 +27,14 @@ import { MarginStudySettingTab } from "./settings";
 import { openGlobalSearch } from "./search/globalSearch";
 import { openFeatureSearch, installFeatureSearchHotkey } from "./search/featureSearch";
 import { toggleStudyInterface } from "./workspace/scenes";
-import { ReaderLike } from "./types";
+import { ReaderLike, type MindNode } from "./types";
+import { placeConnectedExcerptNode } from "./annot/baseController";
 import * as pdfjs from "./pdf/pdfjs";
 import { applyTheme } from "./theme";
 import { todayStr } from "./srs";
 import { createModal } from "./utils/modal";
 import { el } from "./utils/dom";
+import { uid } from "./utils/id";
 import { StudyWorkspaceView, VIEW_TYPE_STUDY_WORKSPACE } from "./workspace/studyWorkspace";
 import { registerWorkspaceIcon, WORKSPACE_ICON_ID } from "./workspace/workspaceIcon";
 import { isLocalImportStagingMove, openWebImport } from "./import/webImport";
@@ -754,7 +756,7 @@ export default class MarginStudyPlugin extends Plugin {
   async openReader(file: TFile): Promise<void> { await this.openDocument(file); }
   async openWord(file: TFile): Promise<void> { await this.openDocument(file); }
 
-  async openStudyWorkspace(file?: TFile): Promise<StudyWorkspaceView> {
+  async openStudyWorkspace(file?: TFile, options: { showHome?: boolean } = {}): Promise<StudyWorkspaceView> {
     const { workspace } = this.app;
     let leaf = workspace.getLeavesOfType(VIEW_TYPE_STUDY_WORKSPACE)[0];
     if (leaf) await (leaf as WorkspaceLeaf & { loadIfDeferred?: () => Promise<void> }).loadIfDeferred?.();
@@ -774,7 +776,7 @@ export default class MarginStudyPlugin extends Plugin {
     }
     this.studyWorkspace = view;
     if (file) await view.openFile(file);
-    else view.showStudyHome();
+    else if (options.showHome !== false) view.showStudyHome();
     await workspace.revealLeaf(leaf); workspace.setActiveLeaf(leaf, { focus: true });
     return view;
   }
@@ -801,12 +803,84 @@ export default class MarginStudyPlugin extends Plugin {
     this.studyWorkspace?.refresh();
   }
 
-  /** 5.0.2：从摘录提示定位新卡——此时才打开脑图并选中。 */
   async locateCard(cardId: string): Promise<boolean> {
-    const workspace = this.studyWorkspace ?? await this.openStudyWorkspace();
-    if (!workspace.revealCardInMap(cardId)) throw new Error("当前脑图中找不到这张卡");
-    await this.app.workspace.revealLeaf(workspace.leaf);
-    this.app.workspace.setActiveLeaf(workspace.leaf, { focus: true });
+    return this.openCardInMindmap(cardId);
+  }
+
+  async openCardInMindmap(cardId: string, docPath?: string, options: { ensureNode?: boolean } = {}): Promise<boolean> {
+    const { store } = this;
+    const card = store.getCard(cardId);
+    const target = card?.groupId ? store.getCard(card.groupId) : card;
+    if (!target || target.hidden) return false;
+    const path = docPath || card?.docPath || target.docPath;
+    this.ensureMindmapCanvas(path);
+
+    const visible = store.nodes.filter(node => node.cardId === target.id && !node.hidden);
+    const assigned = visible.filter(node => store.canvases.some(canvas => canvas.id === node.canvasId));
+    const node = assigned.find(item => item.canvasId === store.activeCanvasId) ?? assigned[0];
+    if (node?.canvasId) {
+      if (node.canvasId !== store.activeCanvasId) store.setActiveCanvas(node.canvasId);
+    } else {
+      const canvasId = store.activeCanvasId!;
+      const unassigned = visible.find(item => !item.canvasId);
+      if (unassigned) {
+        store.libraryTransaction("归入摘录脑图", () => {
+          store.moveSubtrees([unassigned.id], { canvasId, offset: { x: 0, y: 0 } });
+        });
+      } else if (options.ensureNode) {
+        const anchor = this.studyWorkspace?.freeExcerptAnchor() ?? { x: 40, y: 40 };
+        const newNode: MindNode = {
+          ...anchor, id: uid("node"), parentId: null, cardId: target.id, docPath: target.docPath, canvasId,
+          title: target.title || target.front.slice(0, 60), color: target.color, image: target.image, collapsed: false,
+        };
+        store.addNode(placeConnectedExcerptNode(store, newNode, null, this.studyWorkspace?.getMindmapNodeBounds(canvasId)));
+      } else return false;
+    }
+    return this.openWorkspaceMindmap(path, target.id);
+  }
+
+  async openDocumentMindmap(docPath: string): Promise<boolean> {
+    const cards = documentExcerptCards(this.store, docPath);
+    const card = cards[cards.length - 1];
+    if (card) return this.openCardInMindmap(card.id, docPath, { ensureNode: true });
+    this.ensureMindmapCanvas(docPath);
+    const set = this.store.studySets.find(item => item.id === this.store.activeStudySetId);
+    if (set && !set.docPaths.includes(docPath)) this.store.updateStudySet(set.id, { docPaths: [...set.docPaths, docPath] });
+    return this.openWorkspaceMindmap(docPath);
+  }
+
+  private ensureMindmapCanvas(docPath: string): void {
+    const { store } = this;
+    if (!store.studySets.length) {
+      const basename = docPath.split("/").pop()?.replace(/\.[^.]+$/, "");
+      store.createStudySet(basename || "默认学习集", docPath ? [docPath] : []);
+    } else if (!store.canvases.some(canvas => canvas.id === store.activeCanvasId)) {
+      const recentCanvas = store.canvases.filter(canvas => canvas.kind !== "review")
+        .sort((left, right) => (right.lastVisitedAt ?? "").localeCompare(left.lastVisitedAt ?? ""))[0];
+      const recentSet = store.studySets.slice().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+      store.setActiveStudySet(recentCanvas?.studySetId ?? recentSet.id);
+    }
+  }
+
+  private async openWorkspaceMindmap(docPath: string, cardId?: string): Promise<boolean> {
+    let workspace: StudyWorkspaceView;
+    try {
+      workspace = await this.openStudyWorkspace(undefined, { showHome: false });
+    } catch (error) {
+      try { await this.openMindmap(); }
+      catch {
+        if (!this.sidebar) throw error;
+        this.sidebar.setTab("mindmap");
+        await this.app.workspace.revealLeaf(this.sidebar.leaf);
+      }
+      return true;
+    }
+    const file = docPath && this.app.vault.getAbstractFileByPath(docPath);
+    if (!workspace.getReader()?.getFilePath() && file instanceof TFile && this.isSupportedDocument(file)) {
+      try { await workspace.openFile(file); } catch { /* 阅读器显示来源打开失败，脑图仍可定位。 */ }
+    }
+    if (cardId) return workspace.revealCardInMap(cardId);
+    workspace.showMindmap();
     return true;
   }
 }

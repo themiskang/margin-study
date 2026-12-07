@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 163,
-  "source": "Including FB6-01 mindmap-orderly-branch, scripts/verify.mjs registers 163 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 164,
+  "source": "Including FB6-02 pdf-excerpt-to-mindmap-review, scripts/verify.mjs registers 164 public automated suites with zero private fixture dependencies."
 }

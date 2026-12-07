@@ -16,7 +16,12 @@ import { uid } from "../utils/id";
 import { nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { openCardInkComment } from "../cards/inkComment";
 export { openPractice } from "./practice";
-
+/**
+ * [INPUT]: 读取卡片、卡组及复习计划，使用问答评分和卡组浏览界面。
+ * [OUTPUT]: 提供批量复习、单卡直达、到期题查询与历史入口。
+ * [POS]: 单卡直达按需入组。批量复习继续读取现有计划。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 export function completedReviewHistory(logs: ReviewLog[], cardId?: string, scopeId?: string): ReviewLog[] {
   return logs.filter(log => !log.initialization && (!cardId || log.cardId === cardId) && log.scopeId === scopeId)
     .slice().sort((left, right) => right.reviewedAt.localeCompare(left.reviewedAt));
@@ -63,6 +68,34 @@ export async function startReview(plugin: MarginStudyPlugin, options: ReviewOpti
   const deckId = questions[0].deckId;
   if (deckId && options.presentation !== "score") { openReviewDeckBrowser(plugin, deckId, { ...options, presentation: "browse" }); return; }
   new ReviewModal(plugin, questions, options).open();
+}
+
+export async function openSingleCardReview(plugin: MarginStudyPlugin, cardId: string): Promise<boolean> {
+  const { store } = plugin;
+  try {
+    await store.flush();
+    const card = store.getCard(cardId);
+    const target = card?.groupId ? store.getCard(card.groupId) : card;
+    if (!target || target.hidden || target.groupId) {
+      new Notice("找不到可复习的卡片");
+      return false;
+    }
+    const set = store.studySets.find(item => item.id === store.activeStudySetId);
+    const deck = store.reviewDeckForStudySet()
+      ?? store.reviewDecks.find(item => item.cardIds.includes(target.id))
+      ?? (store.activeReviewDeckId ? store.getReviewDeck(store.activeReviewDeckId) : undefined)
+      ?? store.reviewDecks[0]
+      ?? store.createReviewDeck(set ? `${set.name} 复习卡组` : "默认复习卡组", set?.id);
+    if (!deck.cardIds.includes(target.id)) store.enqueueReviewInDeck([target.id], deck.id, store.activeCanvasId);
+    const options: ReviewOptions = { deckId: deck.id, studySetId: "*", cardIds: [target.id], presentation: "score" };
+    const questions = questionsForReview(plugin, options);
+    if (questions.length) new ReviewModal(plugin, questions, options).open();
+    else await openReviewDeckBrowser(plugin, deck.id, { ...options, presentation: "browse" });
+    return true;
+  } catch (error) {
+    new Notice("无法打开复习卡：" + String(error));
+    return false;
+  }
 }
 
 /** Normal review requires enrollment; wrong-question practice can ignore due times. */
@@ -244,7 +277,7 @@ class ReviewModal {
     documentButton.addEventListener("click", () => { void this.openContext(() => openReviewCardDocument(this.plugin, card)); });
     const mindmapButton = el("button", { class: "ms-btn", type: "button", text: "查看所在脑图" });
     mindmapButton.addEventListener("click", () => { void this.openContext(async () => {
-      const workspace = this.plugin.studyWorkspace ?? await this.plugin.openStudyWorkspace();
+      const workspace = this.plugin.studyWorkspace ?? await this.plugin.openStudyWorkspace(undefined, { showHome: false });
       if (!await workspace.revealReviewCardContext(card.id, question.scopeId, this.options.studySetId)) throw new Error("当前学习集没有此卡片的脑图节点");
     }); });
     context.append(documentButton, mindmapButton); stage.paper.append(context);

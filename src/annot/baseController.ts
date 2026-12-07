@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
- * [OUTPUT]: 提供选区操作、挖空制卡、摘录落点与安全分支排布。标注、卡片与分支坐标共用撤重。
+ * [OUTPUT]: 提供选区操作、挖空制卡、摘录落点与安全分支排布。标注菜单直达脑图、复习与卡片详情。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -3673,6 +3673,12 @@ export abstract class BaseAnnotationController {
       }
       const mapped=ann.cardId&&this.plugin.store.nodes.find(node=>node.cardId===ann.cardId&&node.canvasId===this.plugin.store.activeCanvasId);
       if(mapped)pop.append(mk("撤出脑图",()=>{if(this.plugin.store.removeExcerptFromMindmap(mapped.id)){this.plugin.refreshMindmap();new Notice("已撤出脑图，文档标注保留");}}));
+      Object.assign(pop.style, { flexWrap: "wrap", boxSizing: "border-box", maxWidth: "calc(100vw - 16px)" });
+      pop.append(
+        mk("在脑图中查看", () => { void this.openAnnotationInMindmap(ann); }),
+        mk("打开复习卡", () => { void this.openAnnotationReview(ann); }),
+        mk("查看卡片", () => { void this.openAnnotationCardDetail(ann); }),
+      );
     } else if (ann.type === "pen") {
       pop.append(mk("变成卡片", () => this.makeCard(ann, "excerpt")));
       if (ann.hostAnnotationId) {
@@ -3694,6 +3700,38 @@ export abstract class BaseAnnotationController {
     if (y + rect.height > window.innerHeight) y = ev.clientY - rect.height - 8;
     pop.style.left = `${Math.max(8, x)}px`;
     pop.style.top = `${Math.max(8, y)}px`;
+  }
+
+  private annotationExcerptCard(ann: Annotation): Card {
+    const existing = ann.cardId ? this.plugin.store.getCard(ann.cardId) : undefined;
+    const card = existing ?? this.makeCard(ann, "excerpt", true, false, undefined, true)?.card;
+    if (!card) throw new Error("无法生成摘录卡片");
+    return card;
+  }
+
+  private async openAnnotationInMindmap(ann: Annotation): Promise<void> {
+    try {
+      const card = this.annotationExcerptCard(ann);
+      if (!await this.plugin.openCardInMindmap(card.id, ann.docPath, { ensureNode: true })) {
+        throw new Error("当前脑图中找不到这张卡");
+      }
+    } catch (error) { new Notice("无法在脑图中查看摘录：" + String(error)); }
+  }
+
+  private async openAnnotationReview(ann: Annotation): Promise<void> {
+    try {
+      const card = this.annotationExcerptCard(ann);
+      const { openSingleCardReview } = await import("../review/reviewView");
+      await openSingleCardReview(this.plugin, card.id);
+    } catch (error) { new Notice("无法打开复习卡：" + String(error)); }
+  }
+
+  private async openAnnotationCardDetail(ann: Annotation): Promise<void> {
+    try {
+      const card = this.annotationExcerptCard(ann);
+      const { openDetail } = await import("../cards/cardView");
+      openDetail(this.plugin, card, () => { this.plugin.refreshMindmap(); this.plugin.refreshSidebar(); });
+    } catch (error) { new Notice("无法查看卡片：" + String(error)); }
   }
 
   private openAnnotationCloze(ann: Annotation): void {

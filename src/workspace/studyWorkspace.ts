@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
- * [OUTPUT]: 导出学习集工作区视图、摘录落点选择入口、锚点反馈与脑图节点实时尺寸。
+ * [OUTPUT]: 提供学习集工作区、摘录落点选择、跨画布定位与脑图节点尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -219,7 +219,8 @@ export class StudyWorkspaceView extends ItemView {
   async revealReviewCardContext(cardId: string, scopeId?: string, studySetId?: string): Promise<boolean> {
     const store = this.plugin.store;
     const setId = studySetId ?? store.activeStudySetId ?? (scopeId ? store.canvases.find(canvas => canvas.id === scopeId)?.studySetId : undefined);
-    const candidates = store.nodes.filter(node => node.cardId === cardId && node.canvasId && store.canvases.some(canvas => canvas.id === node.canvasId && (!setId || canvas.studySetId === setId)));
+    const candidates = store.nodes.filter(node => node.cardId === cardId && !node.hidden && node.canvasId
+      && store.canvases.some(canvas => canvas.id === node.canvasId && (!setId || setId === "*" || canvas.studySetId === setId)));
     const node = candidates.find(item => item.canvasId === scopeId) ?? candidates.find(item => item.canvasId === store.activeCanvasId) ?? candidates[0];
     if (!node?.canvasId || this.closed) return false;
     if (store.activeCanvasId !== node.canvasId) store.setActiveCanvas(node.canvasId);
@@ -1038,16 +1039,26 @@ export class StudyWorkspaceView extends ItemView {
   }
   /** 跟随摘录去向时的“跟着选中”定位；未选中时由调用方回退到当前画面。 */
   public isMindmapVisible(): boolean { return this.state.mindmap; }
-  /** 打开脑图并选中指定卡片（不改变阅读位置，除非卡片属于另一文档）。 */
+  public showMindmap(): void {
+    this.dismissPopup();
+    this.state.mindmap = true;
+    this.layoutChanged();
+  }
+
+  /** 打开目标卡片所在的脑图并选中节点。 */
   public revealCardInMap(cardId: string): boolean {
-    const card = this.plugin.store.getCard(cardId);
+    this.dismissPopup();
+    const { store } = this.plugin;
+    const card = store.getCard(cardId);
     if (!card) return false;
-    const node = this.plugin.store.nodes.find(item => item.cardId === cardId && item.canvasId === this.plugin.store.activeCanvasId)
-      ?? this.plugin.store.nodes.find(item => item.cardId === cardId);
+    const targetId = card.groupId ?? cardId;
+    const candidates = store.nodes.filter(node => node.cardId === targetId && !node.hidden);
+    const node = candidates.find(item => item.canvasId === store.activeCanvasId)
+      ?? candidates.find(item => item.canvasId && store.canvases.some(canvas => canvas.id === item.canvasId));
     if (!node) return false;
-    if (node.canvasId) this.plugin.store.setActiveCanvas(node.canvasId);
-    this.state.reader = true; this.state.mindmap = true; this.applyLayout(); this.drawToolbar();
-    const revealed = this.renderer?.revealCard(cardId) ?? false;
+    if (node.canvasId && node.canvasId !== store.activeCanvasId) store.setActiveCanvas(node.canvasId);
+    this.state.reader = true; this.state.mindmap = true; this.applyLayout(); this.refresh(true);
+    const revealed = this.renderer?.revealCard(targetId) ?? false;
     this.saveLayout();
     return revealed;
   }

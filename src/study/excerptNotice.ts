@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取摘录落点、脑图可见状态和新摘录节点。使用脑图选择器改挂摘录。
- * [OUTPUT]: 提供摘录定位、撤回、跟随锚点和改挂入口。
+ * [OUTPUT]: 提供脑图定位、撤回、摘录去向、复习和卡片详情。
  * [POS]: 跟着选中时保留脑图选区，由用户点击通知定位新节点。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -37,6 +37,14 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
     } else {
       workspace.revealCardInMap(cardId);
     }
+  } else if (!workspace) {
+    addButton("打开脑图", () => {
+      notice.hide();
+      const card = plugin.store.getCard(cardId);
+      void plugin.openCardInMindmap(cardId, card?.docPath, { ensureNode: true })
+        .then(found => { if (!found) new Notice("未能定位摘录卡"); })
+        .catch(error => new Notice("未能定位摘录卡：" + String(error)));
+    });
   }
   addButton("撤回", () => {
     if (!node || !plugin.store.removeExcerptFromMindmap(node.id)) {
@@ -80,13 +88,43 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
         }, { movingNodeId: moving.id });
       }).catch(error => new Notice("无法打开摘录位置：" + String(error)));
     }));
+    menu.addItem(item => item.setTitle("打开复习卡").onClick(() => {
+      notice.hide();
+      void import("../review/reviewView").then(({ openSingleCardReview }) => openSingleCardReview(plugin, cardId))
+        .catch(error => new Notice("无法打开复习卡：" + String(error)));
+    }));
+    menu.addItem(item => item.setTitle("查看卡片详情").onClick(() => {
+      notice.hide();
+      void import("../cards/cardView").then(({ openDetail }) => {
+        const card = store.getCard(cardId);
+        if (!card) { new Notice("找不到摘录卡片"); return; }
+        openDetail(plugin, card, () => { plugin.refreshMindmap(); plugin.refreshSidebar(); });
+      }).catch(error => new Notice("无法查看卡片：" + String(error)));
+    }));
     const box = button.getBoundingClientRect();
     menu.showAtPosition({ x: box.left, y: box.bottom });
   });
   addButton("摘录去向", () => {
-    const target = workspace?.containerEl.querySelector<HTMLButtonElement>('[aria-label="跟着选中"]');
-    if (target) target.click();
-    else new Notice("请先打开学习集工作区");
+    if (workspace) {
+      const target = workspace.containerEl.querySelector<HTMLButtonElement>('[aria-label="跟着选中"]');
+      if (target) target.click();
+      else workspace.chooseExcerptDestination();
+      return;
+    }
+    void openStandaloneExcerptDestination(plugin, cardId).catch(error => new Notice("无法打开摘录去向：" + String(error)));
   });
   return notice;
+}
+
+async function openStandaloneExcerptDestination(plugin: MarginStudyPlugin, cardId: string): Promise<void> {
+  const { store } = plugin;
+  const card = store.getCard(cardId);
+  if (!card) { new Notice("找不到摘录卡片"); return; }
+  if (!store.activeCanvasId) await plugin.openCardInMindmap(cardId, card.docPath, { ensureNode: true });
+  const { openExcerptNodePicker } = await import("../mindmap/mindmapRenderer");
+  openExcerptNodePicker(store, "选择脑图摘录位置", (parent, canvasId, setId) => {
+    if (!parent) return;
+    store.updateStudySet(setId, { excerptDestination: { mode: "last", canvasId, nodeId: parent.id, asChild: true } });
+    new Notice("后续摘录将跟随此位置");
+  });
 }

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖复习数据、保存反馈、卡片内容和 Obsidian 插件服务。
  * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。
- * [POS]: 连接卡组管理、卡片预览和复习流程。
+ * [POS]: 连接卡组管理与复习。显式卡片范围默认包含未到期卡。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -158,10 +158,11 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
   const studySetId = options.studySetId ?? (options.scopeId ? store.canvases.find(canvas => canvas.id === options.scopeId)?.studySetId : undefined) ?? store.activeStudySetId;
   const saved = store.studySets.find(set => set.id === studySetId)?.reviewSettings;
   const { dueOnly: savedDueOnly, ...savedFilters } = saved ?? { dueOnly: undefined };
-  let unsubscribe = () => {}, index = 0, generation = 0, closed = false, dueOnly = savedDueOnly ?? options.presentation === "browse";
+  let unsubscribe = () => {}, index = 0, generation = 0, closed = false;
+  let dueOnly = options.cardIds?.length ? false : savedDueOnly ?? options.presentation === "browse";
   let selection: ReviewOptions = { ...savedFilters, ...options, studySetId, deckId, order: options.order ?? saved?.order ?? "due", shuffleSeed: options.shuffleSeed ?? saved?.shuffleSeed ?? uid("shuffle") }, filtersOpen = false, toolsOpen = false;
   const saveSelection = () => {
-    if (!studySetId) return;
+    if (!studySetId || studySetId === "*") return;
     const settings: StudySetReviewSettings = { dueOnly, favorite: selection.favorite, tags: selection.tags, docPaths: selection.docPaths,
       colors: selection.colors, ratings: selection.ratings, order: selection.order, shuffleSeed: selection.order === "random" ? selection.shuffleSeed : undefined };
     store.setStudySetReviewSettings(studySetId, settings);
@@ -172,7 +173,7 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
     if (closed) return; const current = ++generation; speech.stop(); clear(modal);
     const dueQuestions = questionsForReview(plugin, { ...selection, presentation: "score" });
     const dueIds = new Set(dueQuestions.map(question => question.cardId));
-    const setCardIds = studySetId ? new Set(store.cardsForStudySet(studySetId).map(card => card.id)) : undefined;
+    const setCardIds = studySetId && studySetId !== "*" ? new Set(store.cardsForStudySet(studySetId).map(card => card.id)) : undefined;
     const deckCards = deck.cardIds.map(id => store.getCard(id)).filter((card): card is NonNullable<typeof card> => !!card && !card.hidden && !card.groupId && (!setCardIds || setCardIds.has(card.id)));
     const filtered = filterReviewCards(deckCards, selection), byId = new Map(filtered.map(card => [card.id, card]));
     const ordered = filterAndOrderReviewQuestions(store, filtered.flatMap(card => store.deckQuestionsForCard(card.id, deck.id)), selection);

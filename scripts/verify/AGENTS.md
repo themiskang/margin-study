@@ -4,6 +4,7 @@
 
 - `fixtures.mjs` 解析公开夹具和私有证据路径。缺失私有夹具时返回跳过标记，严格模式下报错。
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
+- `pdf-excerpt-to-mindmap-review-acceptance.mjs` 用真实 PDF 和隔离 Chromium 验证标注菜单、跨画布定位、独立阅读器入口与单卡复习。
 - `canvas-and-deck-delete-acceptance.mjs` 用内存资料库和 Chromium 验证学习集、脑图和卡组的删除入口。核对取消、引用解绑、卡片与历史保留、撤销、重做和重载。
 - `markdown-entry-and-excerpt-toggle-acceptance.mjs` 验证原生笔记入口、独立阅读器按钮显隐、活动阅读器同步和阅读偏好重载。
 - `workspace-icon-acceptance.mjs` 验证工作区 SVG 先于入口注册、重复加载结果、五处入口和 16 px 渲染。
