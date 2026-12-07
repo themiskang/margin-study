@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
+ * [INPUT]: 依赖页面菜单分组、文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
  * [OUTPUT]: 提供选区操作、挖空制卡、摘录落点与安全分支排布。标注菜单直达脑图、复习与卡片详情。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { addToolbarMenuControls, closeToolbarMenu, markReaderMenuGroup, showToolbarMenu } from "./readerMenuGroups";
 import { showExcerptNotice } from "../study/excerptNotice";
 import { estimateNodeBounds, findFreeNodePosition, NODE_VERTICAL_GAP, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
 import { branchDensityScale, branchTreeRootId, findBranchChildPosition, layoutTreeSubtreeGuarded } from "../mindmap/branchLayout";
@@ -1151,12 +1152,14 @@ export abstract class BaseAnnotationController {
           this.plugin.store.setEffectiveSceneSettings({colors});sw.dataset.color=input.value;sw.style.background=input.value;sw.setAttribute("aria-label","标注颜色 "+input.value);close();
         });modal.append(input,ok);
       });
+      markReaderMenuGroup("media", sw);
       container.append(sw);
     }
-    container.append(el("span", { class: "ms-tb-sep" }));
+    container.append(el("span", { class: "ms-tb-sep", "data-ms-menu-group": "media" }));
     this.documentNotebooks?.close();
     this.documentNotebooks = new DocumentNotebookControls({ state: () => this.getDocumentNotebooks(), select: (id) => this.selectDocumentNotebook(id),
       create: (name) => this.createDocumentNotebook(name), overlay: (id) => this.setDocumentNotebookOverlay(id), rename: (id, name) => this.renameDocumentNotebook(id, name), remove: (id) => this.deleteDocumentNotebook(id) });
+    markReaderMenuGroup("study", this.documentNotebooks.element);
     container.append(this.documentNotebooks.element);
 
     if (hasMic()) {
@@ -1164,6 +1167,7 @@ export abstract class BaseAnnotationController {
       mic.textContent = "🎙";
       mic.addEventListener("click", () => this.toggleVoice());
       this.micBtn = mic;
+      markReaderMenuGroup("media", mic);
       container.append(mic);
     }
     {
@@ -1174,15 +1178,17 @@ export abstract class BaseAnnotationController {
       pen.addEventListener("dblclick", () => { if (!this.penMode) this.selectPenTool("draw"); this.openHandwritingSettings(pen); });
       this.penBtn = pen;
       this.penEditButtons.set("draw", pen);
+      markReaderMenuGroup("writing", pen);
       container.append(pen);
     }
     for (const [tool, glyph, label] of [["highlight", "▰", "手写荧光笔"], ["erase", "⌫", "手写橡皮：删除整笔"], ["select", "⌁", "手写套索：移动或删除笔画"]] as const) {
       const button = el("button", { class: "ms-tb-btn", title: label, "aria-label": label, text: glyph }) as HTMLButtonElement;
-      button.addEventListener("click", () => this.selectPenTool(tool)); this.penEditButtons.set(tool, button); container.append(button);
+      button.addEventListener("click", () => this.selectPenTool(tool)); this.penEditButtons.set(tool, button); markReaderMenuGroup("writing", button); container.append(button);
     }
     this.penUndoButton = el("button", { class: "ms-tb-btn", title: "撤销手写修改", "aria-label": "撤销手写修改", text: "↶" });
     this.penRedoButton = el("button", { class: "ms-tb-btn", title: "重做手写修改", "aria-label": "重做手写修改", text: "↷" });
     this.penUndoButton.addEventListener("click", () => this.undoPenChange()); this.penRedoButton.addEventListener("click", () => this.redoPenChange());
+    markReaderMenuGroup("writing", this.penUndoButton, this.penRedoButton);
     container.append(this.penUndoButton, this.penRedoButton); this.syncPenButtons();
     this.inkLayers?.close();
     this.inkLayers = new InkLayerControls({ state: () => this.getInkLayers(), select: (id) => this.selectInkLayer(id), overlay: (id) => this.setInkOverlay(id),
@@ -1193,6 +1199,7 @@ export abstract class BaseAnnotationController {
       updatePreset: (id, patch) => this.updateHandwritingPreset(id, patch), movePreset: (id, offset) => this.moveHandwritingPreset(id, offset), deletePreset: (id) => this.deleteHandwritingPreset(id),
       copyPreset: id => this.copyHandwritingPreset(id),
       syncPreference: () => this.getHandwritingSyncPreference(), syncAvailable: () => this.handwritingSyncAvailable, setSyncPreference: enabled => this.setHandwritingSyncPreference(enabled), vanishPen: () => this.vanishPen, setVanishPen: enabled => this.setVanishPen(enabled) });
+    markReaderMenuGroup("writing", this.inkLayers.element);
     container.append(this.inkLayers.element);
     const textOverlay = el("button", { class: "ms-tb-btn", text: "T", title: "文字批注", "aria-label": "文字批注" });
     textOverlay.addEventListener("click", () => this.beginTextAnnotation());
@@ -1205,6 +1212,7 @@ export abstract class BaseAnnotationController {
     this.overlayUndoButton.addEventListener("click", () => this.undoOverlayChange()); this.overlayRedoButton.addEventListener("click", () => this.redoOverlayChange());
     const media=el("button",{class:"ms-tb-btn",text:"♫","aria-label":"添加音视频",title:"添加音视频"}),mediaInput=el("input",{type:"file",accept:"audio/*,video/*","aria-label":"选择音视频文件"});mediaInput.hidden=true;
     media.addEventListener("click",()=>mediaInput.click());mediaInput.addEventListener("change",()=>{const file=mediaInput.files?.[0];mediaInput.value="";if(file)this.insertMediaAnnotation(file);});
+    markReaderMenuGroup("media", media, textOverlay, imageOverlay, this.overlayUndoButton, this.overlayRedoButton);
     container.append(media,mediaInput);
     container.append(textOverlay, imageOverlay, this.overlayImageInput, this.overlayUndoButton, this.overlayRedoButton); this.syncOverlayButtons();
     const lasso = el("button", { class: "ms-tb-btn ms-tb-lasso", title: "区域摘录：拖拽截图", "aria-label": "区域摘录：拖拽截图" }) as HTMLButtonElement;
@@ -1213,7 +1221,8 @@ export abstract class BaseAnnotationController {
     this.lassoBtn = lasso;
     container.append(lasso);
     const assistive=el("button",{class:"ms-tb-btn ms-tb-text-btn",text:"辅助识别摘录","aria-label":"辅助识别摘录",title:"辅助识别摘录（原有一键摘录）"});assistive.addEventListener("click",()=>this.toggleLegacyAssistive());container.append(assistive);
-    container.append(el("span", { class: "ms-tb-hint", text: "选中文本后浮现工具" }));
+    markReaderMenuGroup("study", assistive);
+    container.append(el("span", { class: "ms-tb-hint", text: "选中文本后浮现工具", "data-ms-menu-group": "study" }));
   }
 
   private syncSwatches(container: HTMLElement): void {
@@ -3623,6 +3632,8 @@ export abstract class BaseAnnotationController {
     this.recallHintEl = null;
   }
   // ===== 点击标注（两控制器完全相同） =====
+  private annotationMoreAnchor?: HTMLButtonElement;
+
   protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     ev.stopPropagation();
     if (this.isNotebookReference(ann)) return;
@@ -3693,6 +3704,17 @@ export abstract class BaseAnnotationController {
     pop.append(mk("删除", () => this.deleteAnn(ann)));
     document.body.append(pop);
     this.popEl = pop;
+    if (this.plugin.store.settings.pageMenuLayout === "compact" && ann.type !== "voice" && ann.type !== "pen") {
+      // PDF 阅读器在父方法返回后追加留白。先收齐原按钮，再测量浮窗。
+      queueMicrotask(() => {
+        if (this.popEl !== pop) return;
+        this.compactAnnotationMenu(pop);
+        this.placeAnnotationMenu(pop, ev);
+      });
+    } else this.placeAnnotationMenu(pop, ev);
+  }
+
+  private placeAnnotationMenu(pop: HTMLElement, ev: MouseEvent): void {
     const rect = pop.getBoundingClientRect();
     let x = ev.clientX + 8;
     let y = ev.clientY + 8;
@@ -3700,6 +3722,30 @@ export abstract class BaseAnnotationController {
     if (y + rect.height > window.innerHeight) y = ev.clientY - rect.height - 8;
     pop.style.left = `${Math.max(8, x)}px`;
     pop.style.top = `${Math.max(8, y)}px`;
+  }
+
+  private compactAnnotationMenu(pop: HTMLElement): void {
+    const buttons = new Map(Array.from(pop.querySelectorAll("button"), button => [button.textContent, button]));
+    const primary = ["在脑图中查看", "打开复习卡", "填空卡", buttons.has("编辑批注") ? "编辑批注" : "加批注", "删除"];
+    const groups = [
+      ["卡片与摘录", ["摘录卡", "评论卡", "闪卡", "摘录到…", "查看卡片"]],
+      ["编辑与选区", ["切换整卡遮挡", "调整选区", "重新框选", "重选范围"]],
+      ["脑图与留白", ["加入脑图", "撤出脑图", "留白"]],
+    ] as const;
+    const more = el("button", { type: "button", text: "更多 ▾", "aria-haspopup": "menu", "aria-expanded": "false" });
+    more.addEventListener("click", () => {
+      showToolbarMenu(more, menu => {
+        for (const [label, names] of groups) {
+          const actions = names.flatMap(name => buttons.get(name) ?? []);
+          if (!actions.length) continue;
+          menu.addItem(item => item.setTitle(label).setIsLabel(true));
+          addToolbarMenuControls(menu, actions);
+        }
+      });
+      this.removePop();
+      this.annotationMoreAnchor = more;
+    });
+    pop.replaceChildren(...primary.flatMap(label => buttons.get(label) ?? []), more);
   }
 
   private annotationExcerptCard(ann: Annotation): Card {
@@ -4125,6 +4171,10 @@ export abstract class BaseAnnotationController {
   }
 
   protected removePop(): void {
+    if (this.annotationMoreAnchor) {
+      closeToolbarMenu(this.annotationMoreAnchor);
+      this.annotationMoreAnchor = undefined;
+    }
     this.activePopSelection = null;
     this.closeCompetingMenuListener?.();this.closeCompetingMenuListener=null;
     this.closeSelectionPop?.();

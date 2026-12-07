@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 编辑器、学习库事务和脑图落点。
+ * [INPUT]: 依赖 Obsidian 编辑器、学习库事务、脑图落点和阅读器菜单分组。
  * [OUTPUT]: 提供 Markdown 选区摘录和独立阅读器的工作区、脑图与复习按钮。入图时推进锚点并整理分支。
  * [POS]: 原生笔记保留编辑器。显式摘录把选区文字及来源路径写入当前脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { markReaderMenuGroup } from "../annot/readerMenuGroups";
 import { Notice, TFile } from "obsidian";
 import type { MarkdownView, View } from "obsidian";
 import type MarginStudyPlugin from "../main";
@@ -185,6 +186,7 @@ export function syncStandaloneWorkspaceActions(
     void reviewDocumentExcerpt(plugin, path).catch(error => new Notice("无法打开复习卡：" + String(error)));
   });
   toggle.addEventListener("click", () => toggleAutoExcerptToMindmap(plugin));
+  markReaderMenuGroup("study", toggle);
   syncAutoExcerptButton(toggle, plugin);
   const unsubscribe = plugin.store.subscribe?.(() => syncAutoExcerptButton(toggle, plugin));
   const spacer = toolbar.querySelector(".ms-tb-spacer");

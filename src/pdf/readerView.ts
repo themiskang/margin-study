@@ -1,9 +1,10 @@
 /**
- * [INPUT]: PDF.js、文本列顺序、PDF 大纲、Store 偏好、批注与留白控制器、独立阅读器的工作区入口。
+ * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、批注与留白控制器。
  * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
  * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout, readerMenuAnchor } from "../annot/readerMenuGroups";
 import { pdfImageRegions } from "./imageRegions";
 import { orderTextColumns } from "./textColumns";
 import { syncStandaloneWorkspaceActions } from "../documents/markdownQuickExcerpt";
@@ -253,6 +254,7 @@ export class ReaderView extends ItemView {
   private notebook: NotebookMetadata | null = null;
   private notebookTools: HTMLElement | null = null;
   private workspaceChrome = false;
+  private stopMenuLayoutSync?: () => void;
   private extendNotes = new ExtendNotes(this);
   private pinchPointers = new Map<number, { x: number; y: number }>();
   private pinchState: {
@@ -318,8 +320,9 @@ export class ReaderView extends ItemView {
   }
   private toggleExtendPopover(): void {
     if (this.closeExtendPopover) { this.closeExtendPopover(); return; }
-    const anchor = this.extendBtn, path = this.loadedPath, notebook = this.getDocumentNotebookId();
-    if (!anchor || !path || !this.getPdfPageEdits()) return;
+    const control = this.extendBtn, path = this.loadedPath, notebook = this.getDocumentNotebookId();
+    if (!control || !path || !this.getPdfPageEdits()) return;
+    const anchor = readerMenuAnchor(control);
     const current = () => !this.destroyed && this.loadedPath === path && this.getDocumentNotebookId() === notebook && !!this.getPdfPageEdits();
     const popover = el("div", { class: "ms-reader-extend-popover", role: "dialog", "aria-label": "留白设置", "data-ms-reader-extend-popover": "" });
     const title = el("div", { class: "ms-reader-extend-title", text: "留白 / 页边设置" });
@@ -386,7 +389,7 @@ export class ReaderView extends ItemView {
       closed = true;
       this.closeExtendPopover = null;
       this.syncExtendPopover = null;
-      anchor.setAttribute("aria-expanded", "false");
+      control.setAttribute("aria-expanded", "false");
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", place);
@@ -394,7 +397,7 @@ export class ReaderView extends ItemView {
     };
     this.closeExtendPopover = close;
     this.syncExtendPopover = sync;
-    anchor.setAttribute("aria-expanded", "true");
+    control.setAttribute("aria-expanded", "true");
     sync();
     place();
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -412,12 +415,13 @@ export class ReaderView extends ItemView {
       .setDisabled(!path).onClick(() => {
         if (path && path === this.loadedPath) this.setHandwritingOnTop(!this.getHandwritingOnTop());
       }));
-    const bounds = anchor.getBoundingClientRect();
+    const bounds = readerMenuAnchor(anchor).getBoundingClientRect();
     menu.showAtPosition({ x: bounds.left, y: bounds.bottom });
   }
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
     const root = this.containerEl.children[1] as HTMLElement | undefined;
     root?.classList.toggle("ms-reader-native-chrome", enabled);
     if (this.tocButton) this.tocButton.hidden = enabled;
@@ -452,7 +456,7 @@ export class ReaderView extends ItemView {
   getHandwritingColor(): string { return this.annController.getInkColor(); }
   getHandwritingMode(): HandwritingMode { return this.annController.getHandwritingMode(); }
   getActiveHandwritingPreset(): HandwritingPresetId { return this.annController.getActiveHandwritingPreset(); }
-  refreshSceneSettings(): void { this.annController.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.annController.buildToolbar(tools); }
+  refreshSceneSettings(): void { this.annController.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.annController.buildToolbar(tools); this.refreshMenuLayout(); }
   getHandwritingPreset(): HandwritingPresetSpec { return this.annController.getHandwritingPreset(); }
   openHandwritingPresets(anchor?: HTMLElement): void { this.annController.openHandwritingPresets(anchor); }
   setActiveHandwritingPreset(preset: HandwritingPresetId): void { this.annController.setActiveHandwritingPreset(preset); }
@@ -1065,6 +1069,8 @@ export class ReaderView extends ItemView {
     this.scrollEl.addEventListener("focusin", () => { this.plugin.activeReader = this; }, { signal });
 
     this.buildToolbar();
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = subscribeReaderToolbarLayout(this.plugin.store, () => this.refreshMenuLayout());
 
     this.observer = new IntersectionObserver(
       (entries) => {
@@ -1151,6 +1157,9 @@ export class ReaderView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = undefined;
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, false);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.abortNavListeners();
     window.removeEventListener("marginstudy-reading-layout", this.onGlobalReadingLayout);
@@ -1199,6 +1208,22 @@ export class ReaderView extends ItemView {
   }
 
   // ===== 工具栏 =====
+  private refreshMenuLayout(): void {
+    const wasCompact = this.toolbarEl?.hasAttribute("data-ms-compact-toolbar");
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, !this.workspaceChrome);
+    if (wasCompact !== this.toolbarEl?.hasAttribute("data-ms-compact-toolbar")) this.closeExtendPopover?.();
+    if (this.searchBoxEl) {
+      const host = this.searchHost();
+      this.searchBoxEl.classList.toggle("ms-native-reader-search", host !== this.toolbarEl);
+      if (this.searchBoxEl.parentElement !== host) host.append(this.searchBoxEl);
+    }
+  }
+
+  private searchHost(): Element {
+    return this.workspaceChrome || this.toolbarEl.hasAttribute("data-ms-compact-toolbar")
+      ? this.containerEl.children[1] : this.toolbarEl;
+  }
+
   private buildToolbar(): void {
     clear(this.toolbarEl);
     const btn = (icon: string, title: string, cb: () => void) => {
@@ -1267,6 +1292,10 @@ export class ReaderView extends ItemView {
     const annTools = el("div", { class: "ms-tb-ann" });
     this.annController.buildToolbar(annTools);
 
+    markReaderMenuGroup("view", this.historyBackEl, this.historyForwardEl, display,
+      this.layoutSelect, this.continuousSelect, thumbBtn, prevBm, nextBm, compareBtn, recallBtn, this.recallScopeEl);
+    markReaderMenuGroup("study", this.extendBtn, searchBtn, scanBtn, reorganizeBtn, this.speech!.element);
+
     this.toolbarEl.append(
       prev,
       this.pageInfoEl,
@@ -1299,6 +1328,7 @@ export class ReaderView extends ItemView {
       annTools
     );
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
   }
 
   private setTocOpen(open: boolean): void {
@@ -1371,7 +1401,7 @@ export class ReaderView extends ItemView {
       }
       return;
     }
-    const box = el("div", { class: "ms-search-box" + (this.workspaceChrome ? " ms-native-reader-search" : "") });
+    const box = el("div", { class: "ms-search-box" + (this.searchHost() !== this.toolbarEl ? " ms-native-reader-search" : "") });
     const input = el("input", {
       class: "ms-tb-page ms-search-input",
       type: "text",
@@ -1398,7 +1428,7 @@ export class ReaderView extends ItemView {
     const close = el("button", { class: "ms-tb-btn", title: "关闭文档搜索", "aria-label": "关闭文档搜索" });
     setIcon(close, "x"); close.addEventListener("click", () => this.toggleSearch());
     box.append(input, prev, next, count, close);
-    (this.workspaceChrome ? this.containerEl.children[1] : this.toolbarEl).append(box);
+    this.searchHost().append(box);
     this.searchBoxEl = box;
     this.searchInputEl = input;
     this.searchCountEl = count;

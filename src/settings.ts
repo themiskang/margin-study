@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置。脑图分支和连线设置即时刷新已打开的脑图。
+ * [POS]: 按用途呈现插件设置。同步页面菜单设置，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -14,6 +14,7 @@ import { syncReaderSwipeGuards } from "./utils/swipeGuard";
 
 export class MarginStudySettingTab extends PluginSettingTab {
   plugin: MarginStudyPlugin;
+  private stopPageMenuSync?: () => void;
 
   constructor(app: App, plugin: MarginStudyPlugin) {
     super(app, plugin);
@@ -21,10 +22,69 @@ export class MarginStudySettingTab extends PluginSettingTab {
     setInkPredictionReader(() => this.plugin.store.settings.inkPrediction ?? Platform.isMobile);
   }
 
+  hide(): void {
+    this.stopPageMenuSync?.();
+    this.stopPageMenuSync = undefined;
+  }
+
   display(): void {
+    this.hide();
     const { containerEl } = this;
     containerEl.empty();
     const s = this.plugin.store.settings;
+
+    const heading = (text: string) => {
+      if (typeof containerEl.createEl === "function") {
+        containerEl.createEl("h3", { cls: "ms-settings-heading", text });
+      } else if (typeof containerEl.append === "function" && typeof document !== "undefined") {
+        containerEl.append(el("h3", { class: "ms-settings-heading", text }));
+      }
+    };
+
+    heading("界面与页面菜单");
+
+    const store = this.plugin.store;
+    let syncLayout = () => {};
+    let syncHandwriting = () => {};
+    let syncWorkspace = () => {};
+
+    new Setting(containerEl)
+      .setName("页面菜单布局")
+      .setDesc("精简归类将阅读器工具和标注浮窗中的次要操作收入菜单。")
+      .addDropdown(dropdown => {
+        dropdown.addOption("standard", "标准").addOption("compact", "精简归类");
+        syncLayout = () => { dropdown.setValue(store.settings.pageMenuLayout ?? "standard"); };
+        dropdown.onChange(value => {
+          store.settings.pageMenuLayout = value === "compact" ? "compact" : "standard";
+          store.save("workspaceMeta");
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("精简模式下保留阅读器手写工具栏")
+      .setDesc("在精简归类中直接显示手写画笔、橡皮、撤销和图层。")
+      .addToggle(toggle => {
+        syncHandwriting = () => { toggle.setValue(store.settings.showReaderHandwritingGroup === true); };
+        toggle.onChange(value => {
+          store.settings.showReaderHandwritingGroup = value;
+          store.save("workspaceMeta");
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("工作区传统界面单行顶栏")
+      .setDesc("保留脑图和常用摘录工具，将第二排的其他操作收入工具菜单。")
+      .addToggle(toggle => {
+        syncWorkspace = () => { toggle.setValue(store.settings.compactWorkspaceBar === true); };
+        toggle.onChange(value => {
+          store.settings.compactWorkspaceBar = value;
+          store.save("workspaceMeta");
+        });
+      });
+
+    const syncPageMenu = () => { syncLayout(); syncHandwriting(); syncWorkspace(); };
+    syncPageMenu();
+    this.stopPageMenuSync = store.subscribe?.(syncPageMenu);
 
     new Setting(containerEl)
       .setName("隐藏宿主标签栏")
@@ -38,106 +98,45 @@ export class MarginStudySettingTab extends PluginSettingTab {
       }));
 
     new Setting(containerEl)
-      .setName("手写笔迹预测")
-      .setDesc("根据手写速度预测一帧笔迹，松笔后只保留真实笔迹。")
-      .addToggle(toggle => toggle.setValue(s.inkPrediction ?? Platform.isMobile).onChange(value => {
-        s.inkPrediction = value;
-        this.plugin.store.save();
-      }));
-
-    if (Platform.isMobile) {
-      new Setting(containerEl)
-        .setName("移动端降低 PDF 分辨率")
-        .setDesc("降低页面渲染负担；切换后重新打开 PDF 生效。")
-        .addToggle(toggle => toggle.setValue(s.mobileLowRes !== false).onChange(value => {
-          s.mobileLowRes = value;
-          this.plugin.store.save();
-        }));
-    }
-
-    if (!Platform.isMobile) {
-      const state = this.plugin.localCli?.getState();
-      new Setting(containerEl)
-        .setName("本地 CLI 连接")
-        .setDesc("仅允许本机 127.0.0.1 访问。默认关闭；插件重载后需重新启用。")
-        .addToggle(toggle => toggle.setValue(state?.enabled ?? false).onChange(async enabled => {
-          toggle.setDisabled(true);
-          try {
-            if (enabled) await this.plugin.enableLocalCli();
-            else await this.plugin.localCli?.stop();
-          } catch { new Notice("本地连接未能启动或停止，请检查本机端口权限。"); }
-          this.display();
-        }));
-      new Setting(containerEl)
-        .setName("本地连接状态")
-        .setDesc(state?.enabled ? `已启用：127.0.0.1:${state.port}` : "已关闭，无监听端口");
-      const token = new Setting(containerEl)
-        .setName("本地令牌")
-        .setDesc(state?.token ?? "启用后显示；请勿分享给不信任的程序。");
-      if (state?.token) {
-        token.descEl.style.userSelect = "text";
-        token.addButton(button => button.setButtonText("复制").onClick(() => {
-          void navigator.clipboard.writeText(state.token!).then(() => new Notice("本地令牌已复制。"), () => new Notice("复制失败，请手动选择令牌。"));
-        }));
-        token.addButton(button => button.setButtonText("重新生成").onClick(() => {
-          try { this.plugin.localCli?.rotateToken(); this.display(); }
-          catch { new Notice("请先启用本地连接。"); }
-        }));
-      }
-      new Setting(containerEl)
-        .setName("允许本地写入")
-        .setDesc("仅对当前服务会话生效。打开后，本机持有令牌的程序可以整理卡片；每次命令可撤销。")
-        .addToggle(toggle => toggle.setValue(state?.allowWrites ?? false).setDisabled(!state?.enabled).onChange(enabled => {
-          try { this.plugin.localCli?.setWriteEnabled(enabled); }
-          catch { new Notice("请先启用本地连接。"); }
-          this.display();
-        }));
-    }
-
-    new Setting(containerEl)
-      .setName("标注颜色")
-      .setDesc("每行一个十六进制颜色，例如 #ffd54f")
-      .addTextArea((tb) => {
-        tb.setValue(s.colors.join("\n"));
-        tb.inputEl.rows = 4;
-        tb.onChange((v) => {
-          const cols = v.split("\n").map((x) => x.trim()).filter(Boolean);
-          if (cols.length) {
-            s.colors = cols;
-            if (!s.colors.includes(s.defaultColor)) s.defaultColor = s.colors[0];
-            this.plugin.store.save();
-          }
-        });
-      });
-
-    new Setting(containerEl)
-      .setName("默认标注颜色")
+      .setName("界面主题")
+      .setDesc("亮色 / 暗色 / 跟随系统。立即生效。")
       .addDropdown((dd) => {
-        s.colors.forEach((c) => dd.addOption(c, c));
-        dd.setValue(s.defaultColor);
+        dd.addOption("light", "亮色");
+        dd.addOption("dark", "暗色");
+        dd.addOption("auto", "跟随系统");
+        dd.setValue(s.theme);
         dd.onChange((v) => {
-          s.defaultColor = v;
+          s.theme = v as ThemeMode;
           this.plugin.store.save();
+          applyTheme(this.plugin);
         });
       });
-
-    if (typeof containerEl.createEl === "function") {
-      containerEl.createEl("h3", { cls: "ms-settings-heading", text: "阅读" });
-    } else if (typeof containerEl.append === "function" && typeof document !== "undefined") {
-      containerEl.append(el("h3", { class: "ms-settings-heading", text: "阅读" }));
-    }
 
     new Setting(containerEl)
-      .setName("阅读区禁止左右滑动开侧栏")
-      .setDesc("只在 MarginStudy 阅读器内生效，不影响上下翻页、不影响双指缩放。")
+      .setName("主题色")
+      .setDesc("插件主色（按钮、高亮、强调）。立即生效。")
+      .addDropdown((dd) => {
+        for (const a of ACCENTS) dd.addOption(a.id, a.name);
+        dd.setValue(s.accent);
+        dd.onChange((v) => {
+          s.accent = v;
+          this.plugin.store.save();
+          applyTheme(this.plugin);
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("默认沉浸模式")
+      .setDesc("打开思维导图时自动进入沉浸模式（隐藏干扰元素）")
       .addToggle((tg) => {
-        tg.setValue(s.blockSidebarSwipe !== false);
+        tg.setValue(s.immersive);
         tg.onChange((v) => {
-          s.blockSidebarSwipe = v;
-          syncReaderSwipeGuards(v);
+          s.immersive = v;
           this.plugin.store.save();
         });
       });
+
+    heading("阅读与文档");
 
     new Setting(containerEl)
       .setName("默认缩放")
@@ -165,88 +164,71 @@ export class MarginStudySettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName("默认分支样式")
-      .setDesc("新建/打开思维导图时采用的分支布局（阅读器内可随时切换）")
-      .addDropdown((dd) => {
-        for (const st of BRANCH_STYLES) dd.addOption(st.id, st.name);
-        dd.setValue(s.layout);
-        dd.onChange((v) => {
-          s.layout = v;
-          this.plugin.store.save("workspaceMeta");
-          this.plugin.refreshMindmap();
-        });
-      });
-
-    new Setting(containerEl)
-      .setName("默认连线形态")
-      .setDesc("未设置画布连线形态时，使用此形态绘制父子连线")
-      .addDropdown(dd => {
-        const options = { auto: "自动（按样式）", curve: "圆润曲线", elbow: "圆角折线", straight: "直线" } as const;
-        for (const [value, label] of Object.entries(options)) dd.addOption(value, label);
-        dd.setValue(s.defaultBranchConnector ?? "auto").onChange(value => {
-          s.defaultBranchConnector = value as keyof typeof options;
-          this.plugin.store.save("workspaceMeta");
-          this.plugin.refreshMindmap();
-        });
-      });
-
-    new Setting(containerEl)
-      .setName("自动整理脑图分支")
-      .setDesc("新建、摘录或调整层级后，自动排列受影响的分支")
-      .addToggle(tg => tg.setValue(s.mindmapAutoLayout !== false).onChange(value => {
-        s.mindmapAutoLayout = value;
-        this.plugin.store.save("workspaceMeta");
-        this.plugin.refreshMindmap();
-      }));
-
-    new Setting(containerEl)
-      .setName("默认沉浸模式")
-      .setDesc("打开思维导图时自动进入沉浸模式（隐藏干扰元素）")
+      .setName("阅读区禁止左右滑动开侧栏")
+      .setDesc("只在 MarginStudy 阅读器内生效，不影响上下翻页、不影响双指缩放。")
       .addToggle((tg) => {
-        tg.setValue(s.immersive);
+        tg.setValue(s.blockSidebarSwipe !== false);
         tg.onChange((v) => {
-          s.immersive = v;
+          s.blockSidebarSwipe = v;
+          syncReaderSwipeGuards(v);
           this.plugin.store.save();
         });
       });
 
     new Setting(containerEl)
-      .setName("脑图鼠标操作模式")
-      .addDropdown((dd) => {
-        dd.addOption("trackpad", "触控板优先（默认：左键移画布 · Ctrl/Cmd+滚轮缩放）");
-        dd.addOption("mouse", "桌面鼠标模式（左键框选 · 中键/右键拖拽移画布 · 滚轮缩放）");
-        dd.setValue(s.mindmapMouseMode === "mouse" ? "mouse" : "trackpad");
-        dd.onChange((value) => {
-          s.mindmapMouseMode = value === "mouse" ? "mouse" : "trackpad";
-          this.plugin.store.save("workspaceMeta");
+      .setName("用 MarginStudy 替代原生阅读器")
+      .setDesc(
+        "开启后，PDF、Word、EPUB 和 HTML 在原标签页中使用 MarginStudy 打开，并显示学习侧栏。Markdown 仍按 Obsidian 原有方式打开，可从右键菜单进入 MarginStudy。关闭后，新打开的文件使用原有阅读器。"
+      )
+      .addToggle((tg) => {
+        tg.setValue(s.replaceNativeReader);
+        tg.onChange((v) => {
+          s.replaceNativeReader = v;
+          this.plugin.store.save();
+          new Notice(
+            v
+              ? "已启用：新打开的文档将使用 MarginStudy 阅读器"
+              : "已关闭：新打开的文件将使用原有阅读器；当前阅读标签页可继续使用"
+          );
+        });
+      });
+
+    if (Platform.isMobile) {
+      new Setting(containerEl)
+        .setName("移动端降低 PDF 分辨率")
+        .setDesc("降低页面渲染负担；切换后重新打开 PDF 生效。")
+        .addToggle(toggle => toggle.setValue(s.mobileLowRes !== false).onChange(value => {
+          s.mobileLowRes = value;
+          this.plugin.store.save();
+        }));
+    }
+
+    heading("摘录、标注与卡片");
+
+    new Setting(containerEl)
+      .setName("标注颜色")
+      .setDesc("每行一个十六进制颜色，例如 #ffd54f")
+      .addTextArea((tb) => {
+        tb.setValue(s.colors.join("\n"));
+        tb.inputEl.rows = 4;
+        tb.onChange((v) => {
+          const cols = v.split("\n").map((x) => x.trim()).filter(Boolean);
+          if (cols.length) {
+            s.colors = cols;
+            if (!s.colors.includes(s.defaultColor)) s.defaultColor = s.colors[0];
+            this.plugin.store.save();
+          }
         });
       });
 
     new Setting(containerEl)
-      .setName("界面主题")
-      .setDesc("亮色 / 暗色 / 跟随系统。立即生效。")
+      .setName("默认标注颜色")
       .addDropdown((dd) => {
-        dd.addOption("light", "亮色");
-        dd.addOption("dark", "暗色");
-        dd.addOption("auto", "跟随系统");
-        dd.setValue(s.theme);
+        s.colors.forEach((c) => dd.addOption(c, c));
+        dd.setValue(s.defaultColor);
         dd.onChange((v) => {
-          s.theme = v as ThemeMode;
+          s.defaultColor = v;
           this.plugin.store.save();
-          applyTheme(this.plugin);
-        });
-      });
-
-    new Setting(containerEl)
-      .setName("主题色")
-      .setDesc("插件主色（按钮、高亮、强调）。立即生效。")
-      .addDropdown((dd) => {
-        for (const a of ACCENTS) dd.addOption(a.id, a.name);
-        dd.setValue(s.accent);
-        dd.onChange((v) => {
-          s.accent = v;
-          this.plugin.store.save();
-          applyTheme(this.plugin);
         });
       });
 
@@ -392,6 +374,65 @@ export class MarginStudySettingTab extends PluginSettingTab {
         });
       });
 
+    heading("思维导图与手写");
+
+    new Setting(containerEl)
+      .setName("默认分支样式")
+      .setDesc("新建/打开思维导图时采用的分支布局（阅读器内可随时切换）")
+      .addDropdown((dd) => {
+        for (const st of BRANCH_STYLES) dd.addOption(st.id, st.name);
+        dd.setValue(s.layout);
+        dd.onChange((v) => {
+          s.layout = v;
+          this.plugin.store.save("workspaceMeta");
+          this.plugin.refreshMindmap();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("默认连线形态")
+      .setDesc("未设置画布连线形态时，使用此形态绘制父子连线")
+      .addDropdown(dd => {
+        const options = { auto: "自动（按样式）", curve: "圆润曲线", elbow: "圆角折线", straight: "直线" } as const;
+        for (const [value, label] of Object.entries(options)) dd.addOption(value, label);
+        dd.setValue(s.defaultBranchConnector ?? "auto").onChange(value => {
+          s.defaultBranchConnector = value as keyof typeof options;
+          this.plugin.store.save("workspaceMeta");
+          this.plugin.refreshMindmap();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("自动整理脑图分支")
+      .setDesc("新建、摘录或调整层级后，自动排列受影响的分支")
+      .addToggle(tg => tg.setValue(s.mindmapAutoLayout !== false).onChange(value => {
+        s.mindmapAutoLayout = value;
+        this.plugin.store.save("workspaceMeta");
+        this.plugin.refreshMindmap();
+      }));
+
+    new Setting(containerEl)
+      .setName("脑图鼠标操作模式")
+      .addDropdown((dd) => {
+        dd.addOption("trackpad", "触控板优先（默认：左键移画布 · Ctrl/Cmd+滚轮缩放）");
+        dd.addOption("mouse", "桌面鼠标模式（左键框选 · 中键/右键拖拽移画布 · 滚轮缩放）");
+        dd.setValue(s.mindmapMouseMode === "mouse" ? "mouse" : "trackpad");
+        dd.onChange((value) => {
+          s.mindmapMouseMode = value === "mouse" ? "mouse" : "trackpad";
+          this.plugin.store.save("workspaceMeta");
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("手写笔迹预测")
+      .setDesc("根据手写速度预测一帧笔迹，松笔后只保留真实笔迹。")
+      .addToggle(toggle => toggle.setValue(s.inkPrediction ?? Platform.isMobile).onChange(value => {
+        s.inkPrediction = value;
+        this.plugin.store.save();
+      }));
+
+    heading("数据、备份与本地连接");
+
     new Setting(containerEl)
       .setName("每日自动备份")
       .setDesc("启用后，插件加载时若当天还没有备份，自动把数据备份到 vault 的 MarginStudyBackups/ 目录。")
@@ -403,23 +444,44 @@ export class MarginStudySettingTab extends PluginSettingTab {
         });
       });
 
-    new Setting(containerEl)
-      .setName("用 MarginStudy 替代原生阅读器")
-      .setDesc(
-        "开启后，PDF、Word、EPUB 和 HTML 在原标签页中使用 MarginStudy 打开，并显示学习侧栏。Markdown 仍按 Obsidian 原有方式打开，可从右键菜单进入 MarginStudy。关闭后，新打开的文件使用原有阅读器。"
-      )
-      .addToggle((tg) => {
-        tg.setValue(s.replaceNativeReader);
-        tg.onChange((v) => {
-          s.replaceNativeReader = v;
-          this.plugin.store.save();
-          new Notice(
-            v
-              ? "已启用：新打开的文档将使用 MarginStudy 阅读器"
-              : "已关闭：新打开的文件将使用原有阅读器；当前阅读标签页可继续使用"
-          );
-        });
-      });
+    if (!Platform.isMobile) {
+      const state = this.plugin.localCli?.getState();
+      new Setting(containerEl)
+        .setName("本地 CLI 连接")
+        .setDesc("仅允许本机 127.0.0.1 访问。默认关闭；插件重载后需重新启用。")
+        .addToggle(toggle => toggle.setValue(state?.enabled ?? false).onChange(async enabled => {
+          toggle.setDisabled(true);
+          try {
+            if (enabled) await this.plugin.enableLocalCli();
+            else await this.plugin.localCli?.stop();
+          } catch { new Notice("本地连接未能启动或停止，请检查本机端口权限。"); }
+          this.display();
+        }));
+      new Setting(containerEl)
+        .setName("本地连接状态")
+        .setDesc(state?.enabled ? `已启用：127.0.0.1:${state.port}` : "已关闭，无监听端口");
+      const token = new Setting(containerEl)
+        .setName("本地令牌")
+        .setDesc(state?.token ?? "启用后显示；请勿分享给不信任的程序。");
+      if (state?.token) {
+        token.descEl.style.userSelect = "text";
+        token.addButton(button => button.setButtonText("复制").onClick(() => {
+          void navigator.clipboard.writeText(state.token!).then(() => new Notice("本地令牌已复制。"), () => new Notice("复制失败，请手动选择令牌。"));
+        }));
+        token.addButton(button => button.setButtonText("重新生成").onClick(() => {
+          try { this.plugin.localCli?.rotateToken(); this.display(); }
+          catch { new Notice("请先启用本地连接。"); }
+        }));
+      }
+      new Setting(containerEl)
+        .setName("允许本地写入")
+        .setDesc("仅对当前服务会话生效。打开后，本机持有令牌的程序可以整理卡片；每次命令可撤销。")
+        .addToggle(toggle => toggle.setValue(state?.allowWrites ?? false).setDisabled(!state?.enabled).onChange(enabled => {
+          try { this.plugin.localCli?.setWriteEnabled(enabled); }
+          catch { new Notice("请先启用本地连接。"); }
+          this.display();
+        }));
+    }
 
     new Setting(containerEl)
       .setName("停用持久化（仅诊断用）")

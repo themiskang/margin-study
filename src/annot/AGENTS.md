@@ -1,0 +1,25 @@
+# src/annot/
+
+> L2 | Parent [AGENTS.md](../../AGENTS.md)
+
+- `baseController.ts` 将阅读器选区、笔迹和覆层写入文档标注。标注浮窗复用原动作生成精简菜单。
+- `contextActions.ts` 从当前选区和场景配置生成摘录动作。
+- `documentNotebooks.ts` 提供文档笔记本选择与管理入口。
+- `handwritingPresets.ts` 为阅读器和画布解析手写笔预设。
+- `inkLayers.ts` 显示手写图层及预设，并调用所属阅读器更新状态。
+- `inlineTextEditor.ts` 将覆层文字编辑与原文命中分离。
+- `overlay.ts` 渲染文字、图像和媒体覆层。
+- `pen.ts` 维护笔迹采样与渲染。
+- `penGeometry.ts` 提供笔迹路径与命中几何。
+- `penInput.ts` 将指针事件转为笔迹输入。
+- `readerMenuGroups.ts` 按 Store 偏好收拢阅读器工具。菜单转发到底层按钮和选择框，嵌入工作区的阅读器保留工具节点供代理调用。
+- `recognizeInk.ts` 串联笔迹识别与转写入口。
+- `selectionGuard.ts` 约束阅读器原生选区的边界与恢复。
+- `textFonts.ts` 维护覆层文字可用字体。
+- `textRuns.ts` 转换覆层文字与富文本片段。
+- `perf1-acceptance.mjs` 验收标注渲染性能。
+- `perf8-acceptance.mjs` 验收标注交互性能。
+- `perf12-acceptance.mjs` 验收笔迹与标注性能。
+- `README.md` 记录标注模块边界与验证入口。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md

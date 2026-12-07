@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供项目数据类型、画布外观、全局连线与自动排列设置、摘录落点和文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、页面菜单设置、画布外观、摘录落点和文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -439,6 +439,9 @@ export type MindmapMouseMode = "trackpad" | "mouse";
 export interface MarginStudySettings {
   diagnosticNoPersist: boolean;
   hideHostTabBar?: boolean;
+  pageMenuLayout?: "standard" | "compact";
+  showReaderHandwritingGroup?: boolean;
+  compactWorkspaceBar?: boolean;
   fixedViewPosition?: { x: number; y: number };
   studyHomeCategory?: string;
   studyHomeSort?: "name" | "recent";
@@ -509,6 +512,9 @@ export interface MarginStudySettings {
 export const DEFAULT_SETTINGS: MarginStudySettings = {
   diagnosticNoPersist: false,
   hideHostTabBar: false,
+  pageMenuLayout: "standard",
+  showReaderHandwritingGroup: false,
+  compactWorkspaceBar: false,
   colors: ["#ffd54f", "#ff8a80", "#80cbc4", "#9fa8da", "#ce93d8", "#a5d6a7"],
   defaultColor: "#ffd54f",
   scale: 1.4,

@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 提供学习集工作区、摘录落点选择、跨画布定位与脑图节点尺寸。
  * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { addToolbarMenuControls, closeToolbarMenu, showToolbarMenu, togglePageMenuLayout } from "../annot/readerMenuGroups";
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
 import { saveFeedback } from "../model/saveFeedback";
 import { setNativeIcon } from "./nativeIcons";
@@ -443,8 +444,13 @@ export class StudyWorkspaceView extends ItemView {
       const signature=JSON.stringify(this.plugin.store.getLibraryHistoryState());
       if(signature!==this.libraryHistorySignature){this.libraryHistorySignature=signature;this.historyScope="library";}
       this.syncHistoryButtons();
-      if (!change) this.syncAutomaticTextExcerpt();
-      if (!change) this.scheduleRefresh();
+      if (!change) {
+        this.syncPageMenuPreferences?.();
+        if (!this.toolbar.classList.contains("has-scene-header")
+          && !!this.compactWorkspaceTools !== this.prefersCompactWorkspaceBar()) this.drawToolbar();
+        this.syncAutomaticTextExcerpt();
+        this.scheduleRefresh();
+      }
     }));
     this.registerEvent(this.app.vault.on("create", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
     this.registerEvent(this.app.vault.on("delete", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
@@ -472,6 +478,7 @@ export class StudyWorkspaceView extends ItemView {
     if (initial instanceof TFile && supported(initial)) await this.openFile(initial);
   }
   async onClose(): Promise<void> {
+    if (this.compactWorkspaceTools) closeToolbarMenu(this.compactWorkspaceTools);
     this.cleanHandleDispose?.(); this.cleanHandleDispose = null; this.cleanHandleEl = null;
     this.bottomPressDisposers.splice(0).forEach(dispose=>dispose());
     this.bottomOverflow?.dispose(); this.bottomOverflow = null;
@@ -912,14 +919,24 @@ export class StudyWorkspaceView extends ItemView {
     }
     this.syncHistoryButtons();this.scheduleRefresh();
   }
+  private compactWorkspaceTools?: HTMLButtonElement;
+  private syncPageMenuPreferences?: () => void;
+
   private drawToolbar(): void {
     this.root.dataset.readerTool=this.readerTool;
     const store = this.plugin.store;
+    if (this.compactWorkspaceTools) {
+      closeToolbarMenu(this.compactWorkspaceTools);
+      this.compactWorkspaceTools = undefined;
+    }
     this.toolbar.replaceChildren();
     const activeSet=store.studySets.find(set=>set.id===store.activeStudySetId);
     const selection=activeSet?store.getStudyScene(activeSet.id):undefined;
     const template=selection?store.getSceneTemplates().find(item=>item.id===selection.templateId):undefined;
     const sceneHeader=selection?.interfaceMode==="scenes";
+    const compactBar = !sceneHeader && this.prefersCompactWorkspaceBar();
+    this.toolbar.style.minHeight = compactBar ? "34px" : "";
+    this.toolbar.style.paddingBlock = compactBar ? "0" : "";
     this.toolbar.classList.toggle("has-scene-header",sceneHeader);
     this.root.classList.toggle("has-scene-header",sceneHeader);
     this.root.dataset.statusBar = sceneHeader ? (template?.statusBar ?? "full") : "full";
@@ -1005,7 +1022,7 @@ export class StudyWorkspaceView extends ItemView {
         tool("file-search","文档内搜索",()=>this.openReaderSearch()),
         tool("scan-text","识别当前扫描页",()=>{if(this.reader instanceof ReaderView)void this.reader.recognizeCurrentPage();else new Notice("请先打开 PDF 文档");}),
         tool("book-marked","文档目录与书签",()=>this.toggleDocumentNavigation(),this.state.documentNavigation),
-        tool("more-vertical","文档与工作区设置",()=>this.openLayoutMenu())
+        tool("more-vertical","文档与工作区设置",()=>this.openLayoutMenu(this.compactWorkspaceTools))
       );
       const side=el("div",{class:"ms-native-side-tools"});
       const auxiliary = this.activeAuxiliary;
@@ -1016,9 +1033,39 @@ export class StudyWorkspaceView extends ItemView {
       side.append(tool("sparkles","AI 学习助手",()=>this.openAuxiliary("ai"),auxiliary==="ai"));
       if(auxiliary!=="none")side.append(tool("globe","研究浏览器",()=>this.openAuxiliary("research"),auxiliary==="research"));
       side.append(tool("ellipsis","学习集更多设置",()=>this.openStudyMore()));
-      const controlsId=uid("workspace-tools");
-      const controls=el("div",{class:"ms-workspace-toolbar-controls",id:controlsId});controls.append(main,side);
-      this.toolbar.append(controls);
+      if (compactBar) {
+        const core = [map, ...main.querySelectorAll<HTMLButtonElement>('[data-reader-tool]:not([data-reader-tool="extend"])')];
+        const readerTools = Array.from(main.querySelectorAll("button")).filter(button =>
+          !core.includes(button) && button.getAttribute("aria-label") !== "学习集与文档");
+        const workspaceTools = Array.from(side.querySelectorAll("button"));
+        const tools = this.compactWorkspaceTools = el("button", {
+          type: "button", class: "ms-native-text-tool", text: "工具 ▾",
+          "aria-haspopup": "menu", "aria-expanded": "false",
+        });
+        tools.style.flexShrink = "0";
+        tools.addEventListener("click", () => {
+          showToolbarMenu(tools, menu => {
+            menu.addItem(item => item.setTitle("阅读与摘录").setIsLabel(true));
+            addToolbarMenuControls(menu, readerTools);
+            menu.addItem(item => item.setTitle("手写设置").setDisabled(!this.reader).onClick(() => {
+              menu.hide();
+              this.reader?.openHandwritingSettings(pen);
+            }));
+            menu.addItem(item => item.setTitle("学习集").setIsLabel(true));
+            addToolbarMenuControls(menu, workspaceTools);
+          });
+        });
+        main.replaceChildren(...core, tools);
+        Object.assign(main.style, { flex: "none", padding: "0", gap: "2px" });
+        topRow.style.gap = "4px";
+        topRow.style.overflowX = "auto";
+        topRow.style.scrollbarWidth = "none";
+        topRow.insertBefore(main, context);
+      } else {
+        const controlsId=uid("workspace-tools");
+        const controls=el("div",{class:"ms-workspace-toolbar-controls",id:controlsId});controls.append(main,side);
+        this.toolbar.append(controls);
+      }
     }
     this.syncHistoryButtons();
     this.drawBottomCapsule();
@@ -1030,12 +1077,17 @@ export class StudyWorkspaceView extends ItemView {
     context.toggleAttribute("data-overflow-left", scrollLeft > 0.5);
     context.toggleAttribute("data-overflow-right", scrollWidth - clientWidth - scrollLeft > 0.5);
   }
+  private prefersCompactWorkspaceBar(): boolean {
+    const { settings } = this.plugin.store;
+    return settings.compactWorkspaceBar === true || settings.pageMenuLayout === "compact";
+  }
+
   private currentToolbarSignature():string {
     const store=this.plugin.store;
     const activeSet = store.studySets.find(set => set.id === store.activeStudySetId);
     const destinationFeedback = activeSet?.excerptDestination?.mode === "parent" || activeSet?.excerptDestination?.mode === "last"
       ? this.excerptDestinationFeedback(activeSet) : "";
-    return JSON.stringify([store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),destinationFeedback,store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
+    return JSON.stringify([store.settings.pageMenuLayout ?? "standard",store.settings.compactWorkspaceBar === true,store.activeStudySetId,store.activeCanvasId,store.studySets.map(set=>[set.id,set.name,set.excerptDestination]),destinationFeedback,store.getStudyScene(store.activeStudySetId??""),store.canvases.map(canvas=>[canvas.id,canvas.name]),this.libraryVisible,this.state.reader,this.state.mindmap,this.activeAuxiliary,this.state.linkMode,this.state.bottomMode,this.state.bottomCollapsed,this.getReadingTheme(),this.readerTool,this.reader?.getFilePath(),this.reader?.getBlockSelectionMode(),this.historyScope,this.handwritingPresets(),this.reader?.getActiveHandwritingPreset?.()]);
   }
   /** 跟随摘录去向时的“跟着选中”定位；未选中时由调用方回退到当前画面。 */
   public isMindmapVisible(): boolean { return this.state.mindmap; }
@@ -2254,6 +2306,7 @@ export class StudyWorkspaceView extends ItemView {
     if(reader&&state)void reader.setState(state).catch(error=>{if(!this.closed&&this.reader===reader)new Notice("恢复阅读位置失败："+String(error));});
   }
   private dismissPopup(): void {
+    this.syncPageMenuPreferences = undefined;
     const hadBottomAnchored = this.popup?.dataset.bottomAnchored === "true";
     this.popup?.remove();
     this.popup = null;
@@ -3126,6 +3179,20 @@ export class StudyWorkspaceView extends ItemView {
       row(this.focusedStage ? "退出沉浸模式" : "专注工作区", this.focusedStage ? "minimize" : "scan-line", () => this.toggleFocus(), false);
       row("学习集更多设置…", "ellipsis", () => this.openStudyMore(), false);
     }
+    list.append(el("div", { class: "ms-document-more-divider", role: "separator" }));
+    const store = this.plugin.store;
+    const compactLabel = "精简页面菜单";
+    const compactRow = el("label", { class: "ms-reading-preference-row" });
+    const compact = el("input", { type: "checkbox", "aria-label": compactLabel });
+    const syncCompact = () => { compact.checked = store.settings.pageMenuLayout === "compact"; };
+    compact.addEventListener("change", () => {
+      if (current()) togglePageMenuLayout(store);
+    });
+    compactRow.append(el("span", { text: compactLabel }), compact);
+    list.append(compactRow);
+    syncCompact();
+    checks.push(syncCompact);
+    this.syncPageMenuPreferences = syncChecks;
     this.anchorDocumentPopup(pane, 320, anchor);
   }
   private getReadingTheme(): ReadingTheme {
@@ -3180,6 +3247,7 @@ export class StudyWorkspaceView extends ItemView {
     const content = el("section",{class:"ms-reading-theme-preferences","aria-label":"界面主题"});
     const categories: HTMLButtonElement[]=[];
     const show=(name:string)=>{
+      this.syncPageMenuPreferences = undefined;
       content.replaceChildren();content.setAttribute("aria-label",name==="UI Theme"?"界面主题":name);head.lastElementChild!.textContent=name==="UI Theme"?"界面主题":name;
       categories.forEach(button=>button.setAttribute("aria-pressed",String(button.textContent===(name==="UI Theme"?"界面主题":name))));
       const heading=(text:string)=>content.append(el("h3",{text}));
@@ -3200,6 +3268,38 @@ export class StudyWorkspaceView extends ItemView {
         size.addEventListener("change",()=>{const value=Number(size.value);if(!Number.isInteger(value)||value<12||value>32){size.value=String(this.plugin.store.settings.cardBaseFontSize??16);return;}this.plugin.store.settings.cardBaseFontSize=value;this.plugin.store.save();});sizeRow.append(el("span",{text:"基础字号"}),size);content.append(sizeRow);
       }else if(name==="Margin"){
         heading("Footnotes & Links");toggle("Show footnotes & links on margin","showFootnotesLinksOnMargin");toggle("Hide margin numbers on document","hideMarginNumbers");heading("Turning Pages");toggle("Tap Page Edges to Turn Pages (Legacy)","tapPageEdges");
+      }else if(name==="页面菜单"){
+        const { store } = this.plugin;
+        const layoutLabel = "页面菜单布局";
+        const layoutRow = el("label", { class: "ms-reading-preference-row" });
+        const layout = el("select", { "aria-label": layoutLabel });
+        layout.append(el("option", { value: "standard", text: "标准" }), el("option", { value: "compact", text: "精简归类" }));
+        layoutRow.append(el("span", { text: layoutLabel }), layout);
+        layout.addEventListener("change", () => {
+          store.settings.pageMenuLayout = layout.value === "compact" ? "compact" : "standard";
+          store.save("workspaceMeta");
+        });
+        content.append(layoutRow);
+        const toggles = [
+          ["精简模式下保留阅读器手写工具栏", "showReaderHandwritingGroup"],
+          ["工作区传统界面单行顶栏", "compactWorkspaceBar"],
+        ] as const;
+        const checks = toggles.map(([label, key]) => {
+          const row = el("label", { class: "ms-reading-preference-row" });
+          const input = el("input", { type: "checkbox", "aria-label": label });
+          input.addEventListener("change", () => {
+            store.settings[key] = input.checked;
+            store.save("workspaceMeta");
+          });
+          row.append(el("span", { text: label }), input);
+          content.append(row);
+          return () => { input.checked = store.settings[key] === true; };
+        });
+        this.syncPageMenuPreferences = () => {
+          layout.value = store.settings.pageMenuLayout ?? "standard";
+          checks.forEach(sync => sync());
+        };
+        this.syncPageMenuPreferences();
       }else if(name==="OCR"){
         heading("OCR");toggle("Selection Correction","ocrSelectionCorrection");toggle("Apple OCR Engine","appleOcrEngine");
         const clear=el("button",{text:"清除 OCR 缓存","aria-label":"清除 OCR 缓存"});clear.addEventListener("click",()=>{clearOcrBuffer(this.app);if(this.reader instanceof ReaderView)this.reader.refreshOcr(true);new Notice("已清除 OCR 缓存");});content.append(clear);
@@ -3232,8 +3332,8 @@ export class StudyWorkspaceView extends ItemView {
       }
     };
     sidebar.append(el("h3",{text:"界面样式"}));
-    for(const name of ["Card Style","UI Theme","Handwriting","Keyboard","OCR","Margin","Excerpt"]){if(name==="OCR")sidebar.append(el("h3",{text:"阅读与摘录"}));const label=name==="UI Theme"?"界面主题":name;const button=el("button",{text:label,"aria-label":label});button.addEventListener("click",()=>show(name));categories.push(button);sidebar.append(button);}
-    show(["Card Style","UI Theme","Handwriting","Keyboard","OCR","Margin","Excerpt"].includes(initialCategory) ? initialCategory : "UI Theme");
+    for(const name of ["Card Style","UI Theme","页面菜单","Handwriting","Keyboard","OCR","Margin","Excerpt"]){if(name==="OCR")sidebar.append(el("h3",{text:"阅读与摘录"}));const label=name==="UI Theme"?"界面主题":name;const button=el("button",{text:label,"aria-label":label});button.addEventListener("click",()=>show(name));categories.push(button);sidebar.append(button);}
+    show(["Card Style","UI Theme","页面菜单","Handwriting","Keyboard","OCR","Margin","Excerpt"].includes(initialCategory) ? initialCategory : "UI Theme");
     body.append(sidebar,content);pane.append(head,body);
   }
   private anchorDocumentPopup(pane: HTMLElement, preferredWidth = 320, triggerEl?: HTMLElement): void {

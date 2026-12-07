@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 平台、插件命令、设置页和界面组件。
  * [OUTPUT]: 提供功能索引、搜索、执行、设置定位和搜索面板。
- * [POS]: 连接本地功能搜索与插件命令及设置入口。
+ * [POS]: 连接本地功能搜索与插件命令及设置入口。页面菜单偏好通过设置原名定位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -84,6 +84,9 @@ export const FEATURE_INDEX: FeatureEntry[] = [
     setting("settings.local-cli-token", "本地令牌", "复制或重新生成本地连接令牌", ["本地令牌", "token"]),
     setting("settings.local-cli-write", "允许本地写入", "允许本机持令牌的程序整理卡片", ["本地写入", "整理"]),
   ] : []),
+  setting("settings.page-menu-layout", "页面菜单布局", "在标准和精简归类之间切换", ["精简菜单", "菜单归类", "pageMenuLayout"]),
+  setting("settings.show-reader-handwriting-group", "精简模式下保留阅读器手写工具栏", "在精简阅读器中直接显示手写工具", ["保留手写", "手写工具栏", "showReaderHandwritingGroup"]),
+  setting("settings.compact-workspace-bar", "工作区传统界面单行顶栏", "将传统工作区的顶栏收为单行", ["单行顶栏", "传统界面", "compactWorkspaceBar"]),
   setting("settings.hide-host-tab-bar", "隐藏宿主标签栏", "学习工作区激活时隐藏 Obsidian 标签栏与左侧功能区", ["宿主标签", "标签栏", "左侧功能区", "hideHostTabBar"]),
   setting("settings.ink-prediction", "手写笔迹预测", "根据手写速度预测一帧笔迹，松笔后只保留真实笔迹", ["手写预测", "笔迹预测", "ink prediction", "handwriting prediction", "inkPrediction"]),
   setting("settings.colors", "标注颜色", "编辑可选的标注颜色列表", ["标注颜色", "颜色", "colors"]),

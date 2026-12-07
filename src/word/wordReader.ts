@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 文件、Word 批注控制器、阅读位置跟踪器和独立阅读器的工作区入口。打开 DOCX 时加载原生 OOXML 转换器。
+ * [INPUT]: 依赖 Obsidian 文件、Word 批注、阅读位置跟踪和共享页面菜单。打开 DOCX 时加载原生 OOXML 转换器。
  * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout } from "../annot/readerMenuGroups";
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { HandwritingPresetId, HandwritingPresetSpec, ReaderContentsEntry } from "../types";
@@ -33,6 +34,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
   private recallScopeEl: HTMLButtonElement | null = null;
   private speech: ReadingSpeechControls | null = null;
   private workspaceChrome = false;
+  private stopMenuLayoutSync?: () => void;
   private reading = new ReadingPositionTracker();
   private saveTimer: number | null = null;
   private disposeSwipeGuard: (() => void) | null = null;
@@ -55,6 +57,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
     (this.containerEl.children[1] as HTMLElement | undefined)?.classList.toggle("ms-reader-native-chrome", enabled);
   }
   openHandwritingSettings(anchor?: HTMLElement): void { this.ann.openHandwritingSettings(anchor); }
@@ -76,7 +79,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
   setRecallSetting(key: import("../types").RecallOptionKey, on: boolean): void { this.ann.setRecallSetting(key, on); }
   getHandwritingMode(): HandwritingMode { return this.ann.getHandwritingMode(); }
   getActiveHandwritingPreset(): HandwritingPresetId { return this.ann.getActiveHandwritingPreset(); }
-  refreshSceneSettings(): void { this.ann.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.ann.buildToolbar(tools); }
+  refreshSceneSettings(): void { this.ann.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.ann.buildToolbar(tools); this.refreshMenuLayout(); }
   getHandwritingPreset(): HandwritingPresetSpec { return this.ann.getHandwritingPreset(); }
   openHandwritingPresets(anchor?: HTMLElement): void { this.ann.openHandwritingPresets(anchor); }
   setActiveHandwritingPreset(preset: HandwritingPresetId): void { this.ann.setActiveHandwritingPreset(preset); }
@@ -165,11 +168,16 @@ export class WordReaderView extends ItemView implements HtmlReader {
     this.speech = new ReadingSpeechControls({ owner: `word-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.bodyEl, documentSource: () => documentSpeechSections(this.bodyEl), ready: () => !!this.loadedPath });
     this.buildToolbar();
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = subscribeReaderToolbarLayout(this.plugin.store, () => this.refreshMenuLayout());
 
     if (this.filePath) await this.loadFileByPath(this.filePath);
   }
 
   async onClose(): Promise<void> {
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = undefined;
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, false);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.speech?.dispose(); this.speech = null;
     this.destroyed = true;
@@ -184,6 +192,10 @@ export class WordReaderView extends ItemView implements HtmlReader {
     this.loadedPath = null;
     if (this.plugin.activeReader === this) this.plugin.activeReader = null;
     await this.ann.destroy();
+  }
+
+  private refreshMenuLayout(): void {
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, !this.workspaceChrome);
   }
 
   private buildToolbar(): void {
@@ -203,8 +215,13 @@ export class WordReaderView extends ItemView implements HtmlReader {
     const spacer = el("div", { class: "ms-tb-spacer" });
     const annTools = el("div", { class: "ms-tb-ann" });
     this.ann.buildToolbar(annTools);
-    this.toolbarEl.append(reload, btn("undo-2", "返回上次阅读位置", () => this.ann.goBack()), btn("redo-2", "前进到下一阅读位置", () => this.ann.goForward()), compareBtn, recallBtn, this.recallScopeEl, this.speech!.element, spacer, annTools);
+    const back = btn("undo-2", "返回上次阅读位置", () => this.ann.goBack());
+    const forward = btn("redo-2", "前进到下一阅读位置", () => this.ann.goForward());
+    markReaderMenuGroup("view", back, forward, compareBtn, recallBtn, this.recallScopeEl);
+    markReaderMenuGroup("study", reload, this.speech!.element);
+    this.toolbarEl.append(reload, back, forward, compareBtn, recallBtn, this.recallScopeEl, this.speech!.element, spacer, annTools);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
   }
 
   /** 忆模式（对齐 MN4「沉浸·忆」）：模糊全部高亮，点击揭示，主动回忆后再看答案 */

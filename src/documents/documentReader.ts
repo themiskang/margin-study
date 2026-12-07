@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 文档、静态内容解析、HTML 批注、阅读位置跟踪器与独立阅读器的工作区入口。
+ * [INPUT]: 依赖 Obsidian 文档、静态内容解析、HTML 批注、阅读位置跟踪和共享页面菜单。
  * [OUTPUT]: 导出通用文档阅读器及视图类型。
  * [POS]: 挂载 HTML、EPUB 和 Markdown。独立阅读器提供学习工作区与摘录入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout } from "../annot/readerMenuGroups";
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { HandwritingPresetId, HandwritingPresetSpec, ReaderContentsEntry } from "../types";
@@ -49,6 +50,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   private recallScopeEl: HTMLButtonElement | null = null;
   private speech: ReadingSpeechControls | null = null;
   private workspaceChrome = false;
+  private stopMenuLayoutSync?: () => void;
   private disposeSwipeGuard: (() => void) | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: MarginStudyPlugin) { super(leaf); this.plugin = plugin; }
@@ -70,6 +72,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
     (this.containerEl.children[1] as HTMLElement | undefined)?.classList.toggle("ms-reader-native-chrome", enabled);
   }
   openHandwritingSettings(anchor?: HTMLElement): void { this.ann.openHandwritingSettings(anchor); }
@@ -91,7 +94,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   setRecallSetting(key: import("../types").RecallOptionKey, on: boolean): void { this.ann.setRecallSetting(key, on); }
   getHandwritingMode(): HandwritingMode { return this.ann.getHandwritingMode(); }
   getActiveHandwritingPreset(): HandwritingPresetId { return this.ann.getActiveHandwritingPreset(); }
-  refreshSceneSettings(): void { this.ann.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.ann.buildToolbar(tools); }
+  refreshSceneSettings(): void { this.ann.refreshSceneSettings();const tools=this.toolbarEl?.querySelector<HTMLElement>(".ms-tb-ann");if(tools)this.ann.buildToolbar(tools); this.refreshMenuLayout(); }
   getHandwritingPreset(): HandwritingPresetSpec { return this.ann.getHandwritingPreset(); }
   openHandwritingPresets(anchor?: HTMLElement): void { this.ann.openHandwritingPresets(anchor); }
   setActiveHandwritingPreset(preset: HandwritingPresetId): void { this.ann.setActiveHandwritingPreset(preset); }
@@ -173,6 +176,8 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     this.speech = new ReadingSpeechControls({ owner: `document-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.bodyEl, documentSource: () => documentSpeechSections(this.bodyEl), ready: () => !!this.loadedPath });
     this.buildToolbar();
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = subscribeReaderToolbarLayout(this.plugin.store, () => this.refreshMenuLayout());
     this.scrollEl.addEventListener("pointerdown", this.activate);
     this.scrollEl.addEventListener("focusin", this.activate);
     this.scrollEl.addEventListener("scroll", this.onScroll, { passive: true });
@@ -185,6 +190,9 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   }
   private activate = () => { this.plugin.activeReader = this; };
   async onClose(): Promise<void> {
+    this.stopMenuLayoutSync?.();
+    this.stopMenuLayoutSync = undefined;
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, false);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), false);
     this.speech?.dispose(); this.speech = null;
     this.destroyed = true; this.loadRevision++; this.loadAbort?.abort();
@@ -205,10 +213,16 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     finally { this.content?.dispose(); this.content = null; this.loadedPath = null; }
   }
 
+  private refreshMenuLayout(): void {
+    applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, !this.workspaceChrome);
+  }
+
   private buildToolbar(): void {
-    const button = (icon: string, title: string, action: () => void) => {
+    const button = (icon: string, title: string, action: () => void, group?: "view" | "study") => {
       const node = el("button", { class: "ms-tb-btn", title, "aria-label": title });
-      setIcon(node, icon); node.addEventListener("click", action); return node;
+      setIcon(node, icon); node.addEventListener("click", action);
+      if (group) markReaderMenuGroup(group, node);
+      return node;
     };
     this.searchInput = el("input", { type: "search", placeholder: "全文查找", "aria-label": "全文查找", style: "width:130px" });
     this.searchCount = el("span", { class: "ms-document-search-count", "aria-live": "polite", text: "0/0" });
@@ -223,17 +237,20 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     this.recallScopeEl = el("button", { class: "ms-btn", text: "全部摘录", title: "忆模式遮挡范围：全部摘录", "aria-label": "切换忆模式遮挡范围", "aria-pressed": "true" });
     this.recallScopeEl.addEventListener("click", () => this.setRecallCoverAll(!this.recallCoverAll));
     this.syncRecallScopeButton();
+    markReaderMenuGroup("view", this.recallScopeEl);
+    markReaderMenuGroup("study", this.speech!.element);
     this.toolbarEl.append(
       button("list", "目录", () => { this.tocEl.style.display = this.tocEl.style.display === "none" ? "block" : "none"; }),
-      button("refresh-cw", "重新加载", () => { if (this.filePath) { this.reading.set(this.reading.get()); void this.loadFileByPath(this.filePath, true); } }),
-      button("undo-2", "返回上次阅读位置", () => this.ann.goBack()), button("redo-2", "前进到下一阅读位置", () => this.ann.goForward()),
+      button("refresh-cw", "重新加载", () => { if (this.filePath) { this.reading.set(this.reading.get()); void this.loadFileByPath(this.filePath, true); } }, "study"),
+      button("undo-2", "返回上次阅读位置", () => this.ann.goBack(), "view"), button("redo-2", "前进到下一阅读位置", () => this.ann.goForward(), "view"),
       button("minus", "减小字号", () => this.resizeText(-0.1)), button("plus", "增大字号", () => this.resizeText(0.1)),
       this.searchInput, button("chevron-up", "上一个结果", () => this.gotoHit(-1)), button("chevron-down", "下一个结果", () => this.gotoHit(1)), this.searchCount,
-      button("columns", "对照阅读", () => { if (this.filePath) void this.app.workspace.getLeaf("split", "horizontal").setViewState({ type: VIEW_TYPE_DOCUMENT, active: true, state: this.getState() }); }),
-      button("eye-off", "忆模式：遮住摘录，点击揭示", () => this.toggleRecall()),
+      button("columns", "对照阅读", () => { if (this.filePath) void this.app.workspace.getLeaf("split", "horizontal").setViewState({ type: VIEW_TYPE_DOCUMENT, active: true, state: this.getState() }); }, "view"),
+      button("eye-off", "忆模式：遮住摘录，点击揭示", () => this.toggleRecall(), "view"),
       this.recallScopeEl,
       this.speech!.element, el("div", { class: "ms-tb-spacer" }), tools);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
+    this.refreshMenuLayout();
   }
   toggleRecall(): void {
     this.setRecallMode(!this.getRecallMode());

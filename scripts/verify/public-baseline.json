@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 164,
-  "source": "Including FB6-02 pdf-excerpt-to-mindmap-review, scripts/verify.mjs registers 164 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 165,
+  "source": "Including FB6-03 page-menu-categorization, scripts/verify.mjs registers 165 public automated suites with zero private fixture dependencies."
 }

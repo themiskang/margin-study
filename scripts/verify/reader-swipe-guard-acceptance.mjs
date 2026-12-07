@@ -907,7 +907,7 @@ export class Setting {
         // Workspace extra exclusions (map, auxiliary, input) + Settings UI
         const wsOn = hosts.workspace.onState;
         record(wsOn.map.ebIgnored === false && wsOn.auxiliary.ebIgnored === false && wsOn.input.ebIgnored === false, `[${vp.label}] B workspace exclusions failed: ${JSON.stringify(wsOn)}`);
-        record(wsOn.headings.includes("阅读") && wsOn.settingsToggleChecked === true && wsOn.desc.includes("只在 MarginStudy 阅读器内生效"), `[${vp.label}] Settings UI check failed`);
+        record(wsOn.headings.includes("阅读与文档") && wsOn.settingsToggleChecked === true && wsOn.desc.includes("只在 MarginStudy 阅读器内生效"), `[${vp.label}] Settings UI check failed`);
 
         // E: No regression on native gestures while data-ignore-swipe="true" is active
         const initE = await evalCdp("window.setupPdfForE()");
