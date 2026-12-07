@@ -1,11 +1,12 @@
 /**
  * [INPUT]: 依赖文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
- * [OUTPUT]: 提供选区操作、文字重选、高亮内挖空、填空制卡与摘录落点。选区与关联卡片共用阅读器撤重。
+ * [OUTPUT]: 提供选区操作、挖空制卡、摘录落点与安全分支排布。标注、卡片与分支坐标共用撤重。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { showExcerptNotice } from "../study/excerptNotice";
-import { collectCanvasNodeBounds, estimateNodeBounds, findChildNodePosition, findFreeNodePosition, NODE_VERTICAL_GAP, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
+import { estimateNodeBounds, findFreeNodePosition, NODE_VERTICAL_GAP, placeNode, type NodeBounds } from "../mindmap/nodePlacement";
+import { branchDensityScale, branchTreeRootId, findBranchChildPosition, layoutTreeSubtreeGuarded } from "../mindmap/branchLayout";
 import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationClozeSpan, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
@@ -47,7 +48,6 @@ import { sha256Hex } from "../utils/sha256";
 type ExcerptPlacement = {
   parentId: string | null;
   pinned?: MindNode;
-  parentAnchor?: MindNode;
   freeAnchor?: MindNode;
   advanceLast?: boolean;
 };
@@ -76,21 +76,21 @@ export function connectedExcerptPlacement(
     const anchor = lastExcerptAnchor(store, destination, canvasId);
     if (anchor) {
       if (destination?.asChild || (anchor.parentId === null && !anchor.cardId)) {
-        return { parentId: anchor.id, parentAnchor: anchor, advanceLast: true };
+        return { parentId: anchor.id, advanceLast: true };
       }
       if (anchor.parentId !== null) {
-        return { parentId: anchor.parentId, pinned: anchor, parentAnchor: store.getNode(anchor.parentId), advanceLast: true };
+        return { parentId: anchor.parentId, pinned: anchor, advanceLast: true };
       }
       return { parentId: null, freeAnchor: anchor, advanceLast: true };
     }
     const selected = selectedId ? store.getNode(selectedId) : undefined;
     const parentId = selected && selected.canvasId === canvasId && !selected.hidden ? selected.id : ensureRoot();
-    return { parentId, parentAnchor: store.getNode(parentId), advanceLast: true };
+    return { parentId, advanceLast: true };
   }
   if ((mode === "fixed" || mode === "parent") && destination?.nodeId && destination.canvasId === canvasId) {
     const target = store.getNode(destination.nodeId);
     if (target && target.canvasId === canvasId) {
-      if (mode === "parent") return { parentId: target.id, parentAnchor: target };
+      if (mode === "parent") return { parentId: target.id };
       return { parentId: target.parentId ?? target.id, pinned: target };
     }
   }
@@ -110,40 +110,52 @@ export function connectedExcerptPlacement(
   return { parentId: id };
 }
 
-function placeExcerptChild(
-  store: MarginStudyPlugin["store"],
-  node: MindNode,
-  parent: MindNode,
+function measuredExcerptNodes(
+  store: MarginStudyPlugin["store"], canvasId: string | undefined,
   live?: ReadonlyMap<string, NodeBounds>,
-): MindNode {
-  const bounds = live?.get(parent.id) ?? estimateNodeBounds(store, parent);
-  return { ...node, ...findChildNodePosition(
-    { ...bounds, x: parent.x, y: parent.y },
-    estimateNodeBounds(store, node),
-    collectCanvasNodeBounds(store, node.canvasId, live),
-  ) };
+) {
+  return store.nodes.filter(node => node.canvasId === canvasId && !(node.cardId && store.getCard(node.cardId)?.groupId))
+    .map(node => {
+      const { width, height } = live?.get(node.id) ?? estimateNodeBounds(store, node);
+      return { ...node, width, height };
+    });
+}
+
+function excerptBranchDensity(store: MarginStudyPlugin["store"], canvasId: string | undefined): number {
+  return branchDensityScale(store.canvases.find(canvas => canvas.id === canvasId)?.display?.branchDensity);
+}
+
+export function arrangeExcerptBranch(
+  store: MarginStudyPlugin["store"], node: MindNode, live?: ReadonlyMap<string, NodeBounds>,
+): void {
+  if (node.parentId === null || store.settings.mindmapAutoLayout === false) return;
+  const measured = measuredExcerptNodes(store, node.canvasId, live);
+  const rootId = branchTreeRootId(new Map(measured.map(item => [item.id, item])), node.id);
+  if (!rootId) return;
+  const positions = layoutTreeSubtreeGuarded(measured, rootId, store.settings.layout, excerptBranchDensity(store, node.canvasId));
+  if (positions?.size) store.updateNodes([...positions].map(([id, patch]) => ({ id, patch })));
 }
 
 export function placeConnectedExcerptNode(
   store: MarginStudyPlugin["store"], node: MindNode, placement?: ExcerptPlacement | null,
   live?: ReadonlyMap<string, NodeBounds>,
 ): MindNode {
-  const anchor = placement?.freeAnchor ?? (placement?.advanceLast ? placement.pinned : undefined);
+  const anchor = placement?.freeAnchor;
   if (anchor) {
     const bounds = live?.get(anchor.id) ?? estimateNodeBounds(store, anchor);
-    const style = placement?.parentAnchor?.layout ?? store.settings.layout;
-    if (placement?.pinned && ["down", "org", "tree", "timeline"].includes(style)) {
-      // 纵向分支的同级节点横排。交换轴后复用纵向避让规则。
-      const child = estimateNodeBounds(store, node);
-      const occupied = collectCanvasNodeBounds(store, node.canvasId, live)
-        .map(box => ({ x: box.y, y: box.x, width: box.height, height: box.width }));
-      const position = findFreeNodePosition(anchor.y, anchor.x + bounds.width + NODE_VERTICAL_GAP,
-        { width: child.height, height: child.width }, occupied);
-      return { ...node, x: position.y, y: position.x };
-    }
     return placeNode(store, { ...node, x: anchor.x, y: anchor.y + bounds.height + NODE_VERTICAL_GAP }, live);
   }
-  const positioned = placement?.parentAnchor ? placeExcerptChild(store, node, placement.parentAnchor, live) : placeNode(store, node, live);
+  let positioned: MindNode | undefined;
+  if (node.parentId) {
+    const measured = measuredExcerptNodes(store, node.canvasId, live);
+    if (measured.some(item => item.id === node.parentId)) {
+      const size = estimateNodeBounds(store, node);
+      const point = findBranchChildPosition(measured, node.parentId, size, store.settings.layout, excerptBranchDensity(store, node.canvasId));
+      positioned = { ...node, ...(point.x >= 0 && point.y >= 0 ? point
+        : findFreeNodePosition(Math.max(0, point.x), Math.max(0, point.y), size, measured)) };
+    }
+  }
+  positioned ??= placeNode(store, node, live);
   if (placement?.advanceLast) {
     const lastOrder = store.nodes.reduce((order, sibling) =>
       sibling.canvasId === node.canvasId && sibling.parentId === node.parentId ? Math.max(order, sibling.order ?? 0) : order, -1);
@@ -294,6 +306,27 @@ function restoreLastExcerptDestination(store: MarginStudyPlugin["store"], change
   store.updateStudySet(set.id, { excerptDestination: redo ? change.after : change.before });
 }
 
+type ExcerptNodePosition = Pick<MindNode, "x" | "y" | "order">;
+type ExcerptNodeMove = Pick<MindNode, "id" | "canvasId" | "parentId"> & {
+  before: ExcerptNodePosition;
+  after: ExcerptNodePosition;
+};
+
+function restoreExcerptNodeMoves(
+  store: MarginStudyPlugin["store"], moves: readonly ExcerptNodeMove[] | undefined, redo: boolean,
+): void {
+  if (!moves?.length) return;
+  store.updateNodes(moves.flatMap(({ id, canvasId, parentId, before, after }) => {
+    const node = store.getNode(id);
+    if (!node || node.canvasId !== canvasId || node.parentId !== parentId) return [];
+    const [expected, target] = redo ? [before, after] : [after, before];
+    const patch: Partial<MindNode> = {};
+    if (node.x === expected.x && node.y === expected.y) Object.assign(patch, { x: target.x, y: target.y });
+    if (node.order === expected.order) patch.order = target.order;
+    return Object.keys(patch).length ? [{ id, patch }] : [];
+  }));
+}
+
 type LinkedCardCreationRecord = {
   card: Card;
   fingerprint: string;
@@ -305,6 +338,7 @@ type LinkedCardCreationRecord = {
   initialReviewPending?: unknown[];
   initialDeckIds?: string[];
   lastDestination?: LastExcerptChange;
+  nodeMoves?: ExcerptNodeMove[];
 };
 type ClearedAnchorRecord = {
   cardId: string;
@@ -2594,6 +2628,7 @@ export abstract class BaseAnnotationController {
                     store.edges = store.edges.filter(e => e.from !== auxId && e.to !== auxId);
                   }
                 }
+                restoreExcerptNodeMoves(store, change.linkedCard.nodeMoves, false);
               }
             }
           }
@@ -2626,6 +2661,7 @@ export abstract class BaseAnnotationController {
                 store.addNode(structuredClone(node));
               }
             }
+            restoreExcerptNodeMoves(store, change.linkedCard.nodeMoves, true);
             if (change.linkedCard.initialSrs) {
               for (const [k, v] of Object.entries(change.linkedCard.initialSrs)) {
                 if (!(k in store.srs)) store.srs[k] = structuredClone(v) as any;
@@ -3745,6 +3781,9 @@ export abstract class BaseAnnotationController {
     };
     const store = this.plugin.store;
     const beforeNodeIds = new Set((store.nodes ?? []).map(n => n.id));
+    const beforePositions = linkedToReaderEdit
+      ? new Map(store.nodes.filter(n => n.canvasId === store.activeCanvasId)
+        .map(({ id, x, y, order }) => [id, { x, y, order }])) : undefined;
     const beforePendingIds = new Set((store.reviewPending ?? []).map(p => p.id));
     const beforeSrsKeys = new Set(Object.keys(store.srs ?? {}));
     const beforeLogIds = new Set((store.reviewLogs ?? []).map(l => l.id));
@@ -3778,6 +3817,12 @@ export abstract class BaseAnnotationController {
     this.plugin.refreshSidebar();
     const createdNodes = (store.nodes ?? []).filter(n => !beforeNodeIds.has(n.id)).map(n => structuredClone(n));
     const auxiliaryNodeIds = createdNodes.filter(n => n.cardId !== card.id).map(n => n.id);
+    const moves = beforePositions ? store.nodes.flatMap(({ id, canvasId, parentId, x, y, order }) => {
+      const before = beforePositions.get(id);
+      const after = { x, y, order };
+      return before && (before.x !== x || before.y !== y || before.order !== order)
+        ? [{ id, canvasId, parentId, before, after }] : [];
+    }) : [];
     const nextDestination = set?.excerptDestination;
     const lastDestination = set && nextDestination?.mode === "last" && createdNodes.some(node => node.id === nextDestination.nodeId)
       ? { studySetId: set.id, before: priorDestination, after: nextDestination } : undefined;
@@ -3817,6 +3862,7 @@ export abstract class BaseAnnotationController {
       initialReviewPending: createdPending.length ? createdPending : undefined,
       initialDeckIds: initialDeckIds.length ? initialDeckIds : undefined,
       lastDestination,
+      nodeMoves: moves.length ? moves : undefined,
     };
   }
 
@@ -3949,11 +3995,12 @@ export abstract class BaseAnnotationController {
       this.plugin.refreshMindmap();
       return;
     }
-    const add = () => {
+    const add = (arrange: boolean) => {
+      const bounds = this.plugin.studyWorkspace?.getMindmapNodeBounds?.(store.activeCanvasId);
       const selected = mode === "selection" || mode === "last" ? this.plugin.studyWorkspace?.excerptPlacement?.() : undefined;
       const placement = detached ? { parentId: null, advanceLast: true } : connectedExcerptPlacement(
         store, destination, store.activeCanvasId, card, selected?.parentId, () => this.ensureRoot(docPath),
-        chapter => store.addNode(this.placeExcerptNode({ ...chapter, color: this.branchColor(1) })),
+        chapter => store.addNode(placeConnectedExcerptNode(store, { ...chapter, color: this.branchColor(1) }, null, bounds)),
       );
       const { parentId, pinned } = placement;
       const anchor = detached ? this.plugin.studyWorkspace?.freeExcerptAnchor?.()
@@ -3966,12 +4013,14 @@ export abstract class BaseAnnotationController {
         y: pinned ? pinned.y + 150 : anchor?.y ?? 40,
         color: this.branchColor(siblings.length),
       };
-      const positioned = placeConnectedExcerptNode(store, node, placement, this.plugin.studyWorkspace?.getMindmapNodeBounds?.(node.canvasId));
+      const positioned = placeConnectedExcerptNode(store, node, placement, bounds);
       insertExcerptNode(store, positioned, pinned);
+      if (arrange) arrangeExcerptBranch(store, positioned, bounds);
       if (placement.advanceLast) advanceLastExcerptDestination(store, set?.id, node.canvasId, node.id);
     };
-    if (mode === "last") store.libraryTransaction("添加跟随摘录", add);
-    else add();
+    if (typeof store.libraryTransaction === "function") {
+      store.libraryTransaction(mode === "last" ? "添加跟随摘录" : "添加摘录到脑图", () => add(true));
+    } else add(false);
     this.plugin.refreshMindmap();
   }
 

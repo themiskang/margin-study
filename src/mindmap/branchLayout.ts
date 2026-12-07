@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 接收节点层级、实测矩形、分支样式、间距倍率与子树锚点。
- * [OUTPUT]: 计算子树、整图和新增子节点的位置。
- * [POS]: 先排子树，再按子树边界装箱。渲染器一次提交计算结果。
+ * [INPUT]: 接收节点层级、可见状态、实测矩形、分支样式与间距倍率。
+ * [OUTPUT]: 计算整图、避让邻树的增量排布和新增子节点的位置。
+ * [POS]: 阅读器与脑图共用计算，调用方在原事务中提交坐标。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { MindmapDisplaySettings } from "../types";
@@ -9,7 +9,8 @@ import type { NodeBounds } from "./nodePlacement";
 
 type Point = Pick<NodeBounds, "x" | "y">;
 type Size = Pick<NodeBounds, "width" | "height">;
-type LayoutNode = NodeBounds & { id: string; parentId: string | null; layout?: string; order?: number };
+type TreeNode = { id: string; parentId: string | null; hidden?: boolean; collapsed?: boolean; submap?: boolean };
+type LayoutNode = NodeBounds & TreeNode & { layout?: string; order?: number };
 type Direction = "right" | "left" | "down" | "up";
 type Flow = { mode: Direction | "both" | "mind" | "timeline" | "tree"; gapX: number; gapY: number; topAligned?: true };
 type Bounds = { left: number; top: number; right: number; bottom: number };
@@ -174,6 +175,36 @@ export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly s
     const y = anchored ? Math.max(root.y, -branchTop) : top - branchTop;
     place(branch, x, y);
     top += bottom - branchTop + CANVAS_INSET;
+  }
+  return positions;
+}
+
+export function branchTreeRootId(nodes: ReadonlyMap<string, TreeNode>, nodeId: string): string | undefined {
+  let node = nodes.get(nodeId);
+  const visited = new Set<string>();
+  while (node && !node.hidden && !visited.has(node.id)) {
+    visited.add(node.id);
+    if (!node.parentId) return node.id;
+    const parent = nodes.get(node.parentId);
+    if (!parent) return node.id;
+    if (parent.collapsed || parent.submap) return undefined;
+    node = parent;
+  }
+  return undefined;
+}
+
+export function layoutTreeSubtreeGuarded(
+  nodes: readonly LayoutNode[], rootId: string, style: string, density = 1,
+): Map<string, Point> | null {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const visible = nodes.filter(node => branchTreeRootId(byId, node.id) !== undefined);
+  const positions = layoutBranches(visible, [rootId], style, true, density);
+  const blockers = visible.filter(node => !positions.has(node.id));
+  const clearance = 4;
+  for (const [id, { x, y }] of positions) {
+    const { width, height } = byId.get(id)!;
+    if (blockers.some(box => x < box.x + box.width + clearance && x + width + clearance > box.x
+      && y < box.y + box.height + clearance && y + height + clearance > box.y)) return null;
   }
   return positions;
 }

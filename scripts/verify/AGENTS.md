@@ -36,6 +36,7 @@
 - `mindmap-branch-layout-fixture.txt` 验证三处样式入口、整图与选中子树、多选、落位、重开和撤销。
 - `mindmap-branch-style-panel-acceptance.mjs` 在隔离 Chromium 运行公开 BILI2-01 分支样式面板套件。
 - `mindmap-branch-style-panel-fixture.txt` 验证连线净空、浅深配色、祖先继承、四处入口、撤销、重开及 SVG 一致性。
+- `mindmap-orderly-branch-acceptance.mjs` 验证共享主干、鱼骨端口、增量避让及 SVG 保真。摘录、快捷键、折叠与改挂逐项验证原子撤重。
 - `mindmap-parent-target-acceptance.mjs` 使用工作区宿主替身与共用浏览器后端运行公开 BILI-02 父节点套件。
 - `mindmap-parent-target-fixture.txt` 验证搜索防循环、单选与多选改挂、事务撤销和各摘录入口的固定父节点。
 - `excerpt-follow-last-acceptance.mjs` 在隔离 Chromium 运行公开 BILI2-02 摘录套件。

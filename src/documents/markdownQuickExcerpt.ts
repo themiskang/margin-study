@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 依赖 Obsidian 编辑器、学习库事务和脑图落点。
- * [OUTPUT]: 提供原生 Markdown 入口、选区摘录和独立阅读器的工作区按钮。选区入图后推进摘录锚点。
+ * [OUTPUT]: 提供原生 Markdown 入口、选区摘录和独立阅读器的工作区按钮。入图时推进锚点并整理连接分支。
  * [POS]: 原生笔记保留编辑器。显式摘录把选区文字及来源路径写入当前脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice, TFile } from "obsidian";
 import type { MarkdownView, View } from "obsidian";
 import type MarginStudyPlugin from "../main";
-import { advanceLastExcerptDestination, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
+import { advanceLastExcerptDestination, arrangeExcerptBranch, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
 import { placeNode } from "../mindmap/nodePlacement";
 import { showExcerptNotice } from "../study/excerptNotice";
 import { todayStr } from "../srs";
@@ -117,8 +117,10 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
         docPath: file.path, canvasId, collapsed: false,
         x: position?.x ?? (free ? 40 : 320), y: placement?.pinned ? placement.pinned.y + 150 : position?.y ?? 40,
       };
-      const positioned = placeConnectedExcerptNode(store, node, placement, studyWorkspace?.getMindmapNodeBounds(canvasId));
+      const bounds = studyWorkspace?.getMindmapNodeBounds(canvasId);
+      const positioned = placeConnectedExcerptNode(store, node, placement, bounds);
       insertExcerptNode(store, positioned, placement?.pinned);
+      arrangeExcerptBranch(store, positioned, bounds);
       if (placement?.advanceLast) advanceLastExcerptDestination(store, activeStudySetId, canvasId, node.id);
     });
   } catch (error) {

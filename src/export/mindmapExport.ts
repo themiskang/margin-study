@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖工作区节点、连线几何与样式、手写投影和卡片流布局。
  * [OUTPUT]: 提供全图和分支图像导出，以及卡片流 PDF 入口。
- * [POS]: 按画布的分支样式与连线边界重建 SVG，并复用该图生成 PNG。
+ * [POS]: 复用画布端口、默认路由与兄弟主干重建 SVG。PNG 由该图生成。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Notice } from "obsidian";
@@ -13,7 +13,7 @@ import {
   applyEdgeArrowMarkers, effectiveBranchCardColor, effectiveBranchStyle, MAP_EDGE_COLOR,
   resolveEdgeAppearance, resolveExportStroke, UNIFORM_EDGE_COLOR,
 } from "../mindmap/edgeStyle";
-import { computeEdgeGeometry, edgeGeometryBounds, type RectBox } from "../mindmap/edgeGeometry";
+import { computeEdgeGeometry, computeRoutedEdgeGeometries, edgeGeometryBounds, type RectBox } from "../mindmap/edgeGeometry";
 import { projectBoundInk } from "../annot/penGeometry";
 import { buildCardFlowPdf } from "./cardFlow";
 
@@ -170,7 +170,8 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     minX = Math.min(minX, point.x - stroke.width); minY = Math.min(minY, point.y - stroke.width);
     maxX = Math.max(maxX, point.x + stroke.width); maxY = Math.max(maxY, point.y + stroke.width);
   }
-  const nodeMap = new Map(all.map(node => [node.id, node]));
+  const nodeMap = new Map(scope.map(node => [node.id, node]));
+  const exportedIds = new Set(all.map(node => node.id));
   const freeEdges = display?.hideLinks ? [] : store.edges.filter(({ from, to }) => nodeMap.has(from) && nodeMap.has(to));
   const freeTargets = new Map<string, Set<string>>();
   for (const { from, to } of freeEdges) {
@@ -178,27 +179,34 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     freeTargets.get(from)!.add(to);
   }
   const edges: { edge: Edge; free: boolean }[] = freeEdges.map(edge => ({ edge, free: true }));
-  for (const node of all) {
+  for (const node of scope) {
     const from = node.parentId;
     if (!from || !nodeMap.has(from) || freeTargets.get(from)?.has(node.id)) continue;
     edges.push({ edge: { from, to: node.id, ...node.parentEdge }, free: false });
   }
-  const edgeGeometries = edges.map(({ edge, free }) => {
+  const routed = edges.map(({ edge, free }, index) => {
     const from = nodeMap.get(edge.from)!, to = nodeMap.get(edge.to)!;
     const structural = to.parentId === from.id;
     const branchStyle = structural ? effectiveBranchStyle(store, from, to) : undefined;
-    const geometry = computeEdgeGeometry({
+    const routingStyle = branchStyle ?? (structural ? store.settings.layout : undefined);
+    const input = {
       from: rectOf(from), to: rectOf(to), fromPort: edge.fromPort, toPort: edge.toPort,
-      reverseStructural: from.parentId === to.id, branchStyle,
-      connector: structural ? display?.branchConnector : undefined,
-      timelineRow: branchStyle === "timeline" ? scope
+      reverseStructural: from.parentId === to.id, branchStyle: routingStyle,
+      connector: structural ? display?.branchConnector ?? store.settings.defaultBranchConnector : undefined,
+      timelineRow: routingStyle === "timeline" ? scope
         .filter(node => node.parentId === from.id && (domRects.has(node.id) || !node.hidden) && (!mapRoot || domRects.has(node.id)))
         .map(rectOf) : undefined,
-    });
+    };
+    return { id: String(index), fromId: from.id, edge, free, from, to, structural, branchStyle, input };
+  });
+  const geometries = computeRoutedEdgeGeometries(routed.filter(({ from, to }) =>
+    !mapRoot || domRects.has(from.id) && domRects.has(to.id)));
+  const edgeGeometries = routed.filter(({ from, to }) => exportedIds.has(from.id) && exportedIds.has(to.id)).map(route => {
+    const geometry = geometries.get(route.id) ?? computeEdgeGeometry(route.input);
     const bounds = edgeGeometryBounds(geometry);
     minX = Math.min(minX, bounds.minX); minY = Math.min(minY, bounds.minY);
     maxX = Math.max(maxX, bounds.maxX); maxY = Math.max(maxY, bounds.maxY);
-    return { edge, free, from, to, structural, branchStyle, geometry };
+    return { ...route, geometry };
   });
   const pad = 40;
   const x0 = minX - pad;

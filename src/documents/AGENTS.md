@@ -6,7 +6,7 @@
 - `content.ts` 清洗 HTML、解包 EPUB 并解析静态文档结构。
 - `documentReader.ts` 挂载 HTML、EPUB 与 Markdown 阅读器。
 - `markdown.ts` 转换阅读器使用的 Markdown 内容与段落。
-- `markdownQuickExcerpt.ts` 将原生笔记选区写入学习库和脑图。为原生笔记与独立阅读器提供工作区入口和摘录开关。
+- `markdownQuickExcerpt.ts` 将选区写入学习库并整理脑图连接分支。选区与坐标共用一次撤销。提供工作区入口和摘录开关。
 - `notebook.ts` 创建基于 PDF 的笔记本。
 - `notebookFormat.ts` 读写 PDF 笔记本元数据。
 - `pageCollection.ts` 解析重组文档，维护引用页和来源路径。

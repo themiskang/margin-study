@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 保存插件设置，包括脑图鼠标模式、摘录菜单、框选吸附、区域遮盖、文字挖空、摘录连线和手写预测。
+ * [POS]: 保存插件设置。脑图分支和连线设置即时刷新已打开的脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -172,9 +172,32 @@ export class MarginStudySettingTab extends PluginSettingTab {
         dd.setValue(s.layout);
         dd.onChange((v) => {
           s.layout = v;
-          this.plugin.store.save();
+          this.plugin.store.save("workspaceMeta");
+          this.plugin.refreshMindmap();
         });
       });
+
+    new Setting(containerEl)
+      .setName("默认连线形态")
+      .setDesc("未设置画布连线形态时，使用此形态绘制父子连线")
+      .addDropdown(dd => {
+        const options = { auto: "自动（按样式）", curve: "圆润曲线", elbow: "圆角折线", straight: "直线" } as const;
+        for (const [value, label] of Object.entries(options)) dd.addOption(value, label);
+        dd.setValue(s.defaultBranchConnector ?? "auto").onChange(value => {
+          s.defaultBranchConnector = value as keyof typeof options;
+          this.plugin.store.save("workspaceMeta");
+          this.plugin.refreshMindmap();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("自动整理脑图分支")
+      .setDesc("新建、摘录或调整层级后，自动排列受影响的分支")
+      .addToggle(tg => tg.setValue(s.mindmapAutoLayout !== false).onChange(value => {
+        s.mindmapAutoLayout = value;
+        this.plugin.store.save("workspaceMeta");
+        this.plugin.refreshMindmap();
+      }));
 
     new Setting(containerEl)
       .setName("默认沉浸模式")

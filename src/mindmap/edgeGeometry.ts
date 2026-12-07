@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 接收节点矩形、连线端口、分支样式与连线形态。
- * [OUTPUT]: 提供端口定位、连线路径、标签坐标、导出边界与 Canvas 侧边转换。
+ * [OUTPUT]: 提供端口定位、兄弟主干坐标、连线路径与导出边界。
  * [POS]: 为脑图渲染、图像导出和 Canvas 交换统一端口规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,7 +17,20 @@ export interface EdgeRouting {
   connector?: MindmapDisplaySettings["branchConnector"];
   branchStyle?: string;
   timelineRow?: readonly RectBox[];
+  busCoord?: number;
 }
+export type EdgeGeometryInput = EdgeRouting & { from: RectBox; to: RectBox };
+type Connector = Exclude<EdgeRouting["connector"], "auto" | undefined>;
+type SiblingBusEdge = {
+  id: string;
+  fromId: string;
+  fromRect: RectBox;
+  toRect: RectBox;
+  fromPort: ConcreteEdgePort;
+  toPort: ConcreteEdgePort;
+  connector: Connector;
+  branchStyle?: string;
+};
 export type ComputedEdgeGeometry = {
   fromPort: ConcreteEdgePort;
   toPort: ConcreteEdgePort;
@@ -40,6 +53,7 @@ export const EDGE_PORT_OPTIONS = [
 const PORT_NORMALS = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] } as const;
 const OPPOSITE = { top: "bottom", right: "left", bottom: "top", left: "right" } as const;
 const ORTHOGONAL_STYLES = new Set(["org", "logic", "timeline", "tree"]);
+const HORIZONTAL_ELBOW_STYLES = new Set(["right", "left", "mini"]);
 
 export function portPoint(rect: RectBox, port: ConcreteEdgePort): { x: number; y: number } {
   const [normalX, normalY] = PORT_NORMALS[port];
@@ -92,26 +106,79 @@ export function resolveEdgePorts(
   return autoPair(from, to);
 }
 
-export function computeEdgeGeometry(input: EdgeRouting & { from: RectBox; to: RectBox }): ComputedEdgeGeometry {
-  const { from, to, branchStyle, timelineRow, reverseStructural } = input;
+function resolveRouting(input: EdgeGeometryInput) {
+  const { from, to, branchStyle, reverseStructural } = input;
   const autoPorts = !edgePortToCanvasSide(input.fromPort) && !edgePortToCanvasSide(input.toPort);
   let [fromPort, toPort] = resolveEdgePorts(from, to, input.fromPort, input.toPort, reverseStructural);
   if (autoPorts && (branchStyle === "down" || branchStyle === "org")) {
     if (from.y + from.height <= to.y) [fromPort, toPort] = ["bottom", "top"];
     else if (to.y + to.height <= from.y) [fromPort, toPort] = ["top", "bottom"];
   }
-  if (autoPorts && branchStyle === "tree") {
+  const horizontalLayout = branchStyle === "tree" || branchStyle === "logic"
+    || input.connector === "elbow" && HORIZONTAL_ELBOW_STYLES.has(branchStyle ?? "");
+  if (autoPorts && horizontalLayout) {
     if (from.x + from.width <= to.x) [fromPort, toPort] = ["right", "left"];
     else if (to.x + to.width <= from.x) [fromPort, toPort] = ["left", "right"];
   }
-  const opposite = OPPOSITE[fromPort] === toPort;
-  const connector = !input.connector || input.connector === "auto"
-    ? opposite && ORTHOGONAL_STYLES.has(branchStyle ?? "") ? "elbow" : "curve"
+  const connector: Connector = !input.connector || input.connector === "auto"
+    ? OPPOSITE[fromPort] === toPort && ORTHOGONAL_STYLES.has(branchStyle ?? "") ? "elbow" : "curve"
     : input.connector;
   const timelineSpine = connector === "elbow" && autoPorts && branchStyle === "timeline"
     && (fromPort === "right" || fromPort === "left")
     && from.y < to.y + to.height && to.y < from.y + from.height;
   if (timelineSpine) [fromPort, toPort] = ["top", "top"];
+  if (connector === "elbow" && autoPorts && branchStyle === "tree" && to.x + to.width / 2 >= from.x + from.width) {
+    const spineY = from.y + from.height / 2;
+    if (to.y + to.height <= spineY) [fromPort, toPort] = ["right", "bottom"];
+    else if (to.y >= spineY) [fromPort, toPort] = ["right", "top"];
+  }
+  return { fromPort, toPort, connector, timelineSpine };
+}
+
+export function computeSiblingBusCoords(edges: readonly SiblingBusEdge[]): Map<string, number> {
+  const groups = new Map<string, { edges: SiblingBusEdge[]; gap: number }>();
+  for (const edge of edges) {
+    const { fromPort, toPort, branchStyle } = edge;
+    if (edge.connector !== "elbow" || OPPOSITE[fromPort] !== toPort || branchStyle === "tree" || branchStyle === "timeline") continue;
+    const key = JSON.stringify([edge.fromId, fromPort]);
+    const group = groups.get(key) ?? { edges: [], gap: Infinity };
+    const [dx, dy] = PORT_NORMALS[fromPort];
+    const from = portPoint(edge.fromRect, fromPort), to = portPoint(edge.toRect, toPort);
+    group.gap = Math.min(group.gap, (to.x - from.x) * dx + (to.y - from.y) * dy);
+    group.edges.push(edge);
+    groups.set(key, group);
+  }
+  const coords = new Map<string, number>();
+  for (const { edges: siblings, gap } of groups.values()) {
+    if (gap <= 4) continue;
+    const { fromRect, fromPort } = siblings[0];
+    const [dx, dy] = PORT_NORMALS[fromPort], from = portPoint(fromRect, fromPort);
+    const offset = Math.max(10, Math.min(dx ? 24 : 28, gap / 2));
+    const coord = dx ? from.x + offset * dx : from.y + offset * dy;
+    for (const edge of siblings) coords.set(edge.id, coord);
+  }
+  return coords;
+}
+
+/** 页面与导出按同一批结构边求主干，并保留关联线原有端口规则。 */
+export function computeRoutedEdgeGeometries(
+  edges: readonly { id: string; fromId: string; structural: boolean; input: EdgeGeometryInput }[],
+): Map<string, ComputedEdgeGeometry> {
+  const resolved = edges.map(edge => ({ ...edge, route: resolveRouting(edge.input) }));
+  const buses = computeSiblingBusCoords(resolved.filter(edge => edge.structural).map(({ id, fromId, input, route }) => ({
+    id, fromId, fromRect: input.from, toRect: input.to, branchStyle: input.branchStyle, ...route,
+  })));
+  return new Map(resolved.map(({ id, input, route }) => [id, edgeGeometry({ ...input, busCoord: buses.get(id) }, route)]));
+}
+
+export function computeEdgeGeometry(input: EdgeGeometryInput): ComputedEdgeGeometry {
+  return edgeGeometry(input, resolveRouting(input));
+}
+
+function edgeGeometry(input: EdgeGeometryInput, route: ReturnType<typeof resolveRouting>): ComputedEdgeGeometry {
+  const { from, to, branchStyle, timelineRow, busCoord } = input;
+  const { fromPort, toPort, connector, timelineSpine } = route;
+  const opposite = OPPOSITE[fromPort] === toPort;
   const { x: sx, y: sy } = portPoint(from, fromPort);
   const { x: tx, y: ty } = portPoint(to, toPort);
   const [startX, startY] = PORT_NORMALS[fromPort], [endX, endY] = PORT_NORMALS[toPort];
@@ -124,7 +191,7 @@ export function computeEdgeGeometry(input: EdgeRouting & { from: RectBox; to: Re
       return betweenPorts && onRow ? Math.min(top, rect.y) : top;
     }, Math.min(sy, ty)) - 12 : undefined;
     const corners = connector === "straight" ? [] : elbowCorners(start, end, startX, endX, branchStyle,
-      spineY);
+      spineY, opposite ? busCoord : undefined);
     const [first = start] = corners, last = corners[corners.length - 1] ?? end;
     return { ...ports, c1x: first.x, c1y: first.y, c2x: last.x, c2y: last.y, ...roundedPath([start, ...corners, end]) };
   }
@@ -150,14 +217,15 @@ export function computeEdgeGeometry(input: EdgeRouting & { from: RectBox; to: Re
   };
 }
 
-function elbowCorners(start: Point, end: Point, startX: number, endX: number, style?: string, spineY?: number): Point[] {
+function elbowCorners(start: Point, end: Point, startX: number, endX: number, style?: string, spineY?: number, busCoord?: number): Point[] {
   const { x: sx, y: sy } = start, { x: tx, y: ty } = end;
   if (spineY !== undefined) return [{ x: sx, y: spineY }, { x: tx, y: spineY }];
   if (sx === tx || sy === ty) return [];
   if (!!startX !== !!endX) return [startX ? { x: tx, y: sy } : { x: sx, y: ty }];
-  const mx = style === "tree" ? tx - Math.sign(tx - sx) * Math.min(24, Math.abs(tx - sx) / 2) : (sx + tx) / 2;
-  const my = (sy + ty) / 2;
-  return startX ? [{ x: mx, y: sy }, { x: mx, y: ty }] : [{ x: sx, y: my }, { x: tx, y: my }];
+  const [a, b] = startX ? [sx, tx] : [sy, ty];
+  const coord = busCoord !== undefined && Math.min(a, b) < busCoord && busCoord < Math.max(a, b)
+    ? busCoord : startX && style === "tree" ? tx - Math.sign(tx - sx) * Math.min(24, Math.abs(tx - sx) / 2) : (a + b) / 2;
+  return startX ? [{ x: coord, y: sy }, { x: coord, y: ty }] : [{ x: sx, y: coord }, { x: tx, y: coord }];
 }
 
 const interpolate = (a: Point, b: Point, fraction: number): Point =>

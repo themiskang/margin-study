@@ -543,6 +543,8 @@ function measureSelectors(selectors: string[]) {
       { text: "主脑图", disabled: false },
       { text: "管理脑图", disabled: false },
       { text: "分支样式与外观…", disabled: false },
+      { text: "一键排列整理", disabled: false },
+      { text: "自动整理分支", disabled: false },
       { text: "大纲", disabled: false },
       { text: "卡片分组看板", disabled: false },
       { text: "导出思维导图", disabled: false },

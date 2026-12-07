@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 162,
-  "source": "Including FB5-06 nested-text-cloze, scripts/verify.mjs registers 162 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 163,
+  "source": "Including FB6-01 mindmap-orderly-branch, scripts/verify.mjs registers 163 public automated suites with zero private fixture dependencies."
 }

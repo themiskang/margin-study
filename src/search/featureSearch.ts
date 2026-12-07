@@ -92,6 +92,8 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   setting("settings.scale", "默认缩放", "调整新打开 PDF 的默认缩放比例", ["缩放", "scale", "默认缩放"]),
   setting("settings.page-gap", "页间距 (px)", "调整阅读时页面之间的间距", ["页间距", "页面间距", "gap"]),
   setting("settings.branch-style", "默认分支样式", "选择新建或打开脑图时的分支布局", ["分支样式", "布局", "branch"]),
+  setting("settings.default-branch-connector", "默认连线形态", "选择父子连线的默认形态", ["圆角折线", "曲线", "直线", "defaultBranchConnector"]),
+  setting("settings.mindmap-auto-layout", "自动整理脑图分支", "摘录或调整节点后自动排列分支", ["自动整理分支", "树形排布", "mindmapAutoLayout"]),
   setting("settings.immersive", "默认沉浸模式", "打开脑图时自动隐藏干扰元素", ["沉浸", "沉浸模式", "immersive"]),
   setting("settings.mindmap-mouse-mode", "脑图鼠标操作模式", "切换触控板优先与桌面鼠标模式，调整框选、平移和缩放手势", ["触控板", "鼠标", "框选", "中键", "滚轮", "mindmapMouseMode"]),
   setting("settings.theme", "界面主题", "切换亮色、暗色或跟随系统", ["主题", "亮色", "暗色", "theme"]),

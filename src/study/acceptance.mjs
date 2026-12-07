@@ -123,7 +123,9 @@ try {
     selection = { parentId: second.id, x: second.x, y: second.y + 150 };
     store.updateStudySet(set.id, { excerptDestination: { mode: "selection", canvasId } });
     const selected = [add("selection-1", "b.pdf"), add("selection-2", "b.pdf")];
-    assert.ok(selected.every(item => item.parentId === second.id && item.x === second.x));
+    const secondBox = occupiedBoxes(store).find(item => item.id === second.id);
+    assert.ok(selected.every(item => item.parentId === second.id && item.x >= secondBox.x + secondBox.width));
+    assert.equal(selected[0].x, selected[1].x);
 
     store.updateDocMeta("c.pdf", { documentOutline: [{ id: "chapter", title: "所属章节", page: 1, level: 0 }] });
     store.updateStudySet(set.id, { excerptDestination: { mode: "contents", canvasId } });

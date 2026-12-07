@@ -102,10 +102,13 @@ check("every settings feature names an existing rendered setting", () => {
   tab.display();
   settingHost.append(tab.containerEl);
   const names = [...settingHost.querySelectorAll(".setting-item-name")].map((node) => (node as HTMLElement).textContent!.trim());
-  assert(names.length === 30, "expected 30 desktop settings, got " + names.length + ": " + names.join(","));
+  assert(names.length === 32, "expected 32 desktop settings, got " + names.length + ": " + names.join(","));
   const settingEntries = FEATURE_INDEX.filter((entry) => entry.kind === "setting");
   assert(settingEntries.length === names.length, "settings entries " + settingEntries.length + " != rendered " + names.length);
   for (const entry of settingEntries) assert(names.includes(entry.setting!), "setting missing: " + entry.setting);
+  for (const [query, id] of [["圆角折线", "default-branch-connector"], ["自动整理分支", "mindmap-auto-layout"]]) {
+    assert(queryFeatures(query).some(entry => entry.id === "settings." + id), "branch setting not found: " + query);
+  }
   for (const query of ["手写笔迹预测", "ink prediction", "inkPrediction"]) {
     assert(queryFeatures(query).some((entry) => entry.id === "settings.ink-prediction" && entry.setting === "手写笔迹预测"), "prediction setting not found: " + query);
   }

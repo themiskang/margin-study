@@ -78,14 +78,14 @@ function selectAndLink(host: HTMLElement, ids: string[]) {
 }
 
 try {
-  await test('MN5 mind-map capsule has ten ordered actions and one checked current map', async () => {
+  await test('Mind-map capsule keeps twelve ordered actions and checks the current map and automatic layout', async () => {
     const p=await fresh();p.addCard('menu-card','Menu card');p.addNode('menu-node','menu-card');
     const {host}=p.graph({nativeChrome:true});button(host,'选择脑图').click();
     const rows=[...document.querySelectorAll<HTMLButtonElement>('#test-menu button')];
-    const expected=['关闭脑图','主脑图','管理脑图','分支样式与外观…','大纲','卡片分组看板','导出思维导图','导出学习集','朗读卡片','在场景模板里设置…'];
+    const expected=['关闭脑图','主脑图','管理脑图','分支样式与外观…','一键排列整理','自动整理分支','大纲','卡片分组看板','导出思维导图','导出学习集','朗读卡片','在场景模板里设置…'];
     assert(rows.map(row=>row.textContent).join('|')===expected.join('|'),'mind-map menu order: '+rows.map(row=>row.textContent).join('|'));
-    assert(rows.filter(row=>row.getAttribute('aria-checked')==='true').length===1&&rows[1].getAttribute('aria-checked')==='true','current map is not the only checked item');
-    assert(rows.every((row,index)=>[0,9].includes(index)?row.disabled:!row.disabled),'unexpected enabled state');
+    assert(rows.filter(row=>row.getAttribute('aria-checked')==='true').map(row=>row.textContent).join('|')==='主脑图|自动整理分支','current map or automatic layout unchecked');
+    assert(rows.every((row,index)=>[0,11].includes(index)?row.disabled:!row.disabled),'unexpected enabled state');
   });
   await test('Card editor and list batch palette expose all 16 colors and persist their indices', async () => {
     const p=await fresh();p.addCard('a','Alpha');p.addCard('b','Beta');p.store.settings.colors=['#123456'];
