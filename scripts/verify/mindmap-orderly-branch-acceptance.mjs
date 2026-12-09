@@ -88,6 +88,7 @@ async function runCases() {
     const storage = { app, loadData: async () => null, saveData: async () => {} };
     const store = new Store(storage);
     await store.load();
+    store.settings.mindmapNodeMenuTrigger = "select";
     const studySet = store.createStudySet("FB6-01", [docPath]);
     const canvasId = store.activeCanvasId;
     Object.assign(store.settings, settings);

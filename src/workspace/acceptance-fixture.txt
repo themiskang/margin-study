@@ -80,6 +80,7 @@ async function fresh(saved?:any,hostOptions:{leftCollapsed?:boolean;rightCollaps
       on(name:string,callback:any){const listeners=workspaceEvents.get(name)??new Set();listeners.add(callback);workspaceEvents.set(name,listeners);return{off:()=>listeners.delete(callback)};},offref(ref:any){ref.off();},onLayoutReady(callback:any){callback();},getMostRecentLeaf(){return this.centerLeaf;},
       requestSaveLayout(){metrics.layoutSaves++;},getLeaf(){return{setViewState:async()=>{}};},openLinkText:async()=>{},revealLeaf:async()=>{},setActiveLeaf(next:any){this.activeLeaf=next;}}};
   const store=new Store({app,loadData:async()=>structuredClone(disk),saveData:async(value:any)=>{disk=structuredClone(value);}} as any);await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   const originalSubscribe=store.subscribe.bind(store),originalAnnotations=store.subscribeAnnotations.bind(store);
   store.subscribe=(callback:any)=>{metrics.subscriptions++;const unsubscribe=originalSubscribe(callback);let done=false;return()=>{if(!done){done=true;metrics.subscriptions--;unsubscribe();}};};
   store.subscribeAnnotations=(path:string,callback:any)=>{metrics.annSubscriptions++;const unsubscribe=originalAnnotations(path,callback);let done=false;return()=>{if(!done){done=true;metrics.annSubscriptions--;unsubscribe();}};};

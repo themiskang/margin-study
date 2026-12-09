@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 170,
-  "source": "Including FB7-05 precision-occlusion-cloze-dblclick, scripts/verify.mjs registers 170 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 171,
+  "source": "Including FB7-06 quiet-menus-side-note-and-custom-pop, scripts/verify.mjs registers 171 public automated suites with zero private fixture dependencies."
 }

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
+ * [INPUT]: 依赖 Obsidian 设置组件、插件存储、标注工具定制面板和手写控制器。
  * [OUTPUT]: 提供插件设置面板。
  * [POS]: 按用途呈现插件设置。同步页面菜单、默认摘录落点和脑图显示偏好，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,6 +9,7 @@ import type MarginStudyPlugin from "./main";
 import { BRANCH_STYLES, ACCENTS, ThemeMode } from "./types";
 import { applyTheme } from "./theme";
 import { setInkPredictionReader } from "./annot/pen";
+import { openAnnotationToolbarCustomizer } from "./annot/contextActions";
 import { el } from "./utils/dom";
 import { syncReaderSwipeGuards } from "./utils/swipeGuard";
 
@@ -85,6 +86,23 @@ export class MarginStudySettingTab extends PluginSettingTab {
     const syncPageMenu = () => { syncLayout(); syncHandwriting(); syncWorkspace(); };
     syncPageMenu();
     this.stopPageMenuSync = store.subscribe?.(syncPageMenu);
+
+    new Setting(containerEl)
+      .setName("点击文档标注侧边直接弹出批注框")
+      .setDesc("点击已有高亮或框选即可输入批注。失焦时自动保存。")
+      .addToggle(toggle => toggle.setValue(s.annotationClickCommentPopover !== false).onChange(value => {
+        s.annotationClickCommentPopover = value;
+        store.save("workspaceMeta");
+      }));
+
+    const toolbarSetting = new Setting(containerEl)
+      .setName("自定义标注弹窗常用工具")
+      .setDesc("选择标注工具和划词工具的直出顺序。");
+    if (toolbarSetting.controlEl) {
+      const customize = el("button", { type: "button", text: "配置", "aria-label": "自定义标注弹窗常用工具" });
+      customize.addEventListener("click", () => openAnnotationToolbarCustomizer(this.plugin));
+      toolbarSetting.controlEl.append(customize);
+    }
 
     new Setting(containerEl)
       .setName("隐藏宿主标签栏")
@@ -439,6 +457,18 @@ export class MarginStudySettingTab extends PluginSettingTab {
         this.plugin.store.save("workspaceMeta");
         this.plugin.refreshMindmap();
       }));
+
+    new Setting(containerEl)
+      .setName("脑图节点菜单触发方式")
+      .addDropdown(dropdown => dropdown
+        .addOption("right-click", "选中后右键弹出（默认）")
+        .addOption("select", "选中时自动弹出工具栏")
+        .setValue(s.mindmapNodeMenuTrigger ?? "right-click")
+        .onChange(value => {
+          s.mindmapNodeMenuTrigger = value === "select" ? "select" : "right-click";
+          store.save("workspaceMeta");
+          this.plugin.refreshMindmap();
+        }));
 
     new Setting(containerEl)
       .setName("脑图鼠标操作模式")

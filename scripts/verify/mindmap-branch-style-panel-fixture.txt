@@ -150,6 +150,7 @@ async function fresh() {
   };
   const store = new Store(storage as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.createStudySet("BILI2-01");
   const canvasId = store.activeCanvasId!;
   for (const partial of [

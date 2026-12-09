@@ -224,6 +224,7 @@ async function createHarness() {
   };
   const store = new Store(host);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.setStudyInterface("set-1", "scenes");
   store.enqueueReviewInDeck(["anchor-card", "beta-card"], "deck-1");
 

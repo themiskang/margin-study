@@ -68,7 +68,9 @@ async function fresh(host?: any) {
     adapter: { exists: async (path: string) => files.has(path), mkdir: async (path: string) => files.set(path, ''),
       write: async (path: string, value: string) => files.set(path, value), read: async (path: string) => files.get(path) } } };
   host ??= { app, loadData: async () => structuredClone(disk), saveData: async (value: any) => { disk = structuredClone(value); } };
-  const store = new Store(host); await store.load(); stores.push(store);
+  const store = new Store(host); await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
+  stores.push(store);
   const set = store.studySets[0] ?? store.createStudySet('L4 synthetic set');
   const canvasId = store.activeCanvasId!;
   let opens = 0; const jumps: any[] = [];

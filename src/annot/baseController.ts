@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影和脑图落位计算。
- * [OUTPUT]: 统一摘录落点、框选状态、标注菜单、双击分发和字符边界。提供挖空手柄与卡片正文同步。
+ * [OUTPUT]: 统一摘录落点、框选状态、可配置标注菜单、侧边批注和双击分发。提供挖空手柄与卡片正文同步。
  * [POS]: PDF 和 HTML 共用编辑生命周期。标注范围、挖空和卡片内容共用阅读器历史。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,8 +12,9 @@ import type MarginStudyPlugin from "../main";
 import { Annotation, AnnotationClozeSpan, AnnotationType, Card, CardType, DEFAULT_HANDWRITING_PRESETS, DomRange, HandwritingPresetId, HandwritingPresetSpec, MindNode, PdfRect, PdfPageGeometry, RecallHintRequest, RecallHintResult, RecallOptionKey, Stroke } from "../types";
 import { clampHandwritingWidth, handwritingPresetWidth, handwritingPresets } from "./handwritingPresets";
 import { uid } from "../utils/id";
-import { renderContextActionMenu } from "./contextActions";
-import type { ContextAction } from "./contextActions";
+import { ANNOTATION_MENU_CATALOG, COMPACT_ANNOTATION_ACTIONS, MINIMAL_ANNOTATION_ACTIONS,
+  defaultSelectionToolbarActions, openAnnotationToolbarCustomizer, renderContextActionMenu } from "./contextActions";
+import type { AnnotationMenuActionId, ContextAction } from "./contextActions";
 import { openExtendSpeech } from "../pdf/extendSpeech";
 import { aiErrorText } from "../ai/contracts";
 import { aiServiceFor } from "../ai/panel";
@@ -22,7 +23,7 @@ import type { CondenseLevel } from "../ai/condense";
 import { el, clear } from "../utils/dom";
 import { openTextModal, createModal } from "../utils/modal";
 import { todayStr } from "../srs";
-import { Menu, Notice } from "obsidian";
+import { Menu, Notice, setIcon } from "obsidian";
 import { VoiceRecorder, playVoice, chooseVoiceInput } from "../audio/voice";
 import { transcribeVoice } from "../audio/transcription";
 import { hasMic } from "../utils/platform";
@@ -376,6 +377,7 @@ function nestedClozeFrontRange(front: string, parentText: string, start: number,
 }
 export interface AnnotationMenuOptions {
   syncDocumentSelection?: boolean;
+  showSideNote?: boolean;
 }
 export type AssistiveCandidate = {box:DOMRect;text:string;target:SelTarget;range?:Range;image?:string|(()=>string|undefined)};
 
@@ -1113,6 +1115,7 @@ export abstract class BaseAnnotationController {
 
   /** 切换前先结束输入并落盘，旧异步 OCR 不可再写入新文档。 */
   async releaseDocument(preserveEditHistory = false, preserveRegionMode = false): Promise<void> {
+    this.removePop();
     this.closeSelectionSpeech?.(); this.closeSelectionSpeech = null;
     this.closeOverlayEditor?.();
     this.removeRecallHint();
@@ -1127,7 +1130,6 @@ export abstract class BaseAnnotationController {
     this.currentText = "";
     const selection=window.getSelection();if(selection?.rangeCount&&this.getScrollContainer().contains(selection.getRangeAt(0).commonAncestorContainer))selection.removeAllRanges();
     this.recall.clear();
-    this.removePop();
     this.inkLayers?.close();
     this.documentNotebooks?.close();
     this.setBlockSelectionMode(false);this.regionSession++;this.cancelOverlayPlacement(); this.closeOverlayEditor?.(); this.disposeOverlayElements();
@@ -1348,7 +1350,8 @@ export abstract class BaseAnnotationController {
   };
 
   private onDocMouseDown = (e: MouseEvent): void => {
-    if (this.popEl && !this.popEl.contains(e.target as Node)) this.removePop();
+    const target = e.target as Node;
+    if (this.popEl && !this.popEl.contains(target) && !this.sideNote?.element.contains(target)) this.removePop();
   };
 
   private pointerSelecting = false;
@@ -2288,9 +2291,10 @@ export abstract class BaseAnnotationController {
       this.closeSelectionSpeech?.();
       this.closeSelectionSpeech = openExtendSpeech(this.getScrollContainer(), text, "选区朗读");
     }});
-    const defaultPrimary = ["highlight", "excerpt-card", "cloze-card", "choose-excerpt-destination", "copy", ...actions.filter(action => action.group === "color").map(action => action.id), "fold", "extend-ink", "extend-text", "ask", "research"];
+    const scene = this.plugin.store.getEffectiveSceneSettings();
     renderContextActionMenu(pop, actions, {
-      primaryIds: this.plugin.store.getEffectiveSceneSettings().textSelectionMenuActions ?? defaultPrimary,
+      renderIcon: setIcon,
+      primaryIds: scene.textSelectionMenuActions ?? defaultSelectionToolbarActions(scene.colors),
       savePrimaryIds: ids => { this.plugin.store.setEffectiveSceneSettings({textSelectionMenuActions:ids}); },
       current: selectionIsCurrent, close, error: error => new Notice("操作失败：" + String(error)), layout: () => reposition(),
     });
@@ -2527,7 +2531,9 @@ export abstract class BaseAnnotationController {
     const revision = this.documentRevision;
     queueMicrotask(() => {
       if (revision !== this.documentRevision || this.disposed || this.releasing || !this.cache.includes(ann)) return;
-      this.onAnnClick(ann, new MouseEvent("click", { clientX:this.lastPoint.x, clientY:this.lastPoint.y }), { syncDocumentSelection:false });
+      this.onAnnClick(ann, new MouseEvent("click", { clientX:this.lastPoint.x, clientY:this.lastPoint.y }), {
+        syncDocumentSelection: false, showSideNote: false,
+      });
     });
   }
   // ===== Independent text/image overlays =====
@@ -4088,119 +4094,333 @@ export abstract class BaseAnnotationController {
   }
   // ===== 点击标注（两控制器完全相同） =====
   private annotationMoreAnchor?: HTMLButtonElement;
+  private sideNote?: { element: HTMLElement; commit: () => void };
 
   protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     ev.stopPropagation();
     if (this.isNotebookReference(ann)) return;
     if (ann.cardId && options?.syncDocumentSelection !== false) this.plugin.viewEvents?.onDocumentCardSelect?.(ann.cardId);
-    if (this.handleRecallClick(ann,ev)) return;
+    if (this.handleRecallClick(ann, ev)) return;
     this.removePop();
     document.dispatchEvent(new Event("ms-reader-menu-opening"));
-    const pop = el("div", { class: "ms-ann-pop" });
-    this.watchCompetingMenus();
-    const mk = (label: string, cb: () => void) => {
-      const b = el("button", { text: label });
-      b.addEventListener("click", () => {
-        cb();
-        this.removePop();
+    const pop = el("div", { class: "ms-ann-pop", "aria-label": "标注操作" });
+    const { store } = this.plugin;
+    const configured = store.settings.annotationMenuActions;
+    const custom = Array.isArray(configured)
+      ? [...new Set(configured)].filter(id => Object.prototype.hasOwnProperty.call(ANNOTATION_MENU_CATALOG, id)) : [];
+    const regular = ann.type !== "voice" && ann.type !== "pen";
+    const compact = regular && store.settings.pageMenuLayout === "compact";
+    const mk = (id: AnnotationMenuActionId, run: () => void, label: string = ANNOTATION_MENU_CATALOG[id][0], stay = false) => {
+      const button = el("button", { type: "button", text: label, "data-ann-action": id });
+      button.addEventListener("click", () => {
+        if (!stay) this.removePop();
+        run();
       });
-      return b;
+      return button;
     };
+    this.watchCompetingMenus();
     if (ann.type === "voice" && ann.audioPath) {
-      pop.append(mk("播放", () => {const revision=this.documentRevision;this.closeMediaPlayer?.();void openMediaPlayer(this.plugin.app,ann.audioPath!,ann.mediaKind??"audio").then(close=>{if(revision!==this.documentRevision||this.disposed)close();else this.closeMediaPlayer=close;}).catch(error=>new Notice("播放失败："+String(error)));}));
-      pop.append(mk("转写文字（粘贴/编辑）", () => this.editVoiceTranscript(ann)));
-      pop.append(mk("本地自动转写", () => this.editVoiceTranscript(ann, true)));
+      pop.append(mk("play-voice", () => {const revision=this.documentRevision;this.closeMediaPlayer?.();void openMediaPlayer(this.plugin.app,ann.audioPath!,ann.mediaKind??"audio").then(close=>{if(revision!==this.documentRevision||this.disposed)close();else this.closeMediaPlayer=close;}).catch(error=>new Notice("播放失败："+String(error)));}));
+      pop.append(mk("edit-transcript", () => this.editVoiceTranscript(ann)));
+      pop.append(mk("transcribe", () => this.editVoiceTranscript(ann, true)));
     }
     if (ann.type !== "voice" && ann.type !== "pen") {
       pop.append(
-        mk("摘录卡", () => this.makeCard(ann, "excerpt")),
-        mk("评论卡", () => this.makeCard(ann, "comment")),
-        mk("闪卡", () => this.makeCard(ann, "flashcard")),
-        mk("填空卡", () => this.openAnnotationCloze(ann))
+        mk("excerpt-card", () => this.makeCard(ann, "excerpt")),
+        mk("comment-card", () => this.makeCard(ann, "comment")),
+        mk("flashcard", () => this.makeCard(ann, "flashcard")),
+        mk("cloze-card", () => this.openAnnotationCloze(ann))
       );
-      pop.append(mk("摘录到…", () => {
+      pop.append(mk("choose-excerpt-destination", () => {
         void this.chooseAnnotationExcerptDestination(ann).catch(error => new Notice("无法打开摘录位置：" + String(error)));
       }));
-      pop.append(mk("切换整卡遮挡", () => {
-        if (!ann.cardId || !this.plugin.store.getCard(ann.cardId)) this.makeCard(ann,"excerpt",true);
-        if (!ann.cardId) return;
-        const node = this.plugin.store.nodes.find(n => n.cardId === ann.cardId && n.canvasId === this.plugin.store.activeCanvasId);
-        if (node) this.plugin.store.toggleNodeOcclusion([node.id]); else this.plugin.store.toggleCardOcclusion([ann.cardId]);
+      const occlusionTarget = () => {
+        const card = ann.cardId ? store.getCard(ann.cardId) : undefined;
+        const node = card && store.nodes.find(n => n.cardId === card.id && n.canvasId === store.activeCanvasId);
+        return { card, node };
+      };
+      const blocked = () => {
+        const { card, node } = occlusionTarget();
+        return !!(node?.occluded ?? card?.occluded);
+      };
+      const occlusion = mk("toggle-occlusion", () => {
+        if (!occlusionTarget().card) this.makeCard(ann, "excerpt", true);
+        const { card, node } = occlusionTarget();
+        if (!card) return;
+        if (node) store.toggleNodeOcclusion([node.id]); else store.toggleCardOcclusion([card.id]);
         this.syncOcclusionElements();
-      }));
-      pop.append(mk(ann.noteText ? "编辑批注" : "加批注", () => this.editNote(ann)));
+        if (custom.length) occlusion.setAttribute("aria-pressed", String(blocked()));
+      }, undefined, !!custom.length);
+      if (custom.length) occlusion.setAttribute("aria-pressed", String(blocked()));
+      pop.append(occlusion);
+      pop.append(mk("edit-note", () => this.editNote(ann), ann.noteText ? "编辑批注" : "加批注"));
       if (!ann.overlay && ann.type === "region" && this.canEditRegionSelection(ann)) {
-        pop.append(mk("调整选区", () => this.beginRegionResize(ann)), mk("重新框选", () => this.beginRegionReselect(ann)));
+        pop.append(mk("resize-selection", () => this.beginRegionResize(ann)), mk("reselect-region", () => this.beginRegionReselect(ann)));
       } else if (this.canReselectText(ann)) {
-        pop.append(mk("重选范围", () => this.beginTextReselect(ann)));
+        pop.append(mk("reselect-text", () => this.beginTextReselect(ann)));
       }
       if (ann.type === "region") {
-        pop.append(mk("加入脑图", () => this.addRegionToMindmap(ann)));
+        pop.append(mk("add-to-mindmap", () => this.addRegionToMindmap(ann)));
       }
       const mapped=ann.cardId&&this.plugin.store.nodes.find(node=>node.cardId===ann.cardId&&node.canvasId===this.plugin.store.activeCanvasId);
-      if(mapped)pop.append(mk("撤出脑图",()=>{if(this.plugin.store.removeExcerptFromMindmap(mapped.id)){this.plugin.refreshMindmap();new Notice("已撤出脑图，文档标注保留");}}));
+      if(mapped)pop.append(mk("remove-from-mindmap",()=>{if(this.plugin.store.removeExcerptFromMindmap(mapped.id)){this.plugin.refreshMindmap();new Notice("已撤出脑图，文档标注保留");}}));
       Object.assign(pop.style, { flexWrap: "wrap", boxSizing: "border-box", maxWidth: "calc(100vw - 16px)" });
       pop.append(
-        mk("在脑图中查看", () => { void this.openAnnotationInMindmap(ann); }),
-        mk("打开复习卡", () => { void this.openAnnotationReview(ann); }),
-        mk("查看卡片", () => { void this.openAnnotationCardDetail(ann); }),
+        mk("open-mindmap", () => { void this.openAnnotationInMindmap(ann); }),
+        mk("open-review", () => { void this.openAnnotationReview(ann); }),
+        mk("view-card", () => { void this.openAnnotationCardDetail(ann); }),
       );
     } else if (ann.type === "pen") {
-      pop.append(mk("变成卡片", () => this.makeCard(ann, "excerpt")));
+      pop.append(mk("ink-card", () => this.makeCard(ann, "excerpt")));
       if (ann.hostAnnotationId) {
-        pop.append(mk("解除绑定", () => { this.bindInkToHost(ann.id, undefined); }));
+        pop.append(mk("unbind-ink", () => { this.bindInkToHost(ann.id, undefined); }));
       }
-      if (ann.sourceDocPath && ann.sourceDocId && ann.sourcePage) pop.append(mk("笔迹回源", () => {
+      if (ann.sourceDocPath && ann.sourceDocId && ann.sourcePage) pop.append(mk("ink-source", () => {
         const workspace = this.plugin.studyWorkspace;
         if (!workspace) { new Notice("请在学习工作区中打开笔迹来源"); return; }
         void workspace.jumpToHandwritingSource(ann).catch(error => new Notice("无法跳转笔迹来源：" + String(error)));
       }));
     }
-    pop.append(mk("删除", () => this.deleteAnn(ann)));
+    pop.append(mk("delete", () => this.deleteAnn(ann)));
+    const scroll = this.getScrollContainer();
+    const mark = ev.target instanceof Element
+      ? ev.target.closest<HTMLElement>(".ms-ann[data-ann-id],.ms-hl[data-ann-id]") : null;
+    const point = new DOMRect(ev.clientX, ev.clientY);
+    const anchor = () => {
+      if (mark?.isConnected && mark.dataset.annId === ann.id) {
+        const rects = Array.from(mark.getClientRects());
+        return rects.find(rect => ev.clientX >= rect.left && ev.clientX <= rect.right &&
+          ev.clientY >= rect.top && ev.clientY <= rect.bottom) ?? rects[0] ?? point;
+      }
+      const hits = scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`);
+      for (const hit of hits) {
+        for (const rect of hit.getClientRects()) {
+          if (ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom) return rect;
+        }
+      }
+      return point;
+    };
+    const layout = () => this.placeAnnotationMenu(pop, anchor(), ann.id);
+    const direct = Array.from(pop.querySelectorAll("button"));
+    if (custom.length && regular) direct.push(this.annotationColorControl(ann, layout));
+    const minimal = custom.length === MINIMAL_ANNOTATION_ACTIONS.length &&
+      custom.every((id, index) => id === MINIMAL_ANNOTATION_ACTIONS[index]);
+    const pinned = custom.length ? custom.filter(id => !(minimal && id === "excerpt-card" && ann.cardId && store.getCard(ann.cardId)))
+      : compact ? COMPACT_ANNOTATION_ACTIONS : undefined;
     document.body.append(pop);
     this.popEl = pop;
-    if (this.plugin.store.settings.pageMenuLayout === "compact" && ann.type !== "voice" && ann.type !== "pen") {
-      // PDF 阅读器在父方法返回后追加留白。先收齐原按钮，再测量浮窗。
-      queueMicrotask(() => {
-        if (this.popEl !== pop) return;
-        this.compactAnnotationMenu(pop);
-        this.placeAnnotationMenu(pop, ev);
+    if (pinned) this.arrangeAnnotationMenu(pop, direct, pinned, !!custom.length, layout);
+    layout();
+    // PDF 在父方法返回后追加留白。标记其动作 ID，再按同一规则归入常用项或更多。
+    queueMicrotask(() => {
+      if (this.popEl !== pop) return;
+      const lateAction = pop.querySelector<HTMLButtonElement>(":scope > button:not([data-ann-action])");
+      if (!lateAction) return;
+      lateAction.dataset.annAction = "extend";
+      direct.push(lateAction);
+      if (pinned) this.arrangeAnnotationMenu(pop, direct, pinned, !!custom.length, layout);
+      layout();
+    });
+    if (regular && options?.showSideNote !== false && store.settings.annotationClickCommentPopover !== false) {
+      this.showSideNotePopover(ann, anchor());
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.removePop();
+    };
+    window.addEventListener("scroll", layout, true);
+    window.addEventListener("resize", layout);
+    document.addEventListener("keydown", onEscape, true);
+    this.closeSelectionPop = () => {
+      window.removeEventListener("scroll", layout, true);
+      window.removeEventListener("resize", layout);
+      document.removeEventListener("keydown", onEscape, true);
+    };
+  }
+
+  private annotationColorControl(ann: Annotation, layout: () => void): HTMLButtonElement {
+    const button = el("button", { type: "button", "data-ann-action": "color", "aria-label": "标注颜色",
+      "aria-expanded": "false", text: "颜色" });
+    const dot = el("span", { "aria-hidden": "true", style: "display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px;border:1px solid var(--background-modifier-border)" });
+    dot.style.backgroundColor = ann.color;
+    button.append(dot);
+    button.addEventListener("click", () => {
+      const pop = this.popEl;
+      if (!pop) return;
+      const existing = pop.querySelector(".ms-ann-colors");
+      existing?.remove();
+      button.setAttribute("aria-expanded", String(!existing));
+      if (!existing) {
+        const colors = el("div", { class: "ms-ann-colors", role: "group", "aria-label": "标注颜色",
+          style: "display:flex;flex:1 0 100%;gap:4px;flex-wrap:wrap;padding:2px 0" });
+        for (const color of new Set(this.plugin.store.getEffectiveSceneSettings().colors)) {
+          const swatch = el("button", { type: "button", class: "ms-context-color", title: color,
+            "aria-label": "标注颜色 " + color, "aria-pressed": String(ann.color === color),
+            "data-ann-action": "color:" + color });
+          swatch.style.backgroundColor = color;
+          swatch.style.border = "1px solid var(--background-modifier-border)";
+          swatch.style.outline = ann.color === color ? "2px solid var(--interactive-accent)" : "";
+          swatch.addEventListener("click", () => {
+            if (!this.cache.includes(ann)) return;
+            if (ann.color !== color) {
+              ann.color = color;
+              this.persist();
+              this.onAnnotationsChanged();
+            }
+            dot.style.backgroundColor = color;
+            for (const item of colors.querySelectorAll("button")) {
+              const selected = item === swatch;
+              item.setAttribute("aria-pressed", String(selected));
+              item.style.outline = selected ? "2px solid var(--interactive-accent)" : "";
+            }
+          });
+          colors.append(swatch);
+        }
+        pop.append(colors);
+      }
+      layout();
+    });
+    return button;
+  }
+
+  private arrangeAnnotationMenu(pop: HTMLElement, controls: HTMLButtonElement[], primaryIds: readonly string[],
+    custom: boolean, layout: () => void): void {
+    const buttons = new Map(controls.map(button => [button.dataset.annAction, button]));
+    const primary = primaryIds.flatMap(id => buttons.get(id) ?? []);
+    const remaining = Object.entries(ANNOTATION_MENU_CATALOG).flatMap(([id, [, group]]) => {
+      const button = buttons.get(id);
+      return !button || primary.includes(button) ? [] : [{ group, button }];
+    });
+    const more = el("button", { type: "button", text: "更多 ▾", "data-ann-action": "more",
+      "aria-haspopup": "menu", "aria-expanded": "false" });
+    const customize = () => {
+      this.removePop();
+      openAnnotationToolbarCustomizer(this.plugin);
+    };
+    const groups = [...new Set(remaining.map(action => action.group))];
+    if (custom) {
+      more.removeAttribute("aria-haspopup");
+      const overflow = el("div", { role: "group", "aria-label": "更多标注操作",
+        style: "flex:1 0 100%;width:0;border-top:1px solid var(--divider-color);padding:4px 0" });
+      for (const group of groups) {
+        overflow.append(el("div", { text: group, style: "padding:4px 6px;color:var(--text-muted);font-size:11px" }));
+        overflow.append(el("div", { style: "display:flex;flex-wrap:wrap" },
+          remaining.filter(action => action.group === group).map(action => action.button)));
+      }
+      const configure = el("button", { type: "button", text: "自定义常用工具…", "data-ann-action": "customize" });
+      configure.addEventListener("click", customize);
+      overflow.append(configure);
+      more.addEventListener("click", () => {
+        if (overflow.isConnected) overflow.remove();
+        else pop.append(overflow);
+        more.setAttribute("aria-expanded", String(overflow.isConnected));
+        layout();
       });
-    } else this.placeAnnotationMenu(pop, ev);
-  }
-
-  private placeAnnotationMenu(pop: HTMLElement, ev: MouseEvent): void {
-    const rect = pop.getBoundingClientRect();
-    let x = ev.clientX + 8;
-    let y = ev.clientY + 8;
-    if (x + rect.width > window.innerWidth) x = window.innerWidth - rect.width - 8;
-    if (y + rect.height > window.innerHeight) y = ev.clientY - rect.height - 8;
-    pop.style.left = `${Math.max(8, x)}px`;
-    pop.style.top = `${Math.max(8, y)}px`;
-  }
-
-  private compactAnnotationMenu(pop: HTMLElement): void {
-    const buttons = new Map(Array.from(pop.querySelectorAll("button"), button => [button.textContent, button]));
-    const primary = ["在脑图中查看", "打开复习卡", "填空卡", buttons.has("编辑批注") ? "编辑批注" : "加批注", "删除"];
-    const groups = [
-      ["卡片与摘录", ["摘录卡", "评论卡", "闪卡", "摘录到…", "查看卡片"]],
-      ["编辑与选区", ["切换整卡遮挡", "调整选区", "重新框选", "重选范围"]],
-      ["脑图与留白", ["加入脑图", "撤出脑图", "留白"]],
-    ] as const;
-    const more = el("button", { type: "button", text: "更多 ▾", "aria-haspopup": "menu", "aria-expanded": "false" });
+      pop.style.flexWrap = "wrap";
+      pop.replaceChildren(...primary, more);
+      return;
+    }
     more.addEventListener("click", () => {
       showToolbarMenu(more, menu => {
-        for (const [label, names] of groups) {
-          const actions = names.flatMap(name => buttons.get(name) ?? []);
-          if (!actions.length) continue;
-          menu.addItem(item => item.setTitle(label).setIsLabel(true));
-          addToolbarMenuControls(menu, actions);
+        for (const group of groups) {
+          menu.addItem(item => item.setTitle(group).setIsLabel(true));
+          addToolbarMenuControls(menu, remaining.filter(action => action.group === group).map(action => action.button));
         }
+        menu.addItem(item => item.setTitle("自定义常用工具…").onClick(customize));
       });
       this.removePop();
       this.annotationMoreAnchor = more;
     });
-    pop.replaceChildren(...primary.flatMap(label => buttons.get(label) ?? []), more);
+    pop.replaceChildren(...primary, more);
+  }
+
+  private placeAnnotationMenu(pop: HTMLElement, anchor: DOMRect, annId: string): void {
+    const { innerWidth: width, innerHeight: height } = window;
+    Object.assign(pop.style, { width: "max-content", maxWidth: "calc(100vw - 16px)", boxSizing: "border-box",
+      maxHeight: this.sideNote ? `${Math.max(0, (height - 24) / 2)}px` : "calc(100vh - 16px)", overflow: "auto" });
+    const { width: popWidth, height: popHeight } = pop.getBoundingClientRect();
+    const clamp = (value: number, limit: number) => Math.max(8, Math.min(value, limit - 8));
+    const x = clamp(anchor.left, width - popWidth);
+    const belowAnchor = anchor.bottom + 8, aboveAnchor = anchor.top - popHeight - 8;
+    const fits = (top: number) => top >= 8 && top + popHeight <= height - 8;
+    const nearbyMarks = [...this.getScrollContainer().querySelectorAll<HTMLElement>(".ms-ann[data-ann-id],.ms-hl[data-ann-id]")]
+      .filter(mark => mark.dataset.annId !== annId)
+      .map(mark => mark.getBoundingClientRect())
+      .filter(rect => rect.width && rect.height && rect.left < x + popWidth && rect.right > x && rect.bottom > 8 && rect.top < height - 8);
+    const clearOfMarks = (top: number) => fits(top) &&
+      !nearbyMarks.some(rect => top < rect.bottom && top + popHeight > rect.top);
+    // 紧邻的标注各自保留点击区域。正上方和正下方都被占用时，查找最近的空隙。
+    const gaps = () => nearbyMarks.flatMap(rect => [rect.bottom + 8, rect.top - popHeight - 8])
+      .sort((a, b) => Math.abs(a - belowAnchor) - Math.abs(b - belowAnchor));
+    let y = [belowAnchor, aboveAnchor].find(clearOfMarks) ?? gaps().find(clearOfMarks) ??
+      clamp(fits(belowAnchor) ? belowAnchor : aboveAnchor, height - popHeight);
+    const note = this.sideNote?.element;
+    if (note) {
+      note.style.maxHeight = `${Math.min(220, Math.max(0, (height - 24) / 2))}px`;
+      const box = note.getBoundingClientRect();
+      const right = anchor.right + 10, left = anchor.left - box.width - 10;
+      const noteX = clamp(right + box.width <= width - 8 ? right : left, width - box.width);
+      let noteY = clamp(anchor.top, height - box.height);
+      if (noteX < x + popWidth && noteX + box.width > x && noteY < y + popHeight && noteY + box.height > y) {
+        const below = y + popHeight + 8, noteAbove = y - box.height - 8;
+        if (below + box.height <= height - 8) noteY = below;
+        else if (noteAbove >= 8) noteY = noteAbove;
+        else { y = 8; noteY = y + popHeight + 8; }
+      }
+      note.style.left = `${noteX}px`;
+      note.style.top = `${noteY}px`;
+    }
+    pop.style.left = `${x}px`;
+    pop.style.top = `${y}px`;
+  }
+
+  private showSideNotePopover(ann: Annotation, anchorRect: DOMRect): void {
+    const pop = this.popEl;
+    if (!pop || !this.cache.includes(ann)) return;
+    const element = el("div", { class: "ms-ann-side-note", role: "region", "aria-label": "批注",
+      style: "position:fixed;z-index:9999;box-sizing:border-box;width:min(236px,calc(100vw - 16px));max-height:220px;overflow:auto;padding:8px;display:grid;gap:4px;background:var(--background-primary);color:var(--text-normal);border:1px solid var(--divider-color);border-radius:8px;box-shadow:0 4px 16px #0004" });
+    const text = el("textarea", { "aria-label": "快速批注", placeholder: "输入批注…", rows: 3,
+      style: "width:100%;min-width:0;box-sizing:border-box;resize:vertical;font:inherit" });
+    let saved = ann.noteText;
+    text.value = saved ?? "";
+    const status = el("span", { role: "status", style: "font-size:11px;color:var(--text-muted)" });
+    const close = el("button", { type: "button", "aria-label": "关闭快速批注", text: "×",
+      style: "min-width:24px;min-height:24px;padding:0" });
+    const commit = () => {
+      const value = text.value.trim() ? text.value : "";
+      if (value === (saved ?? "")) return;
+      const current = this.cache.find(item => item.id === ann.id);
+      if (current !== ann || current.noteText !== saved || current.mediaDeleted || current.overlay?.deleted) {
+        status.textContent = "批注已变化，请重新打开";
+        return;
+      }
+      saved = current.noteText = value;
+      this.persist();
+      this.afterNoteEdited(current);
+      for (const region of this.getScrollContainer().querySelectorAll<HTMLElement>(
+        `.ms-ann-region[data-ann-id="${CSS.escape(current.id)}"]`,
+      )) region.title = value || current.text.slice(0, 120) || "区域摘录";
+      const edit = pop.querySelector('[data-ann-action="edit-note"]');
+      if (edit) edit.textContent = value ? "编辑批注" : "加批注";
+      status.textContent = "已保存";
+    };
+    text.addEventListener("input", () => { status.textContent = "待保存"; });
+    text.addEventListener("blur", commit);
+    text.addEventListener("keydown", event => {
+      if (event.isComposing || event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      commit();
+    });
+    close.addEventListener("click", () => this.removePop());
+    element.append(el("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:4px" }, [
+      el("span", { text: "快速批注" }), close,
+    ]), text, status);
+    document.body.append(element);
+    this.sideNote = { element, commit };
+    this.placeAnnotationMenu(pop, anchorRect, ann.id);
   }
 
   private annotationExcerptCard(ann: Annotation): Card {
@@ -4637,6 +4857,12 @@ export abstract class BaseAnnotationController {
   }
 
   protected removePop(): void {
+    const note = this.sideNote;
+    this.sideNote = undefined;
+    if (note) {
+      note.commit();
+      note.element.remove();
+    }
     if (this.annotationMoreAnchor) {
       closeToolbarMenu(this.annotationMoreAnchor);
       this.annotationMoreAnchor = undefined;

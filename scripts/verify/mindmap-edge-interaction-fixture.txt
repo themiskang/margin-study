@@ -80,6 +80,7 @@ async function fresh() {
   };
   const store = new Store(adapter as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.createStudySet("FX-2");
   const canvasId = store.activeCanvasId!;
   for (const [id, title, x, y, parentId] of [

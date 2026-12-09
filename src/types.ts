@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、页面菜单与脑图偏好、画布外观、全局与学习集摘录落点、文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、标注浮窗与脑图菜单偏好、画布外观、摘录落点和文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -464,6 +464,8 @@ export interface MarginStudySettings {
   assistiveExcerpt?: boolean;
   /** 完成摘录后自动弹出标注操作菜单，默认关闭。 */
   excerptPopup?: boolean;
+  annotationClickCommentPopover?: boolean;
+  annotationMenuActions?: string[];
   textSelectionMenuActions?: string[];
   excerptLockColors?: boolean;
   excerptAutoExpandRect?: boolean;
@@ -483,6 +485,7 @@ export interface MarginStudySettings {
   mindmapShowClozeAnswers?: boolean;
   immersive: boolean; // 沉浸模式
   mindmapMouseMode?: MindmapMouseMode;
+  mindmapNodeMenuTrigger?: "right-click" | "select";
   theme: ThemeMode; // 界面主题：亮/暗/跟随系统
   accent: string; // 主题色预设 id（见 ACCENTS）
   /** 在「摘录 / 书写」场景拖选文字松手后是否自动生成高亮（默认 false，仅选中并弹出操作菜单）。 */
@@ -530,6 +533,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   mindmapShowClozeAnswers: true,
   immersive: false,
   mindmapMouseMode: "trackpad",
+  mindmapNodeMenuTrigger: "right-click",
   theme: "light",
   readingTheme: "white",
   readingMode: "vertical",
@@ -538,6 +542,8 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   mobileLowRes: true,
   assistiveExcerpt: true,
   excerptPopup: false,
+  annotationClickCommentPopover: true,
+  annotationMenuActions: undefined,
   excerptLockColors: false,
   excerptAutoExpandRect: false,
   nestedRegionOcclusion: true,

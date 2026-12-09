@@ -52,6 +52,7 @@ async function fresh() {
   };
   const store = new Store(adapter as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.createStudySet("FB-05");
   const canvasId = store.activeCanvasId!;
   for (const [id, x, y, parentId] of [

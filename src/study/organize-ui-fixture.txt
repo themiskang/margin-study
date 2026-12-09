@@ -47,7 +47,9 @@ async function fresh(existing?: any) {
   const app: any = { vault: { getFiles: () => [pdf], getAbstractFileByPath: (path: string) => path === pdf.path ? pdf : null,
     adapter: { exists: async (path: string) => files.has(path), mkdir: async (path: string) => files.set(path,''), write: async (path: string,value: string) => files.set(path,value), read: async (path: string) => files.get(path) } } };
   const host = existing ?? { app, loadData: async () => structuredClone(disk), saveData: async (value: any) => { disk = structuredClone(value); } };
-  const store = new Store(host); await store.load(); stores.push(store);
+  const store = new Store(host); await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
+  stores.push(store);
   const set = store.studySets[0] ?? store.createStudySet('Study'); const canvasId = store.activeCanvasId!;
   let opens = 0; const events: string[] = [], sentinel = { name: 'independent-sidebar' };
   const plugin: any = { store, app: host.app, activeReader: null, sidebar: sentinel, refreshSidebar(){}, refreshMindmap(){}, viewEvents: { onMindmapCardSelect: (id: string) => events.push(id) },

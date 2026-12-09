@@ -70,6 +70,7 @@ async function fresh() {
   const store = new Store({ app, loadData: async () => structuredClone(disk),
     saveData: async (value: object) => { disk = structuredClone(value); } } as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   const set = store.createStudySet("FB-04", [source.path]);
   const canvasId = store.activeCanvasId!;
   const other = store.createCanvas(set.id, "另一脑图");

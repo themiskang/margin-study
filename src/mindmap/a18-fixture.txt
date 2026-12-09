@@ -43,7 +43,9 @@ async function fresh() {
   let disk: any = {}; const files = new Map<string, string>();
   const app: any = { vault: { getFiles: () => [], getAbstractFileByPath: () => null, adapter: { exists: async (path: string) => files.has(path), mkdir: async (path: string) => files.set(path, ''), write: async (path: string, value: string) => files.set(path, value), read: async (path: string) => files.get(path) } } };
   const storage: any = { app, loadData: async () => structuredClone(disk), saveData: async (value: any) => { disk = structuredClone(value); } };
-  let store = new Store(storage); await store.load(); stores.push(store); store.createStudySet('A18'); const canvasId = store.activeCanvasId!;
+  let store = new Store(storage); await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
+  stores.push(store); store.createStudySet('A18'); const canvasId = store.activeCanvasId!;
   store.addCard({ id: 'card-root', docPath: 'source.pdf', type: 'flashcard', title: '标题', front: '原文 [链接](https://example.com)', back: '答案正文', tags: ['样本'], links: [], createdAt: '2026-01-01T00:00:00.000Z' });
   store.addCard({ id: 'card-child', docPath: 'source.pdf', type: 'comment', title: '子卡', front: '子卡正文', back: '子卡笔记', tags: [], links: ['card-root'], createdAt: '2026-01-02T00:00:00.000Z' });
   store.addNode({ id: 'root', canvasId, parentId: null, cardId: 'card-root', title: '节点标题', collapsed: false, x: 40, y: 40 });

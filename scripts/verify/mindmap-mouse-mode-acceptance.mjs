@@ -59,6 +59,7 @@ async function acceptance() {
     return store;
   };
   const store = plugin.store = await reload();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.createStudySet("脑图鼠标验收");
   for (const [id, x, y, parentId] of [["a", 110, 160, null], ["b", 390, 160, "a"], ["c", 675, 160, null]]) {
     store.addNode({ id, x, y, parentId, title: id, canvasId: store.activeCanvasId, collapsed: false });

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖脑图数据、显示偏好、分支与连线几何、摘录落点、卡片挖空与图片遮盖和手写控制器。studyControls 提供删除确认。
- * [OUTPUT]: 绘制共享主干、摘录父节点旗帜及落点菜单。提供事务化分支编辑、带避让的调序与自动排列、分支样式面板与节点选择器。
+ * [OUTPUT]: 绘制共享主干和摘录父节点旗帜。提供节点菜单与浮条、事务化分支编辑、避让排列和节点选择器。
  * [POS]: 按鼠标模式分派画布手势。联动定位按画布坐标居中。编辑视图显示挖空原文和图片遮盖位置。回忆与复习沿用揭晓行为。图片加载后按实测坐标重画连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1209,23 +1209,11 @@ export class MindmapRenderer {
   }
 
   // ===== 节点浮动工具栏 =====
-  private buildNodeToolbar(toolbar: HTMLElement, multiple = false): void {
-    clear(toolbar);
-    const item = (action: string, label: string, icon: string, title: string, cb: (event: MouseEvent) => void, iconOnly = false) => {
-      const b = el("button", { class: "ms-node-tb-item", title, "aria-label": label, "data-action": action, type: "button" });
-      // MN5 keeps the first cluster icon-only; the four named actions stay as text.
-      if (iconOnly) b.dataset.iconOnly = "true";
-      const glyph = el("span", { class: "ms-selection-icon", "aria-hidden": "true" });
-      setIcon(glyph, icon);
-      b.append(glyph, el("span", { class: "ms-selection-label", text: label }));
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        cb(e);
-      });
-      return b;
-    };
+  private nodeToolbarActions(multiple: boolean) {
+    const item = (action: string, label: string, icon: string, title: string,
+      run: (event: MouseEvent) => void, iconOnly = false) => ({ action, label, icon, title, run, iconOnly });
     if (multiple) {
-      toolbar.append(
+      return [
         item("cut", "剪切", "scissors", "剪切选中卡片和子树", () => this.cutNodes(), true),
         item("copy", "复制", "copy", "复制选中卡片和子树", () => this.copyNodes(), true),
         item("color", "颜色", "palette", "设置卡片颜色", () => this.pickColor(), true),
@@ -1244,12 +1232,11 @@ export class MindmapRenderer {
         }),
         item("delete", "删除", "trash-2", "选择移除脑图节点或删除卡片", () => this.deleteSelectedNodes(), true),
         item("more", "更多", "ellipsis", "更多卡片操作", (event) => this.showSelectionMore(event), true)
-      );
-      return;
+      ];
     }
     // MN5 order: icon actions (colours/tags/delete are unlabelled icons there), then
     // 分支布局 / 焦点 / 链接 / 添加复习, then 更多. Self-made 退出多选 stays at the end.
-    toolbar.append(
+    return [
       item("cut", "剪切", "scissors", "剪切选中卡片和子树", () => this.cutNodes(), true),
       item("copy", "复制", "copy", "复制选中卡片和子树", () => this.copyNodes(), true),
       item("color", "颜色", "palette", "设置卡片颜色", () => this.pickColor(), true),
@@ -1265,7 +1252,24 @@ export class MindmapRenderer {
       item("review", "添加复习", "graduation-cap", "把选中卡片加入当前复习卡组", () => this.enrollSelectedForReview()),
       item("more", "更多", "ellipsis", "更多卡片操作", (event) => this.showSelectionMore(event), true),
       item("close", "退出多选", "x", "退出选择模式", () => this.exitSelection(), true)
-    );
+    ];
+  }
+
+  private buildNodeToolbar(toolbar: HTMLElement, multiple = false): void {
+    clear(toolbar);
+    for (const { action, label, icon, title, run, iconOnly } of this.nodeToolbarActions(multiple)) {
+      const b = el("button", { class: "ms-node-tb-item", title, "aria-label": label, "data-action": action, type: "button" });
+      // MN5 keeps the first cluster icon-only; the four named actions stay as text.
+      if (iconOnly) b.dataset.iconOnly = "true";
+      const glyph = el("span", { class: "ms-selection-icon", "aria-hidden": "true" });
+      setIcon(glyph, icon);
+      b.append(glyph, el("span", { class: "ms-selection-label", text: label }));
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        run(e);
+      });
+      toolbar.append(b);
+    }
   }
 
   private selectedCardId(): string | undefined {
@@ -1503,7 +1507,8 @@ export class MindmapRenderer {
       this.nodeToolbarEl.dataset.mode = String(multiple);
       this.buildNodeToolbar(this.nodeToolbarEl, multiple);
     }
-    this.nodeToolbarEl.style.display = this.selectionSource === "direct" && (multiple || count > 0) ? "flex" : "none";
+    this.nodeToolbarEl.style.display = this.plugin.store.settings.mindmapNodeMenuTrigger === "select" &&
+      this.selectionSource === "direct" && (multiple || count > 0) ? "flex" : "none";
     this.nodeToolbarEl.setAttribute("data-selection", String(count));
     this.nodeToolbarEl.setAttribute("aria-label", `${multiple ? "多选" : "卡片"}操作，已选 ${count} 张卡片`);
     this.root?.setAttribute("data-selection-mode", multiple ? "multiple" : "single");
@@ -4426,14 +4431,11 @@ export class MindmapRenderer {
       .onClick(() => confirmNodeDeletion(store, ids, () => this.finishNodeDeletion(), "delete")));
     this.addParentNodeActions(menu, nodes);
     if (reason) menu.addItem(item => item.setTitle(reason).setIsLabel(true));
-    menu.addItem(item => item.setTitle("颜色/标签").setDisabled(!card).onClick(() => {
-      if (!card) return;
-      const appearance = new Menu();
-      trackCardActionMenu(appearance);
-      appearance.addItem(entry => entry.setTitle("颜色").onClick(() => openCardColorPicker(this.plugin, card.id, refresh)));
-      appearance.addItem(entry => entry.setTitle("标签").onClick(() => openCardTagsEditor(this.plugin, card.id, refresh)));
-      appearance.showAtMouseEvent(event);
-    }));
+    for (const { action, label, run } of this.nodeToolbarActions(nodes.length > 1)) {
+      if (["edit", "more", "close"].includes(action) || (action === "delete" && nodes.length === 1)) continue;
+      const title = action === "link" ? "添加链接" : label;
+      menu.addItem(item => item.setTitle(title).onClick(() => run(event)));
+    }
     if (nodes.length === 1) this.addNodeCreationItems(menu, node);
     if (nodes.length === 1 && node.parentId) {
       const ref: EdgeRef = { kind: "structural", from: node.parentId, to: node.id };
@@ -4467,10 +4469,12 @@ export class MindmapRenderer {
         title: c,
       });
       b.addEventListener("click", () => {
-        for (const n of nodes) {
-          if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { color: c, colorIndex: index });
-          else this.plugin.store.updateNode(n.id, { color: c });
-        }
+        this.plugin.store.libraryTransaction("设置节点颜色", () => {
+          for (const n of nodes) {
+            if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { color: c, colorIndex: index });
+            else this.plugin.store.updateNode(n.id, { color: c });
+          }
+        });
         this.plugin.refreshMindmap();
         this.render();
         close();
@@ -4479,10 +4483,12 @@ export class MindmapRenderer {
     }
     const clearBtn = el("button", { class: "ms-btn", text: "清除颜色" });
     clearBtn.addEventListener("click", () => {
-      for (const n of nodes) {
-        if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { color: undefined });
-        else this.plugin.store.updateNode(n.id, { color: undefined });
-      }
+      this.plugin.store.libraryTransaction("清除节点颜色", () => {
+        for (const n of nodes) {
+          if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { color: undefined });
+          else this.plugin.store.updateNode(n.id, { color: undefined });
+        }
+      });
       this.plugin.refreshMindmap();
       this.render();
       close();
@@ -4507,10 +4513,12 @@ export class MindmapRenderer {
         .split(/[\n,，]/)
         .map((s) => s.trim())
         .filter(Boolean);
-      for (const n of nodes) {
-        if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { tags });
-        else this.plugin.store.updateNode(n.id, { tags });
-      }
+      this.plugin.store.libraryTransaction("编辑节点标签", () => {
+        for (const n of nodes) {
+          if (n.cardId && this.plugin.store.getCard(n.cardId)) this.plugin.store.updateCard(n.cardId, { tags });
+          else this.plugin.store.updateNode(n.id, { tags });
+        }
+      });
       this.plugin.refreshMindmap();
       this.render();
       close();

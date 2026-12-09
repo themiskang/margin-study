@@ -124,6 +124,7 @@ async function boot() {
   };
   const store = new Store(storage as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   const set = store.createStudySet("父节点测试", files.map(file => file.path));
   store.setStudyInterface(set.id, "scenes");
   const canvasId = store.activeCanvasId!;

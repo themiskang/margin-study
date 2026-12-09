@@ -82,6 +82,7 @@ async function fresh(nativeChrome: boolean) {
   };
   const store = new Store(storage as any);
   await store.load();
+  store.settings.mindmapNodeMenuTrigger = "select";
   store.createStudySet("BILI-01");
   const canvasId = store.activeCanvasId!;
   for (const [id, parentId, x, y] of [
