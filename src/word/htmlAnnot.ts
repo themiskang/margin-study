@@ -1,5 +1,5 @@
 /**
- * [INPUT]: HTML 阅读器的正文 DOM、已保存批注和公共批注控制器。
+ * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
  * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。字符锚点定位文字重选和高亮内挖空。行内标记保留正文字符。
  * [POS]: Word、EPUB、HTML 与 Markdown 阅读器共用的批注渲染和定位层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,7 +9,8 @@ import { Annotation, AnnotationType, DomRange, HandwritingPresetId, Stroke } fro
 import { uid } from "../utils/id";
 import { el } from "../utils/dom";
 import { todayStr } from "../srs";
-import { Notice, sanitizeHTMLToDom } from "obsidian";
+import { Notice } from "obsidian";
+import { sanitizeReaderHtml } from "../documents/content";
 import { saveVoiceBlob } from "../audio/voice";
 import { PenController } from "../annot/pen";
 import { cloneStrokes } from "../annot/penGeometry";
@@ -938,10 +939,22 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     this.syncOcclusionElements();
   }
 
-  /** 设置原始 HTML 源（Word 转换结果），随后渲染 */
-  setHtml(html: string): void {
-    const container = document.createElement("div");
-    container.append(sanitizeHTMLToDom(html));
+  /** 净化正文，恢复本次文档加载验证过的图片，再渲染批注。 */
+  setHtml(html: string, trustedImages?: ReadonlyMap<string, string>): void {
+    const container = document.createElement("template");
+    const fragment = sanitizeReaderHtml(html, trustedImages);
+    if (trustedImages) {
+      for (const img of Array.from(fragment.querySelectorAll<HTMLImageElement>("img[src]"))) {
+        img.style.maxWidth = "100%";
+        img.style.height = "auto";
+        const width = img.getAttribute("width"), height = img.getAttribute("height");
+        if (width && height) {
+          img.style.aspectRatio = `${width} / ${height}`;
+          img.style.objectFit = "contain";
+        }
+      }
+    }
+    container.content.append(fragment);
     this.originalHtml = container.innerHTML;
     this.renderAll();
   }

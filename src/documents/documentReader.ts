@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 Obsidian 文档、静态内容解析、HTML 批注、阅读位置跟踪和共享页面菜单。
+ * [INPUT]: 依赖 Obsidian 库与链接索引、静态内容解析、HTML 批注、阅读位置和共享页面菜单。
  * [OUTPUT]: 导出通用文档阅读器及视图类型。
- * [POS]: 挂载 HTML、EPUB 和 Markdown。独立阅读器提供学习工作区与摘录入口。
+ * [POS]: 挂载 HTML、EPUB 和 Markdown。验证库内图片并将调用期信任表交给批注控制器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout } from "../annot/readerMenuGroups";
@@ -14,13 +14,15 @@ import { HtmlAnnotationController, HtmlReader } from "../word/htmlAnnot";
 import { el, clear, hasBlockingHistoryOverlay } from "../utils/dom";
 import { attachReaderSwipeGuard } from "../utils/swipeGuard";
 import { ReadingSpeechControls, documentSpeechSections } from "../audio/speechControls";
-import { DocumentTarget, DocumentTocEntry, StaticDocument, headingToc, parseEpub, resolveDocumentTarget, sanitizeStaticHtml, wrapSection } from "./content";
+import { DocumentTarget, DocumentTocEntry, StaticDocument, headingToc, isRasterImageData, parseEpub, resolveDocumentTarget, safeDecode, sanitizeStaticHtml, wrapSection } from "./content";
 import { markdownSnapshot } from "./markdown";
 import { syncStandaloneWorkspaceActions } from "./markdownQuickExcerpt";
 import { ReadingPositionTracker } from "./readingPosition";
 
 export const VIEW_TYPE_DOCUMENT = "margin-study-document";
 const EXTENSIONS = new Set(["epub", "html", "htm", "md"]);
+const IMAGE_EXTENSION = /^(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+const isImageFile = (file: unknown): file is TFile => file instanceof TFile && IMAGE_EXTENSION.test(file.extension);
 
 export class DocumentReaderView extends ItemView implements HtmlReader {
   plugin: MarginStudyPlugin;
@@ -281,6 +283,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   }
   private async loadFile(file: TFile, revision: number, signal: AbortSignal): Promise<void> {
     const current = () => !this.destroyed && !signal.aborted && revision === this.loadRevision;
+    const trustedImages = new Map<string, string>();
     let candidate: StaticDocument | null = null;
     try {
       await this.ann.releaseDocument();
@@ -293,14 +296,15 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       if (file.extension.toLowerCase() === "epub") {
         const data = await this.app.vault.readBinary(file);
         if (!current()) return;
-        candidate = await parseEpub(data, signal);
+        candidate = await parseEpub(data, signal, trustedImages);
       } else {
         if (file.stat.size > 24 * 1024 * 1024) throw new Error("正文文件超过 24 MB 阅读上限");
         const source = await this.app.vault.read(file);
         if (!current()) return;
         const image = (src: string) => this.localImage(file.path, src);
         const html = file.extension.toLowerCase() === "md"
-          ? await markdownSnapshot(this.app, source, file.path, image) : sanitizeStaticHtml(source, file.path, image);
+          ? await markdownSnapshot(this.app, source, file.path, image, trustedImages)
+          : sanitizeStaticHtml(source, file.path, image, trustedImages);
         const withToc = headingToc(html, file.path);
         candidate = { title: file.basename, html: wrapSection(withToc.html, file.path), toc: withToc.toc, dispose() {} };
       }
@@ -308,7 +312,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       await this.ann.loadForDoc(file.path);
       if (!current()) return;
       this.content = candidate; candidate = null;
-      this.ann.setHtml(this.content.html);
+      this.ann.setHtml(this.content.html, trustedImages);
       this.loadedPath = file.path;
       const activeLeaf = this.app.workspace?.activeLeaf;
       if (!activeLeaf || activeLeaf === this.leaf) this.plugin.activeReader = this;
@@ -325,13 +329,55 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     } finally { candidate?.dispose(); }
   }
   private localImage(base: string, source: string): string | undefined {
-    if (/^data:image\/(?:png|jpeg|gif|webp|avif);base64,[a-z\d+/=\s]+$/i.test(source) && source.length <= 16 * 1024 * 1024) return source;
-    const target = resolveDocumentTarget(base, source);
+    const reference = source.trim();
+    if (isRasterImageData(reference)) return reference;
+    if (/[\u0000-\u001f\u007f]/.test(reference) || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(reference)) return undefined;
+    const raw = reference.split(/[?#]/, 1)[0].replace(/\\/g, "/");
+    const decoded = safeDecode(raw).replace(/\\/g, "/");
+    if (!decoded || /[\u0000-\u001f\u007f:]/.test(decoded) || decoded.startsWith("//") ||
+      (decoded.startsWith("/") && !raw.startsWith("/"))) return undefined;
+
+    const absolute = decoded.startsWith("/");
+    const linkPath = decoded.replace(/^(?:\/|\.\/)+/, "");
+    if (!linkPath) return undefined;
+    // 保留文件名中的字面 %、? 与 #，由路径解析器完成库根边界检查。
+    const encoded = linkPath.split("/").map(encodeURIComponent).join("/");
+    const target = resolveDocumentTarget(absolute ? "" : base, encoded);
     if (!target) return undefined;
-    let file = this.app.vault.getAbstractFileByPath(target.path);
-    if (!(file instanceof TFile)) file = this.app.metadataCache.getFirstLinkpathDest(source.split("#")[0], base);
-    if (!(file instanceof TFile) || !/^(png|jpe?g|gif|webp|avif)$/i.test(file.extension)) return undefined;
-    return this.app.vault.getResourcePath(file);
+    const vault = this.app.vault;
+    const relativeFile = vault.getAbstractFileByPath(target.path);
+    if (isImageFile(relativeFile)) return vault.getResourcePath(relativeFile);
+
+    const rootPath = resolveDocumentTarget("", encoded)?.path;
+    if (rootPath && rootPath !== target.path) {
+      const rootFile = vault.getAbstractFileByPath(rootPath);
+      if (isImageFile(rootFile)) return vault.getResourcePath(rootFile);
+    }
+    const rawLink = raw.replace(/^(?:\/|\.\/)+/, "");
+    for (const link of new Set([linkPath, rawLink])) {
+      const cached = this.app.metadataCache?.getFirstLinkpathDest(link, base);
+      if (isImageFile(cached)) return vault.getResourcePath(cached);
+    }
+
+    const files = vault.getFiles();
+    const exact = files.find((file) => isImageFile(file) && file.path === target.path) ??
+      files.find((file) => isImageFile(file) && file.path === rootPath);
+    if (exact) return vault.getResourcePath(exact);
+    if (absolute || linkPath.includes("/")) return undefined;
+
+    const baseParts = base.split("/").slice(0, -1);
+    let closest: TFile | undefined;
+    let distance = Infinity;
+    for (const file of files) {
+      if (!isImageFile(file) || file.name !== linkPath) continue;
+      const parts = file.path.split("/").slice(0, -1);
+      let shared = 0;
+      while (shared < baseParts.length && baseParts[shared] === parts[shared]) shared++;
+      const steps = baseParts.length + parts.length - 2 * shared;
+      if (steps < distance) { closest = file; distance = steps; }
+      else if (steps === distance) closest = undefined;
+    }
+    return closest && vault.getResourcePath(closest);
   }
 
   private renderToc(entries: DocumentTocEntry[]): void {

@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 Obsidian HTML 净化器、fflate 和浏览器的惰性 DOM。
+ * [OUTPUT]: 提供静态文档、目录、路径解析和受信任图片恢复。
+ * [POS]: 在静态内容与批注控制器之间传递已验证图片。EPUB 资源在文档释放时撤销。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { sanitizeHTMLToDom } from "obsidian";
 import { Unzip, UnzipInflate, strFromU8 } from "fflate";
 
@@ -107,11 +113,60 @@ function xml(text: string, label: string): Document {
 const tags = new Set(("a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strong sub summary sup table tbody td th thead tfoot time tr u ul var wbr svg g path rect circle ellipse line polyline polygon text tspan defs lineargradient radialgradient stop title desc").split(" "));
 const blocked = "script,style,iframe,frame,frameset,object,embed,applet,form,input,button,textarea,select,meta,link,base,head,video,audio,source,track,canvas,foreignObject,animate,animateMotion,animateTransform,set,use,image";
 const attributes = new Set(("id title alt lang dir width height colspan rowspan start reversed open datetime viewbox d x y x1 x2 y1 y2 cx cy r rx ry points transform fill stroke stroke-width opacity offset stop-color stop-opacity xmlns").split(" "));
+const imageReference = "data-ms-img-ref";
+
+export function safeDecode(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+export function isRasterImageData(source: string): boolean {
+  return source.length <= 16 * 1024 * 1024 &&
+    /^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,[a-z\d+/=\s]+$/i.test(source);
+}
+
+function isVerifiedImageSource(source: string): boolean {
+  if (isRasterImageData(source)) return true;
+  if (source !== source.trim() || /[\u0000-\u001f\u007f\\]/.test(source)) return false;
+  if (/^(?:app:\/\/|capacitor:\/\/|blob:)/i.test(source)) return true;
+  // 网页导入的图片回调返回受控的相对路径，合成宿主返回同源路径。
+  const path = safeDecode(source.split(/[?#]/, 1)[0]);
+  return !!path && !/[\u0000-\u001f\u007f\\:]/.test(path) && !path.startsWith("//") && !path.split("/").includes("..");
+}
+
+function markTrustedImage(element: Element, source: string, trustedImages: Map<string, string>): void {
+  const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  trustedImages.set(token, source);
+  element.setAttribute(imageReference, token);
+}
+
+/** 净化后只从本次调用的信任表恢复图片地址。每个占位仅匹配一次。 */
+export function sanitizeReaderHtml(html: string, trustedImages?: ReadonlyMap<string, string>): DocumentFragment {
+  const fragment = sanitizeHTMLToDom(html);
+  const pending = new Map(trustedImages);
+  if (trustedImages) {
+    for (const img of Array.from(fragment.querySelectorAll("img"))) {
+      img.removeAttribute("src");
+      img.removeAttribute("srcset");
+    }
+  }
+  for (const element of Array.from(fragment.querySelectorAll(`[${imageReference}]`))) {
+    const token = element.getAttribute(imageReference)!;
+    element.removeAttribute(imageReference);
+    if (element.localName !== "img" || element.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    const source = pending.get(token);
+    if (!source) continue;
+    pending.delete(token);
+    element.setAttribute("src", source);
+  }
+  return fragment;
+}
 
 /** Static reader markup: no active elements, inline CSS, automatic remote resources or executable URLs. */
-export function sanitizeStaticHtml(source: string, base: string, image: (reference: string) => string | undefined): string {
+export function sanitizeStaticHtml(source: string, base: string, image: (reference: string) => string | undefined,
+  forwardImages?: Map<string, string>): string {
   const template = document.createElement("template");
   template.innerHTML = source;
+  const trustedImages = new Map<string, string>();
   const scrub = (root: ParentNode) => {
     root.querySelectorAll(blocked).forEach((element) => element.remove());
     for (const element of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
@@ -139,8 +194,8 @@ export function sanitizeStaticHtml(source: string, base: string, image: (referen
       }
       if (src) {
         const safe = image(src);
-        if (safe) {
-          element.setAttribute("src", safe);
+        if (safe && isVerifiedImageSource(safe)) {
+          markTrustedImage(element, safe, trustedImages);
           element.setAttribute("loading", "lazy");
           element.setAttribute("decoding", "async");
         } else element.setAttribute("alt", element.getAttribute("alt") || "（已阻止外部或不支持的图片）");
@@ -155,9 +210,15 @@ export function sanitizeStaticHtml(source: string, base: string, image: (referen
   };
   scrub(template.content);
   // Obsidian's maintained sanitizer is a second boundary before any content is attached.
-  const host = document.createElement("div");
-  host.append(sanitizeHTMLToDom(template.innerHTML));
-  return host.innerHTML;
+  const fragment = sanitizeReaderHtml(template.innerHTML, trustedImages);
+  if (forwardImages) {
+    for (const img of Array.from(fragment.querySelectorAll("img[src]"))) {
+      markTrustedImage(img, img.getAttribute("src")!, forwardImages);
+      img.removeAttribute("src");
+    }
+  }
+  template.content.replaceChildren(fragment);
+  return template.innerHTML;
 }
 
 function titleOf(markup: string): string {
@@ -174,7 +235,7 @@ export function wrapSection(html: string, path: string): string {
 }
 
 /** EPUB 2/3 spine and navigation. Publisher CSS is deliberately replaced by reader styling. */
-export async function parseEpub(data: ArrayBuffer, signal?: AbortSignal): Promise<StaticDocument> {
+export async function parseEpub(data: ArrayBuffer, signal?: AbortSignal, forwardImages?: Map<string, string>): Promise<StaticDocument> {
   const files = await unpackEpub(data, signal);
   const text = (path: string) => {
     const bytes = files.get(path);
@@ -223,7 +284,7 @@ export async function parseEpub(data: ArrayBuffer, signal?: AbortSignal): Promis
       markupSize += files.get(item.path)?.length ?? 0;
       if (markupSize > EPUB_LIMITS.markup) throw new Error("EPUB 正文超过 24 MB 阅读上限");
       const source = text(item.path);
-      chapters.push(wrapSection(sanitizeStaticHtml(source, item.path, (src) => imageFor(item.path, src)), item.path));
+      chapters.push(wrapSection(sanitizeStaticHtml(source, item.path, (src) => imageFor(item.path, src), forwardImages), item.path));
       toc.push({ title: titleOf(source) || `第 ${toc.length + 1} 章`, target: { path: item.path, fragment: "" }, depth: 0 });
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }

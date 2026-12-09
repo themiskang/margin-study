@@ -8,6 +8,7 @@
 - `page-menu-categorization-acceptance.mjs` 验证页面菜单设置同步、独立阅读器收拢、工作区单排顶栏和标注分类动作。
 - `canvas-and-deck-delete-acceptance.mjs` 用内存资料库和 Chromium 验证学习集、脑图和卡组的删除入口。核对取消、引用解绑、卡片与历史保留、撤销、重做和重载。
 - `markdown-entry-and-excerpt-toggle-acceptance.mjs` 验证原生笔记入口、独立阅读器按钮显隐、活动阅读器同步和阅读偏好重载。
+- `markdown-reader-images-acceptance.mjs` 模拟两种 Obsidian 资源协议与双重净化。验证独立阅读器和学习工作区的图片解析、解码、尺寸与安全边界。
 - `workspace-icon-acceptance.mjs` 验证工作区 SVG 先于入口注册、重复加载结果、五处入口和 16 px 渲染。
 - `workspace-mindmap-perf-acceptance.mjs` 用 150 个节点和 Chromium 布局计数器验证视图保存、重绘、失焦和滚轮缩放预算。
 - `runtime-storage-bloat-acceptance.mjs` 验证旧库图片无损外置、冷启零写盘、心跳数量上限与图片跨库往返。

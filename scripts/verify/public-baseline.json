@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 165,
-  "source": "Including FB6-03 page-menu-categorization, scripts/verify.mjs registers 165 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 166,
+  "source": "Including FB7-01 markdown-reader-images, scripts/verify.mjs registers 166 public automated suites with zero private fixture dependencies."
 }
