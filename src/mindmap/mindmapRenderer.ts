@@ -9,7 +9,7 @@ import { advanceLastExcerptDestination, connectedExcerptPlacement, excerptStudyS
 import { Menu, Notice, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import { MindNode, Edge, BRANCH_STYLES } from "../types";
-import type { EdgeArrow, EdgeLineStyle, EdgePort, EdgeStyleSpec, HandwritingPresetSpec, MindmapDisplaySettings } from "../types";
+import type { Card, EdgeArrow, EdgeLineStyle, EdgePort, EdgeStyleSpec, HandwritingPresetSpec, MindmapDisplaySettings } from "../types";
 import { handwritingPresetWidth, handwritingPresets } from "../annot/handwritingPresets";
 import { el, clear } from "../utils/dom";
 import { openTextModal, openConfirm, createModal, openImageLightbox } from "../utils/modal";
@@ -173,8 +173,8 @@ export function openExcerptNodePicker(
   const setId = excerptStudySet(store, canvasId)?.id;
   if (!setId || !canvasId) { new Notice("请先选择学习集与脑图"); return; }
   const candidates = () => {
-    const nodes = store.nodes.filter(node => node.canvasId === canvasId);
-    const moving = nodes.find(node => node.id === options.movingNodeId);
+    const nodes = store.getNodesByCanvas(canvasId);
+    const moving = options.movingNodeId ? store.getNode(options.movingNodeId) : undefined;
     const excluded = new Set(moving ? collectNodeBranches(nodes, [moving]).map(node => node.id) : []);
     return nodes.filter(node => !node.hidden && !excluded.has(node.id));
   };
@@ -238,6 +238,15 @@ interface RenderedEdgeEntry {
   routing: EdgeRouting;
   geometry: ComputedEdgeGeometry;
 }
+interface EdgeRenderSpec {
+  ref: EdgeRef;
+  spec?: EdgeMetadata;
+  structural: boolean;
+  style?: string;
+  cardColor?: string;
+  routing: EdgeRouting;
+}
+
 type EdgeAction = { title: string; run: () => void };
 type PinchStep = { x: number; y: number; factor: number };
 
@@ -353,13 +362,25 @@ export class MindmapRenderer {
   private edgeHandleEntry: RenderedEdgeEntry | undefined;
   private finishPortDrag: (() => void) | null = null;
   private nodeEls = new Map<string, HTMLElement>();
+  private nodeSignatures = new Map<string, string>();
+  private nodeSizes = new Map<string, RectBox>();
+  private nodePositions = new Map<string, Pick<MindNode, "x" | "y">>();
+  private dirtyNodeSizes = new Set<string>();
+  private nodeResize: ResizeObserver | null = null;
   private edgeEls = new Map<string, RenderedEdgeEntry>();
+  private nodeToEdgeKeys = new Map<string, Set<string>>();
+  private parentToStructuralEdgeKeys = new Map<string, Set<string>>();
+  private edgeSignature: string | undefined;
+  private appliedSelectedEdge: RenderedEdgeEntry | undefined;
   private selectedEdge: EdgeRef | null = null;
   private connectMode = false;
   private pendingFrom: string | null = null;
   private finishConnectDrag: (() => void) | null = null;
   private dragged = false;
   private selectedIds = new Set<string>();
+  private appliedSelectedIds = new Set<string>();
+  private appliedExcerptTargetId: string | null = null;
+  private appliedExcerptAnchorId: string | null = null;
   private selectionSource: "direct" | "linked" = "direct";
   private multiSelect = false;
   private multiSelectBtn: HTMLButtonElement | null = null;
@@ -395,7 +416,7 @@ export class MindmapRenderer {
   private handwritingListeners = new Set<(mode: HandwritingMode) => void>();
   private stopStore: (() => void) | null = null;
   private renderFrame = 0;
-  private imageLayoutFrame = 0;
+  private nodeLayoutFrame = 0;
   private loadedImageNodes = new Set<string>();
   private renderedViewKey = "";
   private renderedSelectionKey = "";
@@ -407,7 +428,6 @@ export class MindmapRenderer {
   private viewScale = 1;
   private baseW = 2000;
   private baseH = 1400;
-  private rafId = 0;
   private renderAfterDrag = false;
   private wheelFrame = 0;
   private wheelBatch: { scale: number; steps: { x: number; y: number; scale: number }[] } | null = null;
@@ -536,6 +556,15 @@ export class MindmapRenderer {
         style: "position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:6",
       });
       this.world.append(svg, this.edgeHandleSvg);
+      this.nodeResize = new ResizeObserver(entries => {
+        for (const { target, borderBoxSize } of entries) {
+          const id = (target as HTMLElement).dataset.id!;
+          const size = this.nodeSizes.get(id), box = borderBoxSize[0];
+          if (this.nodeEls.get(id) === target && size && box &&
+            (size.width !== Math.round(box.inlineSize) || size.height !== Math.round(box.blockSize))) this.dirtyNodeSizes.add(id);
+        }
+        if (this.dirtyNodeSizes.size) this.queueNodeLayout();
+      });
       this.canvasWrap.append(this.world);
       this.scrollEl.append(this.canvasWrap);
       this.root.append(this.scrollEl);
@@ -650,7 +679,10 @@ export class MindmapRenderer {
     this.closeBranchStyle?.();
     this.stopStore?.(); this.stopStore = null;
     if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
-    this.resetImageLayout();
+    if (this.nodeLayoutFrame) cancelAnimationFrame(this.nodeLayoutFrame);
+    this.nodeLayoutFrame = 0;
+    this.nodeResize?.disconnect();
+    this.nodeResize = null;
     if (this.wheelFrame) cancelAnimationFrame(this.wheelFrame);
     this.renderFrame = this.wheelFrame = 0;
     this.wheelBatch = null;
@@ -673,10 +705,6 @@ export class MindmapRenderer {
     this.handwritingListeners.clear();
     this.nativePanelRenderer?.dispose(); this.nativePanelRenderer = null;
     this.nativePanel = null; this.nativeCanvasButton = null; this.nativeCanvasLabel = null; this.nativeCanvasChevron = null;
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
     if (this.scrollEl) {
       this.scrollEl.removeEventListener("wheel", this.onWheelBound);
       this.scrollEl.removeEventListener("pointerdown", this.flushWheelZoom, true);
@@ -699,8 +727,12 @@ export class MindmapRenderer {
     this.edgeHitLayer = null;
     this.edgeHandleSvg = null;
     this.edgeHandleEntry = undefined;
-    this.nodeEls.clear();
+    this.resetNodeCache();
     this.edgeEls.clear();
+    this.nodeToEdgeKeys.clear();
+    this.parentToStructuralEdgeKeys.clear();
+    this.edgeSignature = undefined;
+    this.appliedSelectedEdge = undefined;
     this.selectedEdge = null;
   }
 
@@ -895,7 +927,7 @@ export class MindmapRenderer {
     const bounds = (node: MindNode) => measured.get(node.id) ?? estimateNodeBounds(store, node);
     const firstTarget = { ...bounds(first), x: second.x, y: second.y };
     const secondTarget = { ...bounds(second), x: first.x, y: first.y };
-    const occupied = store.nodes.filter(node => node.canvasId === first.canvasId && node.id !== first.id && node.id !== second.id)
+    const occupied = store.getNodesByCanvas(first.canvasId).filter(node => node.id !== first.id && node.id !== second.id)
       .map(bounds);
     const clearance = 4;
     const fits = (target: NodeBounds, otherTarget: NodeBounds) =>
@@ -1078,7 +1110,7 @@ export class MindmapRenderer {
       visited.add(parent.id); lineage.push(parent); parentId = parent.parentId;
     }
     if (this.options.subtreeRoot && !visited.has(this.options.subtreeRoot)) return false;
-    if (this.renderedCanvasId !== this.currentCanvasId()) { this.revealedIds.clear(); this.renderedCanvasId = this.currentCanvasId(); }
+    this.syncCanvasState(this.currentCanvasId());
     this.focusId = null;
     this.transientVisibleIds = new Set(lineage.map((ancestor) => ancestor.id));
     if (this.reviewMode === "expand") this.maxDepth = Math.max(this.maxDepth, this.depthOf(node));
@@ -1328,8 +1360,7 @@ export class MindmapRenderer {
   }
 
   private setSelectedCollapsed(collapsed: boolean): void {
-    const parents = new Set(this.plugin.store.nodes.map(child => child.parentId));
-    this.setBranchesCollapsed(this.selectedNodes().filter(node => parents.has(node.id)), collapsed);
+    this.setBranchesCollapsed(this.selectedNodes().filter(node => this.plugin.store.hasChildNodes(node.id)), collapsed);
     this.render();
   }
 
@@ -1436,10 +1467,10 @@ export class MindmapRenderer {
     item("添加到脑图", () => {
       if (!card) return;
       const store = this.plugin.store, canvasId = store.activeCanvasId;
-      const existing = store.nodes.find(node => node.cardId === card.id && node.canvasId === canvasId);
+      const existing = store.getNodesByCard(card.id).find(node => node.canvasId === canvasId);
       if (existing) { if (existing.hidden) this.plugin.store.setNodeHidden(existing.id, false); refresh(); return; }
       const free = store.isFreeExcerptMode?.(), anchor = free ? this.viewportAnchor() ?? { x: 40, y: 40 } : { x: 320, y: 40 };
-      const root = free ? undefined : store.nodes.find(node => node.docPath === card.docPath && !node.parentId && !node.cardId && node.canvasId === canvasId && !node.hidden);
+      const root = free ? undefined : store.getNodesByCanvas(canvasId).find(node => node.docPath === card.docPath && !node.parentId && !node.cardId && !node.hidden);
       const parentId = free ? null : root?.id ?? uid("node");
       if (parentId && !root) this.addPlacedNode({ id: parentId, parentId: null, title: card.docPath.split("/").pop() ?? "文档",
         docPath: card.docPath, canvasId, collapsed: false, x: 40, y: 40 });
@@ -1467,7 +1498,7 @@ export class MindmapRenderer {
       if (!target) return;
       this.plugin.store.libraryTransaction("加为评论", () => {
         this.plugin.store.updateCard(targetId, { back: [target.back, card.front].filter(Boolean).join("\n\n") });
-        for (const node of this.plugin.store.nodes.filter(node => node.cardId === card.id)) this.plugin.store.setNodeHidden(node.id, true);
+        for (const node of this.plugin.store.getNodesByCard(card.id)) this.plugin.store.setNodeHidden(node.id, true);
         this.plugin.store.updateCard(card.id, { hidden: true });
       });
       refresh();
@@ -2038,45 +2069,29 @@ export class MindmapRenderer {
       : this.plugin.store.activeCanvasId;
   }
 
-  private scopedNodes(): MindNode[] {
+  private scopedNodes(): readonly MindNode[] {
+    const store = this.plugin.store;
     if (this.options.subtreeRoot) {
-      const root = this.plugin.store.getNode(this.options.subtreeRoot);
+      const root = store.getNode(this.options.subtreeRoot);
       if (!root) return [];
-      return this.plugin.store.nodes.filter((node) => root.canvasId
-        ? node.canvasId === root.canvasId
-        : !node.canvasId && node.docPath === root.docPath);
+      const nodes = store.getNodesByCanvas(root.canvasId);
+      return root.canvasId ? nodes : nodes.filter(node => node.docPath === root.docPath);
     }
-    return this.plugin.store.getScopedNodes();
+    if (!store.activeStudySetId) return store.getNodesByCanvas(undefined);
+    return store.activeCanvasId ? store.getNodesByCanvas(store.activeCanvasId) : [];
   }
 
-  private visibleNodes(): MindNode[] {
-    let all = this.scopedNodes().filter((node) => !this.isGroupedMember(node));
-    // 子脑图：仅保留子树
-    if (this.options.subtreeRoot) {
-      const keep = new Set<string>([this.options.subtreeRoot]);
-      const collect = (id: string) => {
-        for (const c of all.filter((n) => n.parentId === id)) {
-          if (keep.has(c.id)) continue;
-          keep.add(c.id);
-          collect(c.id);
-        }
-      };
-      collect(this.options.subtreeRoot);
-      all = all.filter((n) => keep.has(n.id));
-    }
-    // 焦点模式：仅保留焦点节点及其后代
-    if (this.focusId) {
-      const keep = new Set<string>([this.focusId]);
-      const collect = (id: string) => {
-        for (const c of all.filter((n) => n.parentId === id)) {
-          if (keep.has(c.id)) continue;
-          keep.add(c.id);
-          collect(c.id);
-        }
-      };
-      collect(this.focusId);
-      all = all.filter((n) => keep.has(n.id));
-    }
+  private visibleNodes(scoped = this.scopedNodes().filter(node => !this.isGroupedMember(node))): MindNode[] {
+    let all = scoped;
+    const subtreeRoot = this.options.subtreeRoot;
+    const collectDescendants = (id: string, candidates: readonly MindNode[]) => {
+      const keep = new Set([id]);
+      const children = this.nodesByParent(candidates);
+      for (const parent of keep) for (const child of children.get(parent) ?? []) keep.add(child.id);
+      return candidates.filter(node => keep.has(node.id));
+    };
+    if (subtreeRoot) all = collectDescendants(subtreeRoot, all);
+    if (this.focusId) all = collectDescendants(this.focusId, all);
     const recallHierarchyActive = this.isRecallHierarchyActive();
     if (!recallHierarchyActive) { this.recallCollapsed.clear(); this.revealedImageMasks.clear(); this.revealedEmphasis.clear(); }
     // MN4 level 1 shows only roots; each higher level reveals one additional child layer.
@@ -2090,9 +2105,10 @@ export class MindmapRenderer {
     // MN5 脑图「展开到层级 N」：只影响当前视图，不写 collapsed
     if (this.viewDepth !== null) all = all.filter((n) => this.depthOf(n) <= this.viewDepth!);
     const hidden = new Set<string>();
-    const childrenOf = (id: string) => all.filter((n) => n.parentId === id);
+    const children = all.some(node => node.collapsed || node.submap || node.hidden) || recallHierarchyActive
+      ? this.nodesByParent(all) : undefined;
     const markHidden = (id: string, preserveTransient = false) => {
-      for (const c of childrenOf(id)) {
+      for (const c of children?.get(id) ?? []) {
         if (preserveTransient && this.transientVisibleIds.has(c.id)) continue;
         if (hidden.has(c.id)) continue;
         hidden.add(c.id);
@@ -2104,6 +2120,17 @@ export class MindmapRenderer {
     return all.filter((n) => !hidden.has(n.id));
   }
 
+  private nodesByParent<T extends MindNode>(nodes: readonly T[]): Map<string, T[]> {
+    const children = new Map<string, T[]>();
+    for (const node of nodes) {
+      if (!node.parentId) continue;
+      const siblings = children.get(node.parentId);
+      if (siblings) siblings.push(node);
+      else children.set(node.parentId, [node]);
+    }
+    return children;
+  }
+
   // ===== 渲染 =====
   private renderViewKey(): string {
     const store = this.plugin.store;
@@ -2111,6 +2138,7 @@ export class MindmapRenderer {
     return JSON.stringify([this.currentCanvasId(), store.activeStudySetId, store.cardsRevision, store.reviewRevision,
       this.focusId, this.viewDepth, this.showHidden, this.reviewMode, this.maxDepth, this.recallHierarchyDepth,
       this.currentCanvas()?.display, store.settings.layout, store.settings.defaultBranchConnector, store.settings.mindmapShowClozeAnswers,
+      store.settings.theme, store.settings.readingTheme,
       excerptStudySet(store, this.currentCanvasId())?.excerptDestination, store.settings.defaultExcerptDestination,
       store.settings.excerptAutoConnect, this.excerptDocumentPath(), this.currentCanvas()?.lastDocumentPath,
       this.isRecallHierarchyActive(), workspace?.hasAttribute("data-recall-layered"),
@@ -2134,39 +2162,34 @@ export class MindmapRenderer {
     if (this.scrollEl) this.scrollEl.dataset.handwritingBackground = display?.handwritingBackground ?? "plain";
     this.root?.classList.toggle("ms-map-hide-links", !!display?.hideLinks);
     const recallActive=this.isRecallHierarchyActive();if(this.wasRecallActive&&!recallActive){this.revealedIds.clear();this.layeredOpenIds.clear();}this.wasRecallActive=recallActive;
-    if (canvasId !== this.renderedCanvasId) { this.selectedEdge = null; this.revealedIds.clear(); this.layeredOpenIds.clear(); this.revealedImageMasks.clear(); this.revealedEmphasis.clear(); this.recallCollapsed.clear(); this.transientVisibleIds.clear(); this.renderedCanvasId = canvasId; }
+    this.syncCanvasState(canvasId);
     if (this.currentCanvas()?.singlePeek && this.revealedIds.size > 1) this.revealedIds.clear();
-    const scope = new Set(this.scopedNodes().filter((node) => !this.isGroupedMember(node)).map((node) => node.id));
-    this.selectedIds = new Set([...this.selectedIds].filter((id) => scope.has(id)));
+    const scoped = this.scopedNodes().filter(node => !this.isGroupedMember(node));
+    const scope = new Set(scoped.map(node => node.id));
+    this.selectedIds = new Set([...this.selectedIds].filter(id => scope.has(id)));
     if (this.focusId && !scope.has(this.focusId)) this.focusId = null;
     if (this.pendingFrom && !scope.has(this.pendingFrom)) this.pendingFrom = null;
-    const nodes = this.visibleNodes();
+    const nodes = this.visibleNodes(scoped);
+    const ids = new Set(nodes.map(node => node.id));
     const destination = this.effectiveExcerptParent();
-    const parents = new Set(this.plugin.store.nodes.map(node => node.parentId));
-    this.resetImageLayout();
-    for (const div of this.nodeEls.values()) div.remove();
-    this.nodeEls.clear();
-
-    const fragment = this.world.ownerDocument.createDocumentFragment();
-    for (const n of nodes) {
-      const div = this.makeNodeDiv(n, recallActive, parents.has(n.id), destination, true);
-      div.style.left = `${n.x}px`;
-      div.style.top = `${n.y}px`;
-      fragment.append(div);
-      this.nodeEls.set(n.id, div);
-    }
-    this.world.append(fragment);
-    this.tidyLoadedImageBranches(nodes, this.loadedImageNodes);
-    this.loadedImageNodes.clear();
-    this.measureCanvasExtent();
-    this.drawEdges(nodes);
-    if (this.selectedEdge && !this.getRenderedEdge(this.selectedEdge)) this.selectedEdge = null;
+    const positions = new Set<string>();
+    const membershipChanged = this.updateNodeElements(nodes, ids, recallActive, destination, positions);
+    this.syncNodeSelection(destination);
+    const geometryDirty = this.measureCanvasExtent(positions);
+    if (this.loadedImageNodes.size) this.measureCanvasExtent(this.tidyLoadedImageBranches(nodes), geometryDirty);
+    const edges = this.collectEdges(nodes, ids);
+    const edgeSignature = JSON.stringify([display?.branchColorMode, edges]);
+    if (membershipChanged || edgeSignature !== this.edgeSignature) {
+      this.drawEdges(edges);
+      this.edgeSignature = edgeSignature;
+      if (this.selectedEdge && !this.getRenderedEdge(this.selectedEdge)) this.selectedEdge = null;
+    } else if (geometryDirty.size) this.drawEdgesForNodes(geometryDirty);
     this.applyEdgeSelectionVisuals();
     this.applyView();
     this.handwriting?.render();
     this.updateNodeToolbar();
     if (this.nativeCanvasButton && this.nativeCanvasLabel) {
-      const canvas = this.plugin.store.canvases.find((candidate) => candidate.id === this.currentCanvasId());
+      const canvas = this.currentCanvas();
       const name = canvas?.name || "Main";
       if (this.nativeCanvasLabel.textContent !== name) this.nativeCanvasLabel.textContent = name;
     }
@@ -2176,57 +2199,203 @@ export class MindmapRenderer {
     this.renderedSelectionKey = this.selectionKey();
   }
 
-  private measureCanvasExtent(): void {
-    let maxX = 200;
-    let maxY = 200;
-    for (const div of this.nodeEls.values()) {
-      const { x, y, width, height } = nodeRect(div);
+  private syncCanvasState(canvasId: string | undefined): void {
+    if (canvasId === this.renderedCanvasId) return;
+    this.renderedCanvasId = canvasId;
+    this.selectedEdge = null;
+    this.edgeSignature = undefined;
+    this.revealedIds.clear();
+    this.layeredOpenIds.clear();
+    this.revealedImageMasks.clear();
+    this.revealedEmphasis.clear();
+    this.recallCollapsed.clear();
+    this.transientVisibleIds.clear();
+    this.resetNodeCache();
+  }
+
+  private resetNodeCache(): void {
+    for (const node of this.nodeEls.values()) {
+      this.nodeResize?.unobserve(node);
+      node.remove();
+    }
+    this.nodeEls.clear();
+    this.nodeSignatures.clear();
+    this.nodeSizes.clear();
+    this.nodePositions.clear();
+    this.dirtyNodeSizes.clear();
+    this.loadedImageNodes.clear();
+    this.appliedSelectedIds.clear();
+    this.appliedExcerptTargetId = this.appliedExcerptAnchorId = null;
+  }
+
+  private cardFaceSignature(card: Card): string {
+    const store = this.plugin.store;
+    return JSON.stringify([card.title, card.front, card.back, card.type, card.docPath, card.color, card.tags,
+      card.tags.map(tag => store.settings.tagColors[tag]), card.occluded, card.image, card.images, card.textFirst,
+      card.excerptBlocks, card.sources, card.anchorAnnId, card.documentNotebookId, card.page, card.occlusions,
+      card.extendMedia, card.extendText, this.mediaBeforeNote(card), card.commentOrder, card.commentMedia,
+      card.typography, card.mergedCards?.length, store.cardReviewDecks(card.id)]);
+  }
+
+  private mediaBeforeNote(card?: Card): boolean {
+    if (!card?.extendMedia?.length) return false;
+    const notes = notebookMeta(this.plugin.store.getDocMeta(card.docPath), card.documentNotebookId ?? "default").pdfExtendNotes;
+    return card.extendMedia.some(media => media.noteId === card.anchorAnnId ? media.composed :
+      notes?.some(note => note.id === media.noteId && note.sourceAnnId === card.anchorAnnId &&
+        !note.text.trim() && (note.ink?.length || note.images?.length)));
+  }
+
+  private updateNodeElements(
+    nodes: readonly MindNode[], ids: ReadonlySet<string>, recallActive: boolean,
+    destination: ReturnType<typeof resolveEffectiveExcerptParentId>, geometryDirty: Set<string>,
+  ): boolean {
+    const world = this.world!;
+    const store = this.plugin.store, settings = store.settings, canvas = this.currentCanvas();
+    const workspace = this.root?.closest(".ms-study-workspace");
+    const display = canvas?.display;
+    const shared = JSON.stringify([recallActive, this.reviewMode, settings.mindmapShowClozeAnswers,
+      display?.cardWidth, display?.hideLinks, settings.cardFontFamily, settings.cardBaseFontSize,
+      settings.cardTitleUppercase, settings.theme, settings.readingTheme, canvas?.emphasisCloze,
+      workspace?.hasAttribute("data-recall-layered"),
+      workspace?.hasAttribute("data-recall-mask-body"), workspace?.hasAttribute("data-recall-mask-emphasis-images")]);
+    const submapNames = new Map(canvas?.submaps?.map(item => [item.id, item.name]));
+    const cardSignatures = new Map<string, string>();
+    const rebuilt = new Set<string>();
+    let membershipChanged = false;
+    for (const [id, element] of this.nodeEls) {
+      if (ids.has(id)) continue;
+      this.nodeResize?.unobserve(element);
+      element.remove();
+      this.nodeEls.delete(id);
+      this.nodePositions.delete(id);
+      this.nodeSignatures.delete(id);
+      this.nodeSizes.delete(id);
+      this.dirtyNodeSizes.delete(id);
+      this.loadedImageNodes.delete(id);
+      membershipChanged = true;
+    }
+    for (const node of nodes) {
+      const { id, cardId, submapId } = node;
+      const card = cardId ? store.getCard(cardId) : undefined;
+      if (card && !cardSignatures.has(card.id)) cardSignatures.set(card.id, this.cardFaceSignature(card));
+      const hasChildren = store.hasChildNodes(id);
+      const recallMarks = recallActive && (this.revealedImageMasks.size || this.revealedEmphasis.size)
+        ? [...this.revealedImageMasks, ...this.revealedEmphasis].filter(mark => mark.startsWith(id + ":")) : undefined;
+      // 摘录旗帜和选区是独立的 DOM 状态。仅内容签名改变时替换卡片。
+      const signature = shared + JSON.stringify([node.title, cardId, cardId && cardSignatures.get(cardId),
+        node.parentId, node.color, node.tags, !card && node.tags?.map(tag => settings.tagColors[tag]), node.collapsed,
+        node.hidden, node.submap, submapId, submapId && submapNames.get(submapId), node.reference, node.kind,
+        node.titleOnly, node.docPath, node.occluded, node.image, node.comments, hasChildren,
+        this.revealedIds.has(id), this.layeredOpenIds.has(id), this.recallCollapsed.has(id), recallMarks]);
+      let element = this.nodeEls.get(id);
+      if (!element || this.nodeSignatures.get(id) !== signature) {
+        if (element) {
+          this.nodeResize?.unobserve(element);
+          element.remove();
+          this.loadedImageNodes.delete(id);
+        } else membershipChanged = true;
+        element = this.makeNodeDiv(node, recallActive, hasChildren, destination, true);
+        this.nodeEls.set(id, element);
+        this.nodeSignatures.set(id, signature);
+        this.dirtyNodeSizes.add(id);
+        rebuilt.add(id);
+        this.placeRenderedNode(node, element);
+        geometryDirty.add(id);
+      } else {
+        const position = this.nodePositions.get(id)!;
+        if (position.x !== node.x || position.y !== node.y) {
+          this.placeRenderedNode(node, element);
+          geometryDirty.add(id);
+        }
+      }
+    }
+    // 按画布顺序挂载连续的脏节点。复用的卡片保留 DOM 和焦点。
+    if (rebuilt.size) {
+      const fragment = world.ownerDocument.createDocumentFragment();
+      for (const { id } of nodes) {
+        const element = this.nodeEls.get(id)!;
+        if (rebuilt.has(id)) fragment.append(element);
+        else if (fragment.childNodes.length) world.insertBefore(fragment, element);
+      }
+      if (fragment.childNodes.length) world.append(fragment);
+      for (const id of rebuilt) this.nodeResize?.observe(this.nodeEls.get(id)!, { box: "border-box" });
+    }
+    return membershipChanged;
+  }
+
+  private placeRenderedNode(node: MindNode, element: HTMLElement): void {
+    element.style.left = `${node.x}px`;
+    element.style.top = `${node.y}px`;
+    this.nodePositions.set(node.id, { x: node.x, y: node.y });
+  }
+
+  private measureNodeRects(positions: Set<string>, geometryDirty: Set<string>): void {
+    for (const id of this.dirtyNodeSizes) positions.add(id);
+    for (const id of positions) {
+      const div = this.nodeEls.get(id);
+      if (!div) continue;
+      const cached = this.nodeSizes.get(id);
+      const rect = !cached || this.dirtyNodeSizes.has(id) ? nodeRect(div) :
+        { ...cached, x: div.offsetLeft, y: div.offsetTop };
+      if (!cached || rect.x !== cached.x || rect.y !== cached.y || rect.width !== cached.width || rect.height !== cached.height) {
+        geometryDirty.add(id);
+        this.nodeSizes.set(id, rect);
+      }
+    }
+    this.dirtyNodeSizes.clear();
+  }
+
+  private measureCanvasExtent(positions: Set<string>, geometryDirty = new Set<string>()): Set<string> {
+    this.measureNodeRects(positions, geometryDirty);
+    let maxX = 200, maxY = 200;
+    for (const { x, y, width, height } of this.nodeSizes.values()) {
       maxX = Math.max(maxX, x + width + 80);
       maxY = Math.max(maxY, y + height + 80);
     }
     const inkExtent = this.handwriting?.getExtent();
     this.baseW = Math.max(maxX + 200, (inkExtent?.right ?? 0) + 120);
     this.baseH = Math.max(maxY + 200, (inkExtent?.bottom ?? 0) + 120);
-  }
-
-  private resetImageLayout(): void {
-    if (this.imageLayoutFrame) cancelAnimationFrame(this.imageLayoutFrame);
-    this.imageLayoutFrame = 0;
-    this.loadedImageNodes.clear();
+    return geometryDirty;
   }
 
   private queueImageLayout(id: string, element: HTMLElement): void {
     if (this.nodeEls.get(id) !== element || !element.isConnected) return;
     this.loadedImageNodes.add(id);
-    if (this.imageLayoutFrame) return;
-    this.imageLayoutFrame = requestAnimationFrame(() => {
-      this.imageLayoutFrame = 0;
+    this.dirtyNodeSizes.add(id);
+    this.queueNodeLayout();
+  }
+
+  private queueNodeLayout(): void {
+    if (this.nodeLayoutFrame) return;
+    this.nodeLayoutFrame = requestAnimationFrame(() => {
+      this.nodeLayoutFrame = 0;
       if (this.finishNodeDrag || this.pinchGeom) { this.renderAfterDrag = true; return; }
-      const nodes = this.visibleNodes();
-      this.tidyLoadedImageBranches(nodes, this.loadedImageNodes);
-      for (const touched of this.loadedImageNodes) this.drawEdgesFor(touched);
-      this.loadedImageNodes.clear();
-      this.measureCanvasExtent();
+      if (!this.dirtyNodeSizes.size && !this.loadedImageNodes.size) return;
+      const geometryDirty = this.measureCanvasExtent(new Set());
+      if (this.loadedImageNodes.size) this.measureCanvasExtent(this.tidyLoadedImageBranches(this.visibleNodes()), geometryDirty);
+      if (geometryDirty.size) this.drawEdgesForNodes(geometryDirty);
       this.applyView();
       this.handwriting?.render();
     });
   }
 
-  private tidyLoadedImageBranches(nodes: readonly MindNode[], loaded: Set<string>): void {
-    if (!loaded.size) return;
+  private tidyLoadedImageBranches(nodes: readonly MindNode[]): Set<string> {
+    const changed = new Set<string>();
     const measured = nodes.flatMap(node => {
-      const element = this.nodeEls.get(node.id);
-      return element ? [{ ...node, ...nodeRect(element) }] : [];
+      const rect = this.nodeSizes.get(node.id);
+      return rect ? [{ ...node, ...rect }] : [];
     });
     const byId = new Map(measured.map(node => [node.id, node]));
     const roots = new Set<string>();
-    for (const id of loaded) {
+    const children = this.nodesByParent(measured);
+    for (const id of this.loadedImageNodes) {
       const node = byId.get(id);
-      if (!node?.parentId || !measured.some(sibling => sibling.id !== id &&
-          sibling.parentId === node.parentId && nodeBoundsOverlap(node, sibling))) continue;
+      if (!node?.parentId || !children.get(node.parentId)?.some(sibling => sibling.id !== id &&
+          nodeBoundsOverlap(node, sibling))) continue;
       const rootId = branchTreeRootId(byId, id);
       if (rootId) roots.add(rootId);
     }
+    this.loadedImageNodes.clear();
     for (const rootId of roots) {
       const positions = layoutTreeSubtreeGuarded(measured, rootId, this.plugin.store.settings.layout,
         branchDensityScale(this.currentCanvas()?.display?.branchDensity));
@@ -2238,9 +2407,10 @@ export class MindmapRenderer {
         Object.assign(node, point);
         element.style.left = `${point.x}px`;
         element.style.top = `${point.y}px`;
-        loaded.add(id);
+        changed.add(id);
       }
     }
+    return changed;
   }
 
   private excerptDocumentPath(): string | undefined {
@@ -2306,7 +2476,7 @@ export class MindmapRenderer {
   }
 
   private makeNodeDiv(n: MindNode, recallActive = this.isRecallHierarchyActive(),
-    hasChildren = this.plugin.store.nodes.some(child => child.parentId === n.id),
+    hasChildren = this.plugin.store.hasChildNodes(n.id),
     destination?: ReturnType<typeof resolveEffectiveExcerptParentId>, rendering = false): HTMLElement {
     const content = nodeContent(this.plugin.store, n);
     const card = n.cardId ? this.plugin.store.getCard(n.cardId) : undefined;
@@ -2345,10 +2515,9 @@ export class MindmapRenderer {
     div.append(header);
 
     // L4: an ink/image-only source Extend precedes text added independently to its card.
-    const notes = card ? notebookMeta(this.plugin.store.getDocMeta(card.docPath), card.documentNotebookId ?? "default").pdfExtendNotes : undefined;
-    const composed = !!card?.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed);
+    const composed = !!card?.extendMedia?.some(media => media.noteId === card.anchorAnnId && media.composed);
     const excerptBlocks = !composed ? card?.excerptBlocks : undefined;
-    const mediaBeforeNote = composed || !!card?.extendMedia?.some(media => media.noteId !== card.anchorAnnId && notes?.some(note => note.id === media.noteId && note.sourceAnnId === card.anchorAnnId && !note.text.trim() && (note.ink?.length || note.images?.length)));
+    const mediaBeforeNote = this.mediaBeforeNote(card);
     const orderedComments=card?.commentOrder ? cardCommentItems(card) : undefined;
     const orderedImages=new Set(orderedComments?.flatMap(item=>item.image?[item.image]:[])??[]);
     const attachedImages = new Set(card?.commentMedia?.map(media => media.image) ?? []);
@@ -2520,7 +2689,7 @@ export class MindmapRenderer {
           if(isCollapsed){this.afterImagesReady(div,toggle as HTMLButtonElement,()=>{this.layeredOpenIds.add(n.id);this.revealNode(n.id);this.recallCollapsed.delete(n.id);this.render();});return;}else{this.layeredOpenIds.delete(n.id);this.revealedIds.delete(n.id);this.recallCollapsed.add(n.id);}
         } else if (this.isRecallHierarchyActive()) {
           if (this.recallCollapsed.has(n.id)) this.recallCollapsed.delete(n.id); else this.recallCollapsed.add(n.id);
-        } else if (!n.collapsed) this.setBranchesCollapsed([n], true);
+        } else if (!n.collapsed) this.setBranchesCollapsed([this.plugin.store.getNode(n.id) ?? n], true);
         this.render();
       });
       actions.append(toggle);
@@ -2536,29 +2705,30 @@ export class MindmapRenderer {
       }
     }
 
+    const currentNode = () => this.plugin.store.getNode(n.id) ?? n;
     const connectAnchor = el("button", { type: "button", class: "ms-node-connect-anchor", "aria-label": "拖动连接节点", title: "拖动连接节点" });
     setIcon(connectAnchor, "link");
     connectAnchor.addEventListener("pointerdown", (event) => {
-      if (event.button === 0 && (event.pointerType === "mouse" || event.pointerType === "pen")) this.startConnectDrag(event, n, true);
+      if (event.button === 0 && (event.pointerType === "mouse" || event.pointerType === "pen")) this.startConnectDrag(event, currentNode(), true);
     });
     connectAnchor.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); });
     div.append(connectAnchor);
-    div.addEventListener("pointerdown", (e) => this.onNodePointerDown(e, n, div));
+    div.addEventListener("pointerdown", (e) => this.onNodePointerDown(e, currentNode(), div));
     div.addEventListener("dblclick", (e) => {
       e.stopPropagation();
-      if (!this.multiSelect) this.editNode(n);
+      if (!this.multiSelect) this.editNode(currentNode());
     });
     div.addEventListener("contextmenu", (event) => {
       event.stopPropagation();
       if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select"))) return;
       event.preventDefault();
-      this.showNodeContextMenu(event, n, div);
+      this.showNodeContextMenu(event, currentNode(), div);
     });
     div.addEventListener("click", (e) => {
       if(this.isLayeredRecall()&&!this.layeredOpenIds.has(n.id)&&!(e.target instanceof Element && e.target.closest("button,a,input"))){const open=div.querySelector<HTMLButtonElement>('[aria-label="揭开下一层"]');if(open&&!open.disabled)open.click();return;}
       if (this.dragged) { this.dragged = false; return; }
       if (this.connectMode) {
-        this.onConnectClick(n, div);
+        this.onConnectClick(currentNode(), div);
         return;
       }
       if (e.target instanceof Element && !e.target.closest("button,a,input,textarea,select,[contenteditable=true]")) {
@@ -2576,7 +2746,7 @@ export class MindmapRenderer {
       if (event.key === "Enter" && this.selectedIds.size === 1 && this.selectedIds.has(n.id)
         && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return;
       event.preventDefault();
-      this.selectNodeFromKeyboard(n, event);
+      this.selectNodeFromKeyboard(currentNode(), event);
     });
     return div;
   }
@@ -2600,13 +2770,14 @@ export class MindmapRenderer {
     const pointerId = e.pointerId, startX = e.clientX, startY = e.clientY;
     const dragRect = nodeRect(div);
     const dragScale = this.viewScale, ox = dragRect.x, oy = dragRect.y;
-    let nextX = ox, nextY = oy;
+    let latestX = startX, latestY = startY, frame = 0;
+    let activated = false;
     let branch: MindNode[] = [];
     const branchIds = new Set<string>();
     const badge = el("span", { class: "ms-node-drop-badge", role: "status" });
     let highlighted: HTMLElement | undefined;
-    const dropAt = (event: PointerEvent) => {
-      const hit = div.ownerDocument.elementsFromPoint(event.clientX, event.clientY)
+    const dropAt = (clientX: number, clientY: number) => {
+      const hit = div.ownerDocument.elementsFromPoint(clientX, clientY)
         .map(element => element.closest<HTMLElement>(".ms-node[data-id]"))
         .find(element => {
           const id = element?.dataset.id;
@@ -2615,7 +2786,7 @@ export class MindmapRenderer {
       const target = hit && this.plugin.store.getNode(hit.dataset.id!);
       if (!hit || !target || target.canvasId !== n.canvasId) return;
       const rect = hit.getBoundingClientRect();
-      const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
+      const x = (clientX - rect.left) / rect.width, y = (clientY - rect.top) / rect.height;
       if (x < 0 || x > 1 || y < 0 || y > 1) return;
       const center = x >= 0.22 && x <= 0.78 && y >= 0.25 && y <= 0.75;
       const action = branchIds.has(target.id) ? "blocked" : center ? "merge" : "reparent";
@@ -2626,17 +2797,19 @@ export class MindmapRenderer {
       highlighted = undefined;
       badge.remove();
     };
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      if (!this.dragged) {
-        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < (e.pointerType === "touch" ? 12 : 4)) return;
-        branch = this.draggedBranch(n);
-        for (const node of branch) branchIds.add(node.id);
+    const prepareBranch = () => {
+      if (branch.length) return;
+      branch = this.draggedBranch(n);
+      for (const node of branch) branchIds.add(node.id);
+    };
+    const paintDrag = () => {
+      frame = 0;
+      prepareBranch();
+      const drop = dropAt(latestX, latestY);
+      if (!div.classList.contains("is-dragging")) {
         if (this.nodeToolbarEl) this.nodeToolbarEl.style.display = "none";
-        this.dragged = true;
         div.classList.add("is-dragging");
       }
-      const drop = dropAt(ev);
       if (drop?.hit !== highlighted) clearDropHint();
       if (drop && drop.hit.dataset.dropAction !== drop.action) {
         highlighted = drop.hit;
@@ -2644,25 +2817,32 @@ export class MindmapRenderer {
         badge.textContent = NODE_DROP_LABEL[drop.action];
         highlighted.append(badge);
       }
-      nextX = ox + (ev.clientX - startX) / dragScale; nextY = oy + (ev.clientY - startY) / dragScale;
-      div.style.transform = `translate(${nextX - ox}px, ${nextY - oy}px)`;
-      this.handwriting?.moveTarget(n.id, n.cardId, nextX - ox, nextY - oy);
-      if (!this.rafId) this.rafId = requestAnimationFrame(() => {
-        this.rafId = 0;
-        this.drawEdgesFor(n.id, { ...dragRect, x: dragRect.x + nextX - ox, y: dragRect.y + nextY - oy });
-      });
+      const dx = (latestX - startX) / dragScale, dy = (latestY - startY) / dragScale;
+      div.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.handwriting?.moveTarget(n.id, n.cardId, dx, dy);
+      this.drawEdgesFor(n.id, { ...dragRect, x: ox + dx, y: oy + dy });
+    };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      latestX = ev.clientX;
+      latestY = ev.clientY;
+      if (!activated && Math.hypot(latestX - startX, latestY - startY) < (e.pointerType === "touch" ? 12 : 4)) return;
+      activated = this.dragged = true;
+      if (!frame) frame = requestAnimationFrame(paintDrag);
     };
     const finish = (release?: PointerEvent) => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel); window.removeEventListener("blur", blur);
-      if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
+      if (frame) cancelAnimationFrame(frame);
       if (this.finishNodeDrag === abort) this.finishNodeDrag = null;
-      const drop = release && this.dragged ? dropAt(release) : undefined;
-      clearDropHint();
-      div.classList.remove("is-dragging");
-      div.style.transform = "";
-      this.handwriting?.moveTarget(n.id, n.cardId, 0, 0);
-      if (this.dragged) {
+      if (activated) {
+        if (release) prepareBranch();
+        const drop = release ? dropAt(release.clientX, release.clientY) : undefined;
+        clearDropHint();
+        div.classList.remove("is-dragging");
+        div.style.transform = "";
+        this.handwriting?.moveTarget(n.id, n.cardId, 0, 0);
+        let moved = false;
         if (release) {
           window.setTimeout(() => { this.dragged = false; }, 0);
           try {
@@ -2674,10 +2854,11 @@ export class MindmapRenderer {
               const y = oy + (release.clientY - startY) / dragScale;
               this.plugin.store.moveNode(n.id, x, y);
               this.updateMovedNodes([n.id]);
+              moved = true;
             }
           } catch (error) { new Notice("无法移动节点：" + String(error)); }
         } else this.dragged = false;
-        this.drawEdgesFor(n.id);
+        if (!moved) this.drawEdgesFor(n.id);
         this.handwriting?.render();
         this.updateNodeToolbar();
       }
@@ -2883,7 +3064,7 @@ export class MindmapRenderer {
   private setSearch(q: string): void {
     const lower = q.toLowerCase();
     this.nodeEls.forEach((div, id) => {
-      const node = this.plugin.store.nodes.find((n) => n.id === id);
+      const node = this.plugin.store.getNode(id);
       const hit = !lower || (node && nodeContent(this.plugin.store, node).title.toLowerCase().includes(lower));
       div.classList.toggle("ms-dim", !hit);
     });
@@ -3138,7 +3319,7 @@ export class MindmapRenderer {
       return;
     }
     const n = sel[0];
-    const kids = this.plugin.store.nodes.filter((c) => c.parentId === n.id);
+    const kids = this.plugin.store.getChildNodes(n.id);
     if (!kids.length) {
       new Notice("该节点没有子节点，无法折叠为子脑图");
       return;
@@ -3178,20 +3359,59 @@ export class MindmapRenderer {
     this.applySelectionClasses();
   }
 
+  private syncNodeSelection(destination: ReturnType<typeof resolveEffectiveExcerptParentId>): void {
+    for (const ids of [this.appliedSelectedIds, this.selectedIds]) {
+      for (const id of ids) {
+        const selected = this.selectedIds.has(id);
+        if (selected === this.appliedSelectedIds.has(id)) continue;
+        const element = this.nodeEls.get(id);
+        element?.classList.toggle("is-selected", selected);
+        element?.setAttribute("data-selected", String(selected));
+      }
+    }
+    this.appliedSelectedIds = new Set(this.selectedIds);
+
+    const targetId = destination?.nodeId ?? null, anchorId = destination?.anchorNodeId ?? null;
+    const changed = new Set<string>();
+    if (targetId !== this.appliedExcerptTargetId) {
+      if (targetId) changed.add(targetId);
+      if (this.appliedExcerptTargetId) changed.add(this.appliedExcerptTargetId);
+    }
+    if (anchorId !== this.appliedExcerptAnchorId) {
+      if (anchorId) changed.add(anchorId);
+      if (this.appliedExcerptAnchorId) changed.add(this.appliedExcerptAnchorId);
+    }
+    for (const id of changed) {
+      const element = this.nodeEls.get(id);
+      if (element) this.syncExcerptIndicator(element, id, destination);
+    }
+    this.appliedExcerptTargetId = targetId;
+    this.appliedExcerptAnchorId = anchorId;
+  }
+
   private applySelectionClasses(): void {
-    const destination = this.effectiveExcerptParent();
-    this.nodeEls.forEach((d, id) => {
-      d.classList.toggle("is-selected", this.selectedIds.has(id));
-      d.setAttribute("data-selected", String(this.selectedIds.has(id)));
-      this.syncExcerptIndicator(d, id, destination);
-    });
+    this.syncNodeSelection(this.effectiveExcerptParent());
     this.renderedSelectionKey = this.selectionKey();
     this.updateNodeToolbar();
-    this.options.onSelectionChange?.(this.selectedNodes().map((node) => ({ ...node })));
+    this.options.onSelectionChange?.(this.selectedNodes().map(node => ({ ...node })));
   }
 
   private selectedNodes(): MindNode[] {
-    return this.scopedNodes().filter((n) => this.selectedIds.has(n.id)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (this.selectedIds.size <= 1) {
+      const id = this.selectedIds.values().next().value;
+      if (!id) return [];
+      const store = this.plugin.store;
+      const node = store.getNode(id);
+      if (!node) return [];
+      const root = this.options.subtreeRoot ? store.getNode(this.options.subtreeRoot) : undefined;
+      if (this.options.subtreeRoot) {
+        return root && (root.canvasId ? node.canvasId === root.canvasId : !node.canvasId && node.docPath === root.docPath)
+          ? [node] : [];
+      }
+      if (!store.activeStudySetId) return !node.canvasId ? [node] : [];
+      return store.activeCanvasId && node.canvasId === store.activeCanvasId ? [node] : [];
+    }
+    return this.scopedNodes().filter(node => this.selectedIds.has(node.id)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
 
   private getRenderedEdge(ref: EdgeRef): RenderedEdgeEntry | undefined {
@@ -3220,7 +3440,10 @@ export class MindmapRenderer {
     const defs = this.edgeDefs;
     if (!defs) return;
     const selected = this.selectedEdge && this.getRenderedEdge(this.selectedEdge);
-    for (const entry of this.edgeEls.values()) {
+    const previous = this.appliedSelectedEdge;
+    this.appliedSelectedEdge = selected || undefined;
+    for (const entry of new Set([previous, this.appliedSelectedEdge])) {
+      if (!entry || this.getRenderedEdge(entry.ref) !== entry) continue;
       const isSelected = entry === selected;
       const { path } = entry;
       if (path.hasAttribute("data-edge-selected") === isSelected) continue;
@@ -3237,15 +3460,10 @@ export class MindmapRenderer {
   }
 
   private makeEdgePath(
-    ref: EdgeRef, spec: EdgeMetadata | undefined, defs: SVGDefsElement,
-    lookup: Pick<MarginStudyPlugin["store"], "getNode">, display: MindmapDisplaySettings | undefined,
-    structural: boolean, style: string | undefined, routing: EdgeRouting, geometry: ComputedEdgeGeometry,
+    { ref, spec, structural, style, cardColor, routing }: EdgeRenderSpec, defs: SVGDefsElement,
+    branchColorMode: MindmapDisplaySettings["branchColorMode"], geometry: ComputedEdgeGeometry,
   ): RenderedEdgeEntry {
     const { from, to, kind } = ref;
-    const store = this.plugin.store;
-    const target = lookup.getNode(to), source = lookup.getNode(from);
-    const branchColorMode = display?.branchColorMode;
-    const cardColor = structural && branchColorMode === "card" ? effectiveBranchCardColor(store, source, target) : undefined;
     const {
       stroke: baseStroke, width: baseWidth, opacity: baseOpacity, arrow: baseArrow, dasharray, linecap,
     } = resolveEdgeAppearance({ spec, structural, layout: style, fallbackColor: MAP_EDGE_COLOR, branchColorMode, cardColor });
@@ -3405,29 +3623,11 @@ export class MindmapRenderer {
     window.addEventListener("blur", finish);
   }
 
-  private drawEdges(nodes: MindNode[]): void {
-    const defs = this.edgeDefs;
-    if (!this.svg || !this.edgeHitLayer || !defs) return;
-    this.finishPortDrag?.();
-    defs.replaceChildren();
-    const visible = this.svg.ownerDocument.createDocumentFragment();
-    const hitAreas = this.svg.ownerDocument.createDocumentFragment();
-    this.edgeEls.clear();
-    const ids = new Set(nodes.map(node => node.id));
-    const byId = new Map(this.plugin.store.nodes.map(node => [node.id, node]));
-    const lookup = { getNode: (id: string) => byId.get(id) };
-    const display = this.currentCanvas()?.display;
-    const rows = new Map<string, RectBox[]>();
-    const timelineRow = (id: string) => {
-      const cached = rows.get(id);
-      if (cached) return cached;
-      const rects = this.timelineRowRects(nodes, id);
-      rows.set(id, rects);
-      return rects;
-    };
+  private collectEdges(nodes: readonly MindNode[], ids: ReadonlySet<string>): EdgeRenderSpec[] {
+    const store = this.plugin.store, settings = store.settings, display = this.currentCanvas()?.display;
     const edges = new Map<string, { ref: EdgeRef; spec?: EdgeMetadata }>();
     if (!display?.hideLinks) {
-      for (const edge of this.plugin.store.edges) {
+      for (const edge of store.edges) {
         const { from, to } = edge;
         if (ids.has(from) && ids.has(to)) edges.set(edgeKey(edge), { ref: { kind: "free", from, to }, spec: edge });
       }
@@ -3438,31 +3638,61 @@ export class MindmapRenderer {
       const key = edgeKey(ref);
       if (!edges.has(key)) edges.set(key, { ref, spec: node.parentEdge });
     }
-    const settings = this.plugin.store.settings;
-    const routes = [...edges].flatMap(([id, { ref, spec }]) => {
-      const { from, to } = ref;
-      const a = this.nodeEls.get(from), b = this.nodeEls.get(to);
-      if (!a || !b) return [];
-      const source = lookup.getNode(from), target = lookup.getNode(to);
+    return [...edges.values()].map(({ ref, spec }) => {
+      const source = store.getNode(ref.from), target = store.getNode(ref.to);
       // 旧库的显式父子重边保留结构边样式与识别属性。
-      const structural = target?.parentId === from;
-      const style = structural ? effectiveBranchStyle(lookup, source, target) : undefined;
-      const branchStyle = style ?? (structural ? settings.layout : undefined);
+      const structural = target?.parentId === ref.from;
+      const style = structural ? effectiveBranchStyle(store, source, target) : undefined;
+      const cardColor = structural && display?.branchColorMode === "card"
+        ? effectiveBranchCardColor(store, source, target) : undefined;
       const routing: EdgeRouting = {
-        fromPort: spec?.fromPort, toPort: spec?.toPort, reverseStructural: source?.parentId === to,
-        branchStyle, connector: structural ? display?.branchConnector ?? settings.defaultBranchConnector : undefined,
-        timelineRow: branchStyle === "timeline" ? timelineRow(from) : undefined,
+        fromPort: spec?.fromPort, toPort: spec?.toPort, reverseStructural: source?.parentId === ref.to,
+        branchStyle: style ?? (structural ? settings.layout : undefined),
+        connector: structural ? display?.branchConnector ?? settings.defaultBranchConnector : undefined,
       };
-      return [{ id, fromId: from, structural, ref, spec, style, routing, input: { ...routing, from: nodeRect(a), to: nodeRect(b) } }];
+      return { ref, spec, structural, style, cardColor, routing };
+    });
+  }
+
+  private drawEdges(edges: readonly EdgeRenderSpec[]): void {
+    const defs = this.edgeDefs;
+    if (!this.svg || !this.edgeHitLayer || !defs) return;
+    this.finishPortDrag?.();
+    defs.replaceChildren();
+    const visible = this.svg.ownerDocument.createDocumentFragment();
+    const hitAreas = this.svg.ownerDocument.createDocumentFragment();
+    this.edgeEls.clear();
+    this.nodeToEdgeKeys.clear();
+    this.parentToStructuralEdgeKeys.clear();
+    const rows = new Map<string, RectBox[]>();
+    const rect = (id: string) => this.nodeSizes.get(id);
+    const routes = edges.flatMap(edge => {
+      const { ref: { from, to }, routing, structural } = edge;
+      const a = rect(from), b = rect(to);
+      if (!a || !b) return [];
+      return [{ id: edgeKey(edge.ref), fromId: from, structural, edge,
+        input: this.edgeGeometryInput(from, a, b, routing, rect, rows) }];
     });
     const geometries = computeRoutedEdgeGeometries(routes);
-    for (const { id, ref, spec, structural, style, routing } of routes) {
-      const entry = this.makeEdgePath(ref, spec, defs, lookup, display, structural, style, routing, geometries.get(id)!);
+    const colorMode = this.currentCanvas()?.display?.branchColorMode;
+    const index = (keys: Map<string, Set<string>>, nodeId: string, key: string) => {
+      const bucket = keys.get(nodeId);
+      if (bucket) bucket.add(key);
+      else keys.set(nodeId, new Set([key]));
+    };
+    for (const { id, edge, input } of routes) {
+      const { from, to } = edge.ref;
+      const entry = this.makeEdgePath({ ...edge, routing: { ...edge.routing, timelineRow: input.timelineRow } },
+        defs, colorMode, geometries.get(id)!);
       this.bindEdgeEvents(entry);
       hitAreas.append(entry.hitPath);
       visible.append(entry.path);
       if (entry.label) visible.append(entry.label);
       this.edgeEls.set(id, entry);
+      index(this.nodeToEdgeKeys, from, id);
+      index(this.nodeToEdgeKeys, to, id);
+      if (edge.structural) index(this.parentToStructuralEdgeKeys, from, id);
+      if (input.reverseStructural) index(this.parentToStructuralEdgeKeys, to, id);
     }
     // 所有可见路径先于透明热区命中，重叠时仍可点击细线中线。
     this.edgeHitLayer.replaceChildren(hitAreas);
@@ -3797,49 +4027,65 @@ export class MindmapRenderer {
     cancel.focus();
   }
 
-  private timelineRowRects(nodes: readonly MindNode[], parentId: string): RectBox[] {
-    return nodes.filter(node => node.parentId === parentId).flatMap(node => {
-      const element = this.nodeEls.get(node.id);
-      return element ? [nodeRect(element)] : [];
-    });
+  private edgeGeometryInput(
+    from: string, a: RectBox, b: RectBox, routing: EdgeRouting,
+    rect: (id: string) => RectBox | undefined, rows: Map<string, RectBox[]>,
+  ): EdgeGeometryInput {
+    let timelineRow: RectBox[] | undefined;
+    if (routing.branchStyle === "timeline") {
+      timelineRow = rows.get(from);
+      if (!timelineRow) {
+        timelineRow = this.plugin.store.getChildNodes(from, this.currentCanvasId()).flatMap(({ id }) => {
+          const bounds = rect(id);
+          return bounds ? [bounds] : [];
+        });
+        rows.set(from, timelineRow);
+      }
+    }
+    return { ...routing, from: a, to: b, timelineRow };
   }
 
   /** 节点尺寸或位置变动时，统一更新端点与兄弟主干。 */
   private drawEdgesFor(nodeId: string, movedRect?: RectBox): void {
-    const parentId = this.plugin.store.getNode(nodeId)?.parentId;
-    const rect = (id: string) => {
-      const element = this.nodeEls.get(id);
-      return id === nodeId && movedRect ? movedRect : element && nodeRect(element);
-    };
+    this.drawEdgesForNodes([nodeId], movedRect && { id: nodeId, rect: movedRect });
+  }
+
+  private drawEdgesForNodes(ids: Iterable<string>, moved?: { id: string; rect: RectBox }): void {
+    const keys = new Set<string>();
+    for (const id of ids) {
+      for (const key of this.nodeToEdgeKeys.get(id) ?? []) keys.add(key);
+      const parentId = this.plugin.store.getNode(id)?.parentId;
+      if (parentId) for (const key of this.parentToStructuralEdgeKeys.get(parentId) ?? []) keys.add(key);
+      // 父节点移动时也需把反向关联线纳入同一批路由计算。
+      for (const key of this.parentToStructuralEdgeKeys.get(id) ?? []) keys.add(key);
+    }
+    if (!keys.size) return;
+    const rect = (id: string) => id === moved?.id ? moved.rect : this.nodeSizes.get(id);
     const rows = new Map<string, RectBox[]>();
-    const routes = [...this.edgeEls].flatMap(([id, entry]) => {
+    const routes = [...keys].flatMap(id => {
+      const entry = this.edgeEls.get(id)!;
       const { from, to } = entry.ref;
-      const structural = entry.path.hasAttribute("data-branch-node");
-      const siblingRoute = structural && from === parentId;
-      const reverseSiblingRoute = entry.routing.reverseStructural && to === parentId;
-      if (from !== nodeId && to !== nodeId && !siblingRoute && !reverseSiblingRoute) return [];
       const a = rect(from), b = rect(to);
       if (!a || !b) return [];
-      const input: EdgeGeometryInput = { ...entry.routing, from: a, to: b };
-      if (input.timelineRow) {
-        if (!rows.has(from)) rows.set(from, this.scopedNodes().filter(node => node.parentId === from)
-          .flatMap(node => { const bounds = rect(node.id); return bounds ? [bounds] : []; }));
-        input.timelineRow = rows.get(from);
-        if (!movedRect) entry.routing.timelineRow = input.timelineRow;
-      }
-      return [{ id, fromId: from, entry, structural, input }];
+      const input = this.edgeGeometryInput(from, a, b, entry.routing, rect, rows);
+      if (!moved) entry.routing.timelineRow = input.timelineRow;
+      return [{ id, fromId: from, entry, structural: entry.path.hasAttribute("data-branch-node"), input }];
     });
     const geometries = computeRoutedEdgeGeometries(routes);
     for (const { id, entry } of routes) this.updateEdgeGeometry(entry, geometries.get(id)!);
   }
 
   updateMovedNodes(ids: readonly string[]): void {
+    const positions = new Set<string>();
     for (const id of ids) {
       const node = this.plugin.store.getNode(id), element = this.nodeEls.get(id);
       if (!node || !element) continue;
-      element.style.left = `${node.x}px`; element.style.top = `${node.y}px`;
+      this.placeRenderedNode(node, element);
+      positions.add(id);
     }
-    for (const id of ids) this.drawEdgesFor(id);
+    const geometryDirty = new Set(positions);
+    this.measureNodeRects(positions, geometryDirty);
+    this.drawEdgesForNodes(geometryDirty);
     this.positionNodeToolbar();
   }
 
@@ -3850,44 +4096,61 @@ export class MindmapRenderer {
       new Notice("请先选择学习集，或在 MarginStudy 中打开一份文档");
       return;
     }
-    const cards = this.plugin.store.activeStudySetId ? this.plugin.store.getScopedCards() : this.plugin.store.cardsOfDoc(ad!);
+    const store = this.plugin.store, canvasId = this.currentCanvasId();
+    const cards = store.activeStudySetId ? store.getScopedCards() : store.cardsOfDoc(ad!);
+    const existing = new Set<string>();
+    const roots = new Map<string, string>();
+    const counts = new Map<string | null, number>();
+    for (const node of this.scopedNodes()) {
+      if (node.cardId) existing.add(node.cardId);
+      if (node.parentId === null && !node.cardId && node.docPath !== undefined && !roots.has(node.docPath)) {
+        roots.set(node.docPath, node.id);
+      }
+      counts.set(node.parentId, (counts.get(node.parentId) ?? 0) + 1);
+    }
+    const pending = cards.filter(card => !existing.has(card.id));
+    if (!pending.length) {
+      new Notice("没有可导入的新卡片（已存在对应节点）");
+      return;
+    }
     let added = 0;
-    const before = this.scopedNodes().length;
-    for (const c of cards) {
-      if (this.scopedNodes().some((n) => n.cardId === c.id)) continue;
-      const rootId = this.ensureRoot(c.docPath);
-      const sibs = this.scopedNodes().filter((n) => n.parentId === rootId);
-      this.plugin.store.addNode({
-        id: uid("node"),
-        parentId: rootId,
-        title: c.front,
-        cardId: c.id,
-        docPath: c.docPath,
-        canvasId: this.currentCanvasId(),
-        reference: true,
-        collapsed: false,
-        x: 0,
-        y: 0,
-        color: this.branchColor(sibs.length),
-      });
-      added++;
-    }
-    if (added === 0) {
-            new Notice("没有可导入的新卡片（已存在对应节点）");
-    } else {
-            new Notice(`已导入 ${this.scopedNodes().length - before} 个节点`);
+    store.libraryTransaction("导入卡片到脑图", () => {
+      for (const card of pending) {
+        if (existing.has(card.id)) continue;
+        let rootId = roots.get(card.docPath);
+        if (!rootId) {
+          const order = counts.get(null) ?? 0;
+          rootId = this.addDocumentRoot(card.docPath, order);
+          roots.set(card.docPath, rootId);
+          counts.set(null, order + 1);
+          added++;
+        }
+        const order = counts.get(rootId) ?? 0;
+        store.addNode({
+          id: uid("node"), parentId: rootId, title: card.front, cardId: card.id, docPath: card.docPath, canvasId,
+          reference: true, collapsed: false, x: 0, y: 0, order, color: this.branchColor(order),
+        });
+        existing.add(card.id);
+        counts.set(rootId, order + 1);
+        added++;
+      }
       this.autoLayout();
-      this.render();
-    }
+    });
+    new Notice(`已导入 ${added} 个节点`);
+    this.render();
   }
 
   private ensureRoot(ad: string): string {
     const existing = this.scopedNodes().find((n) => n.docPath === ad && n.parentId === null && !n.cardId);
-    if (existing) return existing.id;
+    return existing?.id ?? this.addDocumentRoot(ad);
+  }
+
+  private addDocumentRoot(ad: string, order?: number): string {
     const id = uid("node");
     this.addPlacedNode({
       id,
       parentId: null,
+      order,
       title: basename(ad),
       docPath: ad,
       canvasId: this.currentCanvasId(),
@@ -4232,7 +4495,8 @@ export class MindmapRenderer {
   // ===== 节点操作 =====
   private isGroupedMember(node: MindNode): boolean { return !!(node.cardId && this.plugin.store.getCard(node.cardId)?.groupId); }
   private currentCanvas() {
-    return this.plugin.store.canvases.find((canvas) => canvas.id === this.currentCanvasId());
+    const id = this.currentCanvasId();
+    return id ? this.plugin.store.getCanvas(id) : undefined;
   }
   private singleRecall(): boolean { return !!this.currentCanvas()?.singlePeek || !!this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-single"); }
   private clearOtherRecalls(): void { if(this.singleRecall()){this.revealedIds.clear();this.revealedImageMasks.clear();this.revealedEmphasis.clear();this.root?.dispatchEvent(new CustomEvent("ms-recall-reveal",{bubbles:true,detail:{source:"map"}}));} }

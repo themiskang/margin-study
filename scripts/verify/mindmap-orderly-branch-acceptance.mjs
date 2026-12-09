@@ -206,12 +206,13 @@ async function runCases() {
       map.restoreViewport({ scale: 0.7, x: 0, y: 0 });
       store.updateCanvas(canvasId, { display: { branchDensity: "relaxed" } });
       await frame();
-      const drag = (from, to) => {
+      const drag = async (from, to) => {
         const source = node(from), start = source.getBoundingClientRect(), target = node(to).getBoundingClientRect();
         const pointer = { pointerId: 1, pointerType: "mouse", button: 0, bubbles: true, cancelable: true };
         source.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1, clientX: start.left + 30, clientY: start.top + 20 }));
         const point = { clientX: target.left + target.width / 2, clientY: target.top + target.height * 0.1 };
         window.dispatchEvent(new PointerEvent("pointermove", { ...pointer, ...point, buttons: 1 }));
+        await new Promise(resolve => requestAnimationFrame(resolve));
         assert(node(to).dataset.dropAction === "reparent", "目标外缘应显示改挂");
         window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, ...point }));
       };
@@ -219,7 +220,7 @@ async function runCases() {
         store.updateNode("prior", { layout });
         await frame();
         const before = snapshot(), prior = revision(), bystander = rect("unrelated");
-        drag("movable", "prior");
+        await drag("movable", "prior");
         await frame();
         equal(store.getNode("movable").parentId, "prior", "拖拽改挂层级");
         const parent = rect("prior"), child = rect("movable");

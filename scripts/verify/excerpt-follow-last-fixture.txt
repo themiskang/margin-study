@@ -289,6 +289,7 @@ async function checkMove(fixture: Fixture): Promise<string> {
   const x = to.left + to.width * 0.1, y = to.top + to.height * 0.5;
   pointer(nodeElement(latest.id), "pointerdown", from.left + 10, from.top + 10, 1);
   pointer(window, "pointermove", x, y, 1);
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   equal(nodeElement("branch-b").dataset.dropAction, "reparent", "拖拽命中改挂区域");
   pointer(window, "pointerup", x, y, 0);
   await frame();

@@ -130,7 +130,8 @@ function drag(from: string, to: string, zone: "edge" | "center") {
   return (type = "pointerup", release = point) => window.dispatchEvent(new PointerEvent(type, { ...pointer, ...release }));
 }
 
-function hint(id: string, text: string) {
+async function hint(id: string, text: string) {
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const target = node(id);
   const badge = [...target.children].find(item => item.textContent === text && item.checkVisibility());
   assert(badge && getComputedStyle(target).outlineStyle !== "none", `缺少「${text}」拖拽提示`);
@@ -144,7 +145,7 @@ function overlaps(a: string, b: string) {
 checks.push(["拖到外缘改挂父级，子树就位、零重叠并可单次撤销", async ({ store, undo }) => {
   select("a");
   const release = drag("a", "b", "edge");
-  hint("b", "设为子节点");
+  await hint("b", "设为子节点");
   assert(!bar().checkVisibility(), "拖拽中浮动栏遮挡节点");
   release();
   await frame();
@@ -158,9 +159,9 @@ checks.push(["拖到外缘改挂父级，子树就位、零重叠并可单次撤
   undo();
 }]);
 
-checks.push(["拖到中心合并至目标卡，单次撤销恢复两张卡", ({ store, undo }) => {
+checks.push(["拖到中心合并至目标卡，单次撤销恢复两张卡", async ({ store, undo }) => {
   const release = drag("a", "b", "center");
-  hint("b", "合并到此卡");
+  await hint("b", "合并到此卡");
   release();
   assert(store.getCard("b")?.mergedCards?.some(card => card.id === "a") && !store.getNode("a"), "未保留目标卡并合并来源");
   assert(node("b").classList.contains("is-selected") && bar().checkVisibility(), "合并后未选中保留卡");
@@ -182,19 +183,19 @@ checks.push(["改挂保留原有的反向关联与标签，连线沿用结构线
 }]);
 
 for (const zone of ["edge", "center"] as const) {
-  checks.push([`拖到自身后代的${zone === "edge" ? "外缘" : "中心"}被拒绝且不会写入撤销历史`, ({ unchanged }) => {
+  checks.push([`拖到自身后代的${zone === "edge" ? "外缘" : "中心"}被拒绝且不会写入撤销历史`, async ({ unchanged }) => {
     const release = drag("a", "child", zone);
-    hint("child", "不能拖到自己的子节点");
+    await hint("child", "不能拖到自己的子节点");
     release();
     assert(unchanged(), "无效落点改变了脑图");
     assert(notices.some(text => text.includes("不能拖到自己的子节点")), "松手时缺少拒绝提示");
   }]);
 }
 
-checks.push(["松手位置为准，空白落点可自由移动并恢复浮动栏", ({ store, undo }) => {
+checks.push(["松手位置为准，空白落点可自由移动并恢复浮动栏", async ({ store, undo }) => {
   select("a");
   const release = drag("a", "b", "center");
-  hint("b", "合并到此卡");
+  await hint("b", "合并到此卡");
   const viewport = element(".ms-mindmap").getBoundingClientRect();
   release("pointerup", { clientX: viewport.left + 260, clientY: viewport.top + 390 });
   const moved = store.getNode("a");
@@ -203,10 +204,10 @@ checks.push(["松手位置为准，空白落点可自由移动并恢复浮动栏
   undo();
 }]);
 
-checks.push(["取消拖拽清理提示并保留原状", ({ unchanged }) => {
+checks.push(["取消拖拽清理提示并保留原状", async ({ unchanged }) => {
   select("a");
   const release = drag("a", "b", "center");
-  hint("b", "合并到此卡");
+  await hint("b", "合并到此卡");
   release("pointercancel");
   assert(!node("b").textContent?.includes("合并到此卡") && bar().checkVisibility(), "取消后提示或浮动栏未复位");
   assert(unchanged(), "取消拖拽写入了库");
