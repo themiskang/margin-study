@@ -3,7 +3,9 @@
  * [OUTPUT]: 提供 Store、数据域版本、静默工作区保存、主数据迁移和冲突恢复。限制保存心跳数量，保留审计事件。
  * [OUTPUT]: 判定自由摘录模式，校验摘录落点，原子编辑连线。加载与编辑共用校验。
  * [OUTPUT]: 可撤销地删除独立脑图和复习卡组。保留源卡片与复习历史。
+ * [OUTPUT]: 提供卡片、脑图节点、脑图、学习集和复习卡组的索引查询。节点分组只读。
  * [POS]: 串行提交主数据和侧车。迁移内联图片并去除卡片节点的重复图片。加载与备份解除内部来源登记，迁移备份保留原字节。桌面冲突暂停写入。
+ * [POS]: 事务复用未变更的快照分支。主数据和滚动恢复副本复用一次序列化结果，保留各自写入者。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, TFile, Notice } from "obsidian";
@@ -44,7 +46,7 @@ interface StoreHost {
   loadData(): Promise<any>;
   saveData(data: any): Promise<void>;
 }
-type LibrarySnapshot = { data: PluginData; annotations: [string, Annotation[]][] };
+type LibrarySnapshot = { data: PluginData; annotations: [string, readonly Annotation[]][] };
 type HistoryEntry = { label: string; before: LibrarySnapshot; after: LibrarySnapshot } | { label: string; nodeMove: { id: string; before: {x:number;y:number}; after: {x:number;y:number} } } | { label: string; readOnly: true };
 export class DocumentCommitRollbackError extends Error {
   constructor(error: unknown, rollbackError: unknown) {
@@ -55,6 +57,94 @@ export class DocumentCommitRollbackError extends Error {
 const clone = <T>(value: T): T => value == null ? value : JSON.parse(JSON.stringify(value));
 const cloneSnapshot = <T>(value: T): T => typeof structuredClone === "function" ? structuredClone(value) : clone(value);
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const omittedFromJson = (value: unknown): boolean => value === undefined || typeof value === "function" || typeof value === "symbol";
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left === "number" && !Number.isFinite(left)) left = null;
+  if (typeof right === "number" && !Number.isFinite(right)) right = null;
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index++) {
+      if (!deepEqual(left[index] ?? null, right[index] ?? null)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  if (left instanceof Date || right instanceof Date) return same(left, right);
+  const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+  const aKeys = Object.keys(a), bKeys = Object.keys(b);
+  let j = 0;
+  for (const key of aKeys) {
+    if (omittedFromJson(a[key])) continue;
+    while (j < bKeys.length && omittedFromJson(b[bKeys[j]])) j++;
+    if (key !== bKeys[j++] || !deepEqual(a[key], b[key])) return false;
+  }
+  while (j < bKeys.length && omittedFromJson(b[bKeys[j]])) j++;
+  return j === bKeys.length;
+}
+
+// 旧版落盘前做 JSON 往返。直接规范化独占副本，保留该格式及键序。
+function normalizeJson(value: any, key = "", ancestors = new Set<object>()): any {
+  if (value == null) return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") throw new TypeError("Do not know how to serialize a BigInt");
+  if (typeof value !== "object") return value;
+  if (typeof value.toJSON === "function") return normalizeJson(value.toJSON(key), key, ancestors);
+  if (ancestors.has(value)) throw new TypeError("Converting circular structure to JSON");
+  ancestors.add(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) value[index] = normalizeJson(value[index], String(index), ancestors) ?? null;
+  } else {
+    const record = Object.getPrototypeOf(value) === Object.prototype ? value : { ...value };
+    for (const property of Object.keys(value)) {
+      if (omittedFromJson(value[property])) delete record[property];
+      else record[property] = normalizeJson(value[property], property, ancestors);
+    }
+    ancestors.delete(value);
+    return record;
+  }
+  ancestors.delete(value);
+  return value;
+}
+
+// 快照树仅供 Store 读取。逐项复用相同分支，也能捕获公开对象的原地编辑。
+const snapshotKeys = new WeakMap<object, string[]>();
+function shareSnapshot(value: any, previous: any): any {
+  if (value === previous || !value || typeof value !== "object") return value;
+  if (!previous || typeof previous !== "object") return cloneSnapshot(value);
+  if (Array.isArray(value)) {
+    if (!Array.isArray(previous) || value.length !== previous.length) return cloneSnapshot(value);
+    let copy: unknown[] | undefined;
+    for (let index = 0; index < value.length; index++) {
+      const liveItem = value[index], previousItem = previous[index];
+      const item = liveItem === previousItem ? previousItem : shareSnapshot(liveItem, previousItem);
+      if (item !== previousItem) copy ??= previous.slice();
+      if (copy) copy[index] = item;
+    }
+    return copy ?? previous;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return cloneSnapshot(value);
+  let previousKeys = snapshotKeys.get(previous);
+  if (!previousKeys) {
+    if (Object.getPrototypeOf(previous) !== Object.prototype) return cloneSnapshot(value);
+    previousKeys = Object.keys(previous);
+    snapshotKeys.set(previous, previousKeys);
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== previousKeys.length) return cloneSnapshot(value);
+  let copy: Record<string, unknown> | undefined;
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (key !== previousKeys[index]) return cloneSnapshot(value);
+    const liveItem = value[key], previousItem = previous[key];
+    const item = liveItem === previousItem ? previousItem : shareSnapshot(liveItem, previousItem);
+    if (item !== previousItem) copy ??= { ...previous };
+    if (copy) copy[key] = item;
+  }
+  return copy ?? previous;
+}
 const SAVE_DEBOUNCE_MS = 800;
 const INPUT_QUIET_MS = 1200;
 const CONFLICT_NOTICE_COOLDOWN_MS = 10000;
@@ -95,11 +185,6 @@ function isValidExcerptDestination(value: unknown): boolean {
     (value.canvasId === undefined || typeof value.canvasId === "string") &&
     (value.nodeId === undefined || typeof value.nodeId === "string") &&
     (value.asChild === undefined || typeof value.asChild === "boolean");
-}
-
-function setNodeParent(node: MindNode, parentId: string | null): void {
-  if (node.parentId !== parentId) delete node.parentEdge;
-  node.parentId = parentId;
 }
 
 function mergeEdgeMetadata(first: Edge, second: Edge): void {
@@ -190,6 +275,33 @@ async function serializeData(value: unknown, onYield?: () => Promise<void>): Pro
   return parts.join("");
 }
 const HISTORY_LIMIT_BYTES = 32 * 1024 * 1024;
+function estimateHistoryBytes(value: unknown, sizes: WeakMap<object, number>): number {
+  if (typeof value === "string") {
+    let bytes = value.length + 2;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if (code < 32) bytes += 5;
+      else if (code === 34 || code === 92 || code >= 128 && code < 2048) bytes++;
+      else if (code >= 2048) bytes += 2;
+    }
+    return bytes;
+  }
+  if (typeof value === "number") return 12;
+  if (!value || typeof value !== "object") return 5;
+  const cached = sizes.get(value);
+  if (cached !== undefined) return cached;
+  let bytes = 2;
+  if (Array.isArray(value)) {
+    for (const item of value) bytes += 1 + estimateHistoryBytes(item, sizes);
+  } else {
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) if (record[key] !== undefined) {
+      bytes += 4 + key.length + estimateHistoryBytes(record[key], sizes);
+    }
+  }
+  sizes.set(value, bytes);
+  return bytes;
+}
 const sha = (data: string | ArrayBuffer): string => sha256Hex(data);
 const documentFingerprint = (bytes: ArrayBuffer | Uint8Array) => ({ byteSize: bytes.byteLength, sha256: sha256Hex(bytes) });
 const hasDocumentFingerprint = (doc: DocumentRecord) => typeof doc.sha256 === "string" && /^[a-f0-9]{64}$/.test(doc.sha256)
@@ -234,14 +346,86 @@ type StoreDomain = keyof typeof storeDomains;
 const allStoreDomains = Object.keys(storeDomains) as StoreDomain[];
 
 function changedStoreDomains(before: PluginData, after: PluginData): StoreDomain[] {
-  return allStoreDomains.filter(domain => storeDomains[domain].some(key => !same(before[key], after[key])));
+  return allStoreDomains.filter(domain => storeDomains[domain].some(key => !deepEqual(before[key], after[key])));
 }
 function snapshotChange(before: LibrarySnapshot, after: LibrarySnapshot): StoreDomain[] | undefined {
   const domains = changedStoreDomains(before.data, after.data);
-  if (domains.length || !same(before.annotations, after.annotations)
-    || !same(before.data.workspaceState, after.data.workspaceState)
-    || !same(before.data.localEvents, after.data.localEvents)) return domains;
+  if (domains.length || !deepEqual(before.annotations, after.annotations)
+    || !deepEqual(before.data.workspaceState, after.data.workspaceState)
+    || !deepEqual(before.data.localEvents, after.data.localEvents)) return domains;
 }
+
+type ArrayObservation = { version: number; watchedLength: number };
+const arrayObservations = new WeakMap<unknown[], ArrayObservation>();
+const indexedArrayMethods = ["push", "pop", "shift", "unshift", "splice"] as const;
+const observedArrayMethods = Object.fromEntries(indexedArrayMethods.map(name => [name, function(this: unknown[], ...args: unknown[]) {
+  const observation = arrayObservations.get(this);
+  if (observation) {
+    observation.version++;
+    if (name !== "push" || this.length < observation.watchedLength) observation.watchedLength = -1;
+  }
+  return Reflect.apply(Array.prototype[name], this, args);
+}]));
+
+// 数组仍是原对象，可直接传给 structuredClone。索引位置的访问器捕获等长替换。
+function observeArray(array: unknown[]): ArrayObservation {
+  let observation = arrayObservations.get(array);
+  if (!observation) {
+    observation = { version: 0, watchedLength: -1 };
+    arrayObservations.set(array, observation);
+    if (Object.isExtensible(array)) for (const name of indexedArrayMethods) {
+      if (array[name] === Array.prototype[name]) {
+        Object.defineProperty(array, name, { configurable: true, writable: true, value: observedArrayMethods[name] });
+      }
+    }
+  }
+  if (observation.watchedLength !== array.length) {
+    const watched = observation;
+    const firstNewSlot = Math.max(0, observation.watchedLength <= array.length ? observation.watchedLength : 0);
+    for (let index = firstNewSlot; index < array.length; index++) {
+      const slot = Object.getOwnPropertyDescriptor(array, index);
+      if (!slot?.configurable || !slot.writable) continue;
+      let value: unknown = slot.value;
+      const get = () => value;
+      Object.defineProperty(array, index, {
+        configurable: true, enumerable: slot.enumerable, get,
+        set(item: unknown) { if (value !== item) { value = item; watched.version++; } },
+      });
+    }
+    observation.watchedLength = array.length;
+  }
+  return observation;
+}
+
+type ArrayIndex<T, I> = {
+  arrayRef: T[]; arrayLength: number; domainRevision: number;
+  observation: ArrayObservation; observedVersion: number; index: I;
+};
+function indexIsCurrent<T, I>(cached: ArrayIndex<T, I> | undefined, arrayRef: T[], domainRevision: number): cached is ArrayIndex<T, I> {
+  return cached?.arrayRef === arrayRef && cached.arrayLength === arrayRef.length
+    && cached.domainRevision === domainRevision && cached.observedVersion === cached.observation.version;
+}
+function captureIndex<T, I>(arrayRef: T[], domainRevision: number, index: I): ArrayIndex<T, I> {
+  const observation = observeArray(arrayRef);
+  return { arrayRef, arrayLength: arrayRef.length, domainRevision, observation, observedVersion: observation.version, index };
+}
+function indexById<T extends { id: string }>(array: T[]): Map<string, T> {
+  const index = new Map<string, T>();
+  for (const item of array) if (item && !index.has(item.id)) index.set(item.id, item);
+  return index;
+}
+function appendIndex<K, V>(index: Map<K, V[]>, key: K, value: V): void {
+  const bucket = index.get(key);
+  if (bucket) bucket.push(value);
+  else index.set(key, [value]);
+}
+type NodeGroups = {
+  nodesByCanvas: Map<string | undefined, readonly MindNode[]>;
+  nodesByCard: Map<string, readonly MindNode[]>;
+  nodesByParent: Map<string | null, readonly MindNode[]>;
+  childrenByCanvas: Map<string | null, Map<string | undefined, readonly MindNode[]>>;
+};
+const noNodes: readonly MindNode[] = Object.freeze([]);
 
 async function withSharedCommitLock<T>(key: object, action: () => Promise<T>): Promise<T> {
   const prior = sharedCommitTails.get(key) ?? Promise.resolve();
@@ -283,9 +467,17 @@ export class Store {
   private writerId = uid("device");
   private revision = 0;
   private baseline: any = null;
+  private baselineSerialized: string | null = null;
   private mainDirty = false;
   private mainVersion = 0;
   private domainVersions = { cards: 0, nodes: 0, review: 0, workspaceMeta: 0 };
+  private cardById?: ArrayIndex<Card, Map<string, Card>>;
+  private nodeById?: ArrayIndex<MindNode, Map<string, MindNode>>;
+  private nodeGroups?: ArrayIndex<MindNode, NodeGroups>;
+  private canvasById?: ArrayIndex<MindCanvas, Map<string, MindCanvas>>;
+  private studySetById?: ArrayIndex<StudySet, Map<string, StudySet>>;
+  private reviewDeckById?: ArrayIndex<ReviewDeck, Map<string, ReviewDeck>>;
+  private decksByCard?: ArrayIndex<ReviewDeck, Map<string, ReviewDeck[]>>;
   private contentVersion = 0;
   get dataRevision(): number { return this.contentVersion; }
   get cardsRevision(): number { return this.domainVersions.cards; }
@@ -299,6 +491,7 @@ export class Store {
   private queue: Promise<void> = Promise.resolve();
   private annCache = new Map<string, Annotation[]>();
   private annotationRevisions = new Map<string, number>();
+  private annSnapshotCache = new Map<string, { rev: number; data: readonly Annotation[] }>();
   private annLoads = new Map<string, Promise<Annotation[]>>();
   private annBase = new Map<string, string | null>();
   private annDirty = new Map<string, number>();
@@ -316,6 +509,8 @@ export class Store {
   private history: HistoryEntry[] = [];
   private future: HistoryEntry[] = [];
   private historySizes = new WeakMap<HistoryEntry, number>();
+  private historyValueSizes = new WeakMap<object, number>();
+  private lastDataSnapshot?: PluginData;
   private libraryHistoryRevision = 0;
   private transactionDepth = 0;
   private documentCommitPending = false;
@@ -348,7 +543,7 @@ export class Store {
             this.applyLoadedData(data);
           }
         }
-        this.baseline = clone(data);
+        this.setBaseline(clone(data));
         this.loadBlocked = false;
         if (conflict) this.markDesktopConflict(conflict);
       });
@@ -366,6 +561,11 @@ export class Store {
 
   private needsMainMigration(data: PluginData | null | undefined): data is PluginData {
     return data != null && (data.schemaVersion ?? (this.host.manifest?.dir ? 1 : MAIN_SCHEMA_VERSION)) < MAIN_SCHEMA_VERSION;
+  }
+
+  private setBaseline(data: PluginData | null | undefined, serialized: string | null = null): void {
+    this.baseline = data;
+    this.baselineSerialized = serialized;
   }
 
   private async migrateMain(data: PluginData): Promise<PluginData> {
@@ -453,6 +653,7 @@ export class Store {
   }
 
   private applyData(data: Partial<PluginData>): void {
+    this.invalidateIndexes();
     this.settings = { ...clone(DEFAULT_SETTINGS), ...data.settings };
     for (const key of Object.keys(DEFAULT_SETTINGS)) if ((this.settings as any)[key] === undefined) (this.settings as any)[key] = (DEFAULT_SETTINGS as any)[key];
     this.settings.handwritingPresets = normalizeHandwritingPresets(this.settings.handwritingPresets);
@@ -512,7 +713,7 @@ export class Store {
       workspaceState: this.workspaceState,
       localEvents: this.localEvents,
     };
-    return copy ? clone(data) : data;
+    return copy ? cloneSnapshot(data) : data;
   }
 
   private recordLocalEvent(kind: LocalEventKind, objectIds: string[], detail: string): LocalEvent {
@@ -836,7 +1037,7 @@ export class Store {
         this.assertNoDesktopMainConflict();
         const legacy = this.baseline;
         if ((this.annDirty.size || this.mainDirty) && this.needsMainMigration(legacy)) {
-          this.baseline = await withSharedCommitLock(this.host.app.vault.adapter, () => this.migrateMain(legacy));
+          this.setBaseline(await withSharedCommitLock(this.host.app.vault.adapter, () => this.migrateMain(legacy)));
         }
         // Commit source sidecars first; main cards must never claim an unwritten source.
         while (!this.settings.diagnosticNoPersist && (this.annDirty.size || this.mainDirty)) {
@@ -931,9 +1132,11 @@ export class Store {
     try { return await withSharedCommitLock(this.host.app.vault.adapter, async () => {
     const version = this.mainVersion;
     const yieldForInput = () => this.waitForInputQuiet(automatic);
-    const local = JSON.parse(await serializeData(cloneSnapshot(this.data(false)), yieldForInput)) as PluginData;
+    const local: PluginData = normalizeJson(cloneSnapshot(this.data(false)));
     const disk = await this.host.loadData();
-    if (await serializeData(disk, yieldForInput) !== await serializeData(this.baseline, yieldForInput)) {
+    const diskSerialized = automatic ? await serializeData(disk, yieldForInput) : JSON.stringify(disk) ?? "";
+    this.baselineSerialized ??= automatic ? await serializeData(this.baseline, yieldForInput) : JSON.stringify(this.baseline) ?? "";
+    if (diskSerialized !== this.baselineSerialized) {
       if (resolvingDesktopConflict) throw new Error("处理冲突期间主数据再次变化；请重新选择。");
       if (disk != null) this.validateData(disk);
       // Preserve both versions before stopping. Choosing a winner is an explicit user action.
@@ -950,25 +1153,24 @@ export class Store {
     local.savedAt = new Date().toISOString();
     const savedEvent: LocalEvent = { id: uid("local-event"), at: local.savedAt, kind: "saved", objectIds: [], detail: "本地数据已落盘。" };
     local.localEvents = retainLocalEvents([...(local.localEvents ?? []), savedEvent]);
-    if (!importCanvasId) await this.writeRecovery("pending-main", local, true, automatic);
+    const content = await serializeData(local, yieldForInput);
+    if (!importCanvasId) await this.writeRecovery("pending-main", local, true, automatic, content);
     if ((importCanvasId || resolvingDesktopConflict) && this.host.manifest?.dir) {
       const path = this.host.manifest.dir + "/data.json";
-      const content = await serializeData(local, yieldForInput);
       await this.commitMainReplacement(path, disk, content, importCanvasId ?? uid("resolution"));
     } else if (this.host.manifest?.dir) {
-      const content = await serializeData(local, yieldForInput);
       await this.waitForInputQuiet(automatic);
       await this.host.app.vault.adapter.write(this.host.manifest.dir + "/data.json", content);
     } else {
       await this.waitForInputQuiet(automatic);
       await this.host.saveData(local);
     }
-    this.localEvents = retainLocalEvents([...this.localEvents, savedEvent]);
+    this.localEvents = retainLocalEvents([...this.localEvents, { ...savedEvent, objectIds: [] }]);
     if (media) {
       applyMediaReplacements(this, media.replacements);
       if (media.count) console.info(`MarginStudy: 图片外置 ${media.count} 项，${media.bytes} 字节，耗时 ${media.elapsedMs} ms`);
     }
-    this.baseline = cloneSnapshot(local);
+    this.setBaseline(local, content);
     this.revision = local.revision;
     if (this.mainVersion === version) this.mainDirty = false;
     this.localStatusChanged();
@@ -996,14 +1198,14 @@ export class Store {
       if (version !== this.mainVersion) throw new Error("生成保护快照期间本地数据发生变化；请重新处理冲突");
       const resolved = strategy === "remote" ? clone(external ?? {}) : strategy === "local" ? local : mergePreservingVersions(local, external ?? {});
       const localEvents = this.localEventUnion(remote?.localEvents ?? [], this.localEvents);
-      const previousBaseline = this.baseline;
+      const previousBaseline = this.baseline, previousSerialized = this.baselineSerialized;
       this.applyData(resolved);
       this.bumpDomains(allStoreDomains);
       this.localEvents = localEvents;
       const objectIds = protection.scope.map(item => item.id);
       if (strategy === "merge") this.recordLocalEvent("conflict-merged", objectIds, "已合并外部冲突；保护快照：" + protection.path);
       this.recordLocalEvent("external-applied", objectIds, "已选择" + (strategy === "remote" ? "磁盘版本" : strategy === "local" ? "当前窗口版本" : "合并版本") + "；保护快照：" + protection.path);
-      this.baseline = clone(remote);
+      this.setBaseline(clone(remote));
       this.mainDirty = true; this.mainVersion++;
       const resolvingVersion = this.mainVersion;
       try { await this.persistMain(false, !!desktop); }
@@ -1013,7 +1215,8 @@ export class Store {
           this.applyData(current);
           this.bumpDomains(allStoreDomains);
         }
-        this.localEvents = this.localEventUnion(current.localEvents ?? [], events); this.baseline = previousBaseline;
+        this.localEvents = this.localEventUnion(current.localEvents ?? [], events);
+        this.setBaseline(previousBaseline, previousSerialized);
         this.mainDirty = true; this.mainVersion++;
         if (error instanceof DesktopMainConflict) this.markDesktopConflict(error);
         this.changed(); throw error;
@@ -1124,20 +1327,20 @@ export class Store {
     let current = "";
     for (const part of safePath(path).split("/")) { current = current ? current + "/" + part : part; if (!await adapter.exists(current)) await adapter.mkdir(current); }
   }
-  private async writeRecovery(label: string, payload: unknown, rolling = false, automatic = false): Promise<string> {
+  private async writeRecovery(label: string, payload: unknown, rolling = false, automatic = false, serializedMain?: string): Promise<string> {
     const dir = "_marginstudy-recovery";
     await this.ensureDir(dir);
     const recoveryWriter = "device-rolling-000001";
     const path = `${dir}/${label}-${rolling ? recoveryWriter : uid("snapshot")}.json`;
     const isPendingAnn = rolling && label !== "pending-main" && payload && typeof (payload as { docPath?: unknown }).docPath === "string" && Array.isArray((payload as { annotations?: unknown }).annotations);
-    const content = rolling
-      ? {
-          ...(payload as object),
-          writerId: recoveryWriter,
-          ...(isPendingAnn ? { txId: uid("pending"), contentDigest: this.pendingAnnotationsDigest((payload as { docPath: string }).docPath, (payload as { annotations: Annotation[] }).annotations) } : {}),
-        }
-      : payload;
-    const text = rolling ? await serializeData(content, () => this.waitForInputQuiet(automatic)) : JSON.stringify(content, null, 2);
+    // writerId 在主数据头部，恢复文件仍使用原有滚动写入者。
+    const text = serializedMain !== undefined
+      ? serializedMain.replace(`"writerId":${JSON.stringify(this.writerId)}`, `"writerId":"${recoveryWriter}"`)
+      : rolling ? await serializeData({
+        ...(payload as object),
+        writerId: recoveryWriter,
+        ...(isPendingAnn ? { txId: uid("pending"), contentDigest: this.pendingAnnotationsDigest((payload as { docPath: string }).docPath, (payload as { annotations: Annotation[] }).annotations) } : {}),
+      }, () => this.waitForInputQuiet(automatic)) : JSON.stringify(payload, null, 2);
     if (rolling) await this.waitForInputQuiet(automatic);
     await this.host.app.vault.adapter.write(path, text);
     if (rolling) {
@@ -1182,7 +1385,10 @@ export class Store {
 
   sidecarPath(path: string): string { return path + ".mstudy.json"; }
   getAnnotationsRevision(path: string): number { return this.annotationRevisions.get(path) ?? 0; }
-  private bumpAnnotationsRevision(path: string): void { this.annotationRevisions.set(path, this.getAnnotationsRevision(path) + 1); }
+  private bumpAnnotationsRevision(path: string): void {
+    this.annotationRevisions.set(path, this.getAnnotationsRevision(path) + 1);
+    this.annSnapshotCache.delete(path);
+  }
   async loadAnnotations(path: string): Promise<Annotation[]> {
     if (this.annCache.has(path)) return this.annCache.get(path)!;
     if (this.annLoads.has(path)) return this.annLoads.get(path)!;
@@ -2203,7 +2409,25 @@ export class Store {
     });
   }
 
-  private snapshot(): LibrarySnapshot { return measurePenCommit("snapshotMs", () => ({ data: this.data(), annotations: [...this.annCache].map(([p, a]) => [p, clone(a)]) })); }
+  private snapshot(knownData?: PluginData): LibrarySnapshot {
+    return measurePenCommit("snapshotMs", () => {
+      const annotations: LibrarySnapshot["annotations"] = [];
+      for (const [path, live] of this.annCache) {
+        const rev = this.getAnnotationsRevision(path);
+        let snapshot = this.annSnapshotCache.get(path);
+        if (snapshot?.rev !== rev) {
+          snapshot = { rev, data: Object.freeze(cloneSnapshot(live)) };
+          this.annSnapshotCache.set(path, snapshot);
+        }
+        annotations.push([path, snapshot.data]);
+      }
+      const data = knownData ?? (this.lastDataSnapshot
+        ? shareSnapshot(this.data(false), this.lastDataSnapshot) as PluginData
+        : this.data());
+      this.lastDataSnapshot = data;
+      return { data, annotations };
+    });
+  }
   private restoreSnapshot(snapshot: LibrarySnapshot, previous?: LibrarySnapshot): void {
     const current = this.data();
     this.applyData(clone(snapshot.data));
@@ -2295,24 +2519,25 @@ export class Store {
       for (const card of this.cards) if (this.reviewLogs.some(l => l.cardId === card.id && !l.undoneAt)) card.wrong = this.cardHasWrongQuestion(card);
     }
     for (const [path, annotations] of snapshot.annotations) {
-      if (previous && same(annotations, previous.annotations.find(([p]) => p === path)?.[1])) continue;
+      if (previous && deepEqual(annotations, previous.annotations.find(([p]) => p === path)?.[1])) continue;
       const cached = this.annCache.get(path);
       if (cached) cached.splice(0, cached.length, ...clone(annotations));
-      else this.annCache.set(path, clone(annotations));
+      else this.annCache.set(path, clone([...annotations]));
       this.bumpAnnotationsRevision(path);
       this.annDirty.set(path, (this.annDirty.get(path) ?? 0) + 1);
       this.annotationsChanged(path);
     }
     this.saveDomains(changedStoreDomains(current, this.data(false)));
   }
-  private mutate<T>(label: string, action: () => T, revertOnError = true): T {
+  private mutate<T>(label: string, action: () => T, revertOnError = true, editedCard?: Card): T {
     if (this.documentCommitPending && !this.documentCommitOwner && !this.transactionDepth) throw new Error("文档操作正在保存，请稍后重试。");
     if (this.transactionDepth) return action();
     const before = this.snapshot();
     this.transactionDepth++;
     try {
-      const result = action(); this.repairGraph();
-      const after = this.snapshot();
+      const result = action();
+      const repaired = this.repairGraph();
+      const after = this.snapshot(editedCard && !repaired ? this.snapshotCardEdit(before.data, editedCard) : undefined);
       const domains = snapshotChange(before, after);
       if (domains) {
         this.pushHistory({ label, before, after }); this.libraryHistoryRevision++;
@@ -2327,10 +2552,20 @@ export class Store {
     } catch (e) { if (revertOnError) this.restoreSnapshot(before); throw e; }
     finally { this.transactionDepth--; }
   }
+  // 编辑单卡只会改变该卡及其复习题。图修复有额外写入时走完整快照。
+  private snapshotCardEdit(before: PluginData, card: Card): PluginData {
+    const cards = before.cards.slice();
+    cards[this.cards.indexOf(card)] = cloneSnapshot(card);
+    return {
+      ...before, cards,
+      srs: shareSnapshot(this.srs, before.srs),
+      reviewPending: shareSnapshot(this.reviewPending, before.reviewPending),
+    };
+  }
   private pushHistory(entry: HistoryEntry): void {
     this.future = [];
     this.history.push(entry);
-    this.historySizes.set(entry, new TextEncoder().encode(JSON.stringify(entry)).byteLength);
+    this.historySizes.set(entry, estimateHistoryBytes(entry, this.historyValueSizes));
     if (this.history.length > 20) this.history.shift();
     let bytes = this.history.reduce((total, item) => total + (this.historySizes.get(item) ?? 0), 0), discarded = 0;
     while (bytes > HISTORY_LIMIT_BYTES && this.history.length) {
@@ -2343,10 +2578,10 @@ export class Store {
   getLibraryHistoryState(): {canUndo:boolean;canRedo:boolean;undoLabel?:string;redoLabel?:string;revision:number} {
     return {canUndo:this.history.length>0,canRedo:this.future.length>0,undoLabel:this.history[this.history.length-1]?.label,redoLabel:this.future[this.future.length-1]?.label,revision:this.libraryHistoryRevision};
   }
-  getStudySetHistory(studySetId: string): { label: string; data: LibrarySnapshot["data"]; annotations: LibrarySnapshot["annotations"] }[] {
+  getStudySetHistory(studySetId: string): { label: string; data: PluginData; annotations: [string, Annotation[]][] }[] {
     return this.history.flatMap(entry => {
       if (!("before" in entry) || !entry.before.data.studySets?.some(set => set.id === studySetId)) return [];
-      return [{ label: entry.label, data: clone(entry.before.data), annotations: clone(entry.before.annotations) }];
+      return [{ label: entry.label, data: clone(entry.before.data), annotations: entry.before.annotations.map(([path, data]): [string, Annotation[]] => [path, clone([...data])]) }];
     });
   }
   recordReadOnlyLibraryAction(label: string): void {
@@ -2405,7 +2640,7 @@ export class Store {
       } catch (error) {
         const disk: PluginData | null = applied ? await this.host.loadData().catch(() => null) : null;
         if (disk?.canvases?.some(canvas => canvas.id === canvasId)) {
-          this.baseline = cloneSnapshot(disk);
+          this.setBaseline(cloneSnapshot(disk));
           this.applyData(disk);
           this.bumpDomains(allStoreDomains);
           this.mainDirty = false;
@@ -2446,7 +2681,17 @@ export class Store {
     }
   }
 
-  getCard(id: string): Card | undefined { return this.cards.find(c => c.id === id); }
+  private invalidateIndexes(): void {
+    this.cardById = this.nodeById = this.nodeGroups = this.canvasById = undefined;
+    this.studySetById = this.reviewDeckById = this.decksByCard = undefined;
+  }
+  private cardsIndex(): Map<string, Card> {
+    if (!indexIsCurrent(this.cardById, this.cards, this.cardsRevision)) {
+      this.cardById = captureIndex(this.cards, this.cardsRevision, indexById(this.cards));
+    }
+    return this.cardById.index;
+  }
+  getCard(id: string): Card | undefined { return this.cardsIndex().get(id); }
   addCard(c: Card): void {
     if (c.colorIndex !== undefined && (!Number.isInteger(c.colorIndex) || c.colorIndex < 0 || c.colorIndex > 15)) throw new Error("卡片颜色序号无效");
     Object.assign(c, syncCardColor(c.color !== undefined ? { color: c.color } : { colorIndex: c.colorIndex }));
@@ -2460,7 +2705,11 @@ export class Store {
       patch = { ...patch, excerptBlocks: editedExcerptBlocks(card, patch.front) };
     }
     if (!card || Object.entries({ ...patch, id }).every(([key, value]) => same(card[key as keyof Card], value))) return;
-    this.mutate("编辑卡片", () => { const c = this.getCard(id); if (c) { const before = clone(c); Object.assign(c, patch, { id, updatedAt: new Date().toISOString() }); this.reconcileReviewQuestions(before,c); } });
+    this.mutate("编辑卡片", () => {
+      const before = clone(card);
+      Object.assign(card, patch, { id, updatedAt: new Date().toISOString() });
+      this.reconcileReviewQuestions(before, card);
+    }, true, card);
   }
   setReviewQuestion(id: string, question: Card["reviewQuestion"]): void { this.updateReviewQuestions([id], question, false); }
   updateReviewQuestions(ids: string[], question: Card["reviewQuestion"], preserveCustom = true): number {
@@ -2501,13 +2750,14 @@ export class Store {
     this.mutate("删除卡片", () => {
       if (card.groupId) throw new Error("请先解除合并，再删除组员");
       if (card.mergedCards?.length) this.unmergeCard(id);
-      for (const node of this.nodes) if (node.cardId === id) { node.title = card.front; node.image = card.image; node.cardId = undefined; node.reference = false; }
+      for (const node of this.getNodesByCard(id)) { node.title = card.front; node.image = card.image; this.setNodeCard(node, undefined); node.reference = false; }
       this.cards = this.cards.filter(c => c.id !== id);
       for (const c of this.cards) c.links = c.links.filter(link => link !== id);
       for (const key of Object.keys(this.srs)) if (key === id || key.startsWith(id + "::")) delete this.srs[key];
       this.reviewPending = this.reviewPending.filter(entry => entry.cardId !== id);
       for (const set of this.studySets) set.cardIds = set.cardIds?.filter(x => x !== id);
       for (const deck of this.reviewDecks) deck.cardIds = deck.cardIds.filter(x => x !== id);
+      this.decksByCard = undefined;
       for (const [path, anns] of this.annCache) if (anns.some(a => a.cardId === id)) { for (const a of anns) if (a.cardId === id) a.cardId = undefined; this.saveAnnotationsDebounced(path, anns); }
     });
     for (const path of new Set(this.sources(card).map(s => s.docPath))) this.track(this.loadAnnotations(path).then(anns => {
@@ -2536,7 +2786,7 @@ export class Store {
       const copy = source ? this.independentCard(source) : { id: uid("card"), docPath: node.docPath ?? "", type: "comment" as const, title: node.title, front: node.title, color: node.color, image: node.image, tags: clone(node.tags ?? []), links: [], createdAt: new Date().toISOString() };
       copy.hidden = node.hidden ?? false; copy.occluded = node.occluded ?? source?.occluded;
       if (formal && origin && origin.canvasId !== node.canvasId && (origin.hidden || source?.hidden)) this.clearCardPositions(copy);
-      this.cards.push(copy); node.cardId = copy.id; node.reference = false; delete node.sourceNodeId; node.updatedAt = new Date().toISOString();
+      this.cards.push(copy); this.setNodeCard(node, copy.id); node.reference = false; delete node.sourceNodeId; node.updatedAt = new Date().toISOString();
       const canvas = this.canvases.find(c => c.id === node.canvasId), set = this.studySets.find(s => s.id === canvas?.studySetId);
       if (set) set.cardIds = [...new Set([...(set.cardIds ?? []),copy.id])];
       return copy;
@@ -2546,7 +2796,7 @@ export class Store {
     return this.mutate("分割卡片内容", () => {
       const node = this.getNode(id); if (!node) return undefined;
       let source = node.cardId ? this.getCard(node.cardId) : undefined;
-      if (!source) { source = { id: uid("card"), docPath: node.docPath ?? "", type: "comment", title: node.title, front: node.title, color: node.color, image: node.image, tags: clone(node.tags ?? []), links: [], createdAt: new Date().toISOString() }; this.cards.push(source); node.cardId = source.id; }
+      if (!source) { source = { id: uid("card"), docPath: node.docPath ?? "", type: "comment", title: node.title, front: node.title, color: node.color, image: node.image, tags: clone(node.tags ?? []), links: [], createdAt: new Date().toISOString() }; this.cards.push(source); this.setNodeCard(node, source.id); }
       if (source.groupId) throw new Error("请先解除合并，再分割组员内容");
       const field = part === "title" ? "title" : part === "note" ? "back" : "front", text = source[field] ?? "";
       if (!Number.isInteger(at) || !Number.isInteger(separatorLength) || at < 0 || at >= text.length || separatorLength < 0 || at + separatorLength > text.length) throw new Error("分割位置超出所选内容");
@@ -2566,7 +2816,7 @@ export class Store {
         if (part === "excerpt") delete source.back;
         else { copy.front = ""; delete copy.image; delete copy.images; }
         newNode.cardId = source.id; newNode.reference = node.reference; newNode.sourceNodeId = node.sourceNodeId;
-        node.cardId = copy.id; node.reference = false; delete node.sourceNodeId;
+        this.setNodeCard(node, copy.id); node.reference = false; delete node.sourceNodeId;
       }
       source.updatedAt = copy.updatedAt = node.updatedAt = new Date().toISOString();
       this.cards.push(copy); this.nodes.push(newNode);
@@ -2721,14 +2971,14 @@ export class Store {
         }
         if (nextParent !== headNode.parentId) {
           archive.movedParents!.push({id:headNode.id,before:headNode.parentId,after:nextParent});
-          setNodeParent(headNode, nextParent);
+          this.setNodeParent(headNode, nextParent);
         }
       }
       for (const node of this.nodes) if (!collapse.has(node.id) && node.parentId && collapse.has(node.parentId)) {
         let parent: string | null = headNode && headNode.canvasId === node.canvasId && headNode.id !== node.id ? headNode.id : null;
         if (node.id === headNode?.id) { parent = this.getNode(node.parentId)?.parentId ?? null; while (parent && collapse.has(parent)) parent = this.getNode(parent)?.parentId ?? null; }
         archive.movedParents!.push({id:node.id,before:node.parentId,after:parent});
-        setNodeParent(node, parent);
+        this.setNodeParent(node, parent);
       }
       archive.collapsedNodeIds!.push(...collapse);
       const mapped = this.edges.filter(e => collapse.has(e.from) || collapse.has(e.to)).flatMap(e => {
@@ -2784,13 +3034,13 @@ export class Store {
         const live = this.getNode(node.id);
         const occluded = node.cardId ? this.getCard(node.cardId)?.occluded : undefined;
         if (!live && collapsed.has(node.id)) this.nodes.push({...node,hidden:false,occluded:occluded??node.occluded,updatedAt:now});
-        else if (live && collapsed.has(node.id)) { live.cardId = node.cardId; live.hidden = false; live.occluded = occluded??live.occluded; live.updatedAt = now; }
+        else if (live && collapsed.has(node.id)) { this.setNodeCard(live, node.cardId); live.hidden = false; live.occluded = occluded??live.occluded; live.updatedAt = now; }
       }
       const originalNodes = new Map(archive.nodes.map(node => [node.id, node]));
       for (const move of [...(archive.movedParents ?? [])].reverse()) {
         const node = this.getNode(move.id);
         if (node?.parentId !== move.after) continue;
-        setNodeParent(node, move.before);
+        this.setNodeParent(node, move.before);
         const original = originalNodes.get(move.id);
         if (original?.parentId === move.before && original.parentEdge) node.parentEdge = original.parentEdge;
       }
@@ -2806,7 +3056,55 @@ export class Store {
     });
   }
 
-  getNode(id: string): MindNode | undefined { return this.nodes.find(n => n.id === id); }
+  private nodesIndex(): Map<string, MindNode> {
+    if (!indexIsCurrent(this.nodeById, this.nodes, this.nodesRevision)) {
+      this.nodeById = captureIndex(this.nodes, this.nodesRevision, indexById(this.nodes));
+    }
+    return this.nodeById.index;
+  }
+  getNode(id: string): MindNode | undefined { return this.nodesIndex().get(id); }
+  private setNodeParent(node: MindNode, parentId: string | null): void {
+    if (node.parentId !== parentId) {
+      delete node.parentEdge;
+      this.nodeGroups = undefined;
+    }
+    node.parentId = parentId;
+  }
+  private setNodeCard(node: MindNode, cardId: string | undefined): void {
+    if (node.cardId !== cardId) this.nodeGroups = undefined;
+    node.cardId = cardId;
+  }
+  private groupedNodes(): NodeGroups {
+    if (!indexIsCurrent(this.nodeGroups, this.nodes, this.nodesRevision)) {
+      const nodesByCanvas = new Map<string | undefined, MindNode[]>();
+      const nodesByCard = new Map<string, MindNode[]>();
+      const nodesByParent = new Map<string | null, MindNode[]>();
+      const childrenByCanvas = new Map<string | null, Map<string | undefined, MindNode[]>>();
+      for (const node of this.nodes) {
+        if (!node) continue;
+        appendIndex(nodesByCanvas, node.canvasId || undefined, node);
+        if (node.cardId !== undefined) appendIndex(nodesByCard, node.cardId, node);
+        appendIndex(nodesByParent, node.parentId, node);
+        let siblings = childrenByCanvas.get(node.parentId);
+        if (!siblings) childrenByCanvas.set(node.parentId, siblings = new Map());
+        appendIndex(siblings, node.canvasId, node);
+      }
+      for (const index of [nodesByCanvas, nodesByCard, nodesByParent, ...childrenByCanvas.values()]) {
+        for (const bucket of index.values()) Object.freeze(bucket);
+      }
+      this.nodeGroups = captureIndex(this.nodes, this.nodesRevision, { nodesByCanvas, nodesByCard, nodesByParent, childrenByCanvas });
+    }
+    return this.nodeGroups.index;
+  }
+  getNodesByCanvas(canvasId: string | undefined): readonly MindNode[] {
+    return this.groupedNodes().nodesByCanvas.get(canvasId || undefined) ?? noNodes;
+  }
+  getNodesByCard(cardId: string): readonly MindNode[] { return this.groupedNodes().nodesByCard.get(cardId) ?? noNodes; }
+  hasChildNodes(nodeId: string): boolean { return this.groupedNodes().nodesByParent.has(nodeId); }
+  getChildNodes(parentId: string | null, canvasId?: string): readonly MindNode[] {
+    const groups = this.groupedNodes();
+    return (canvasId === undefined ? groups.nodesByParent.get(parentId) : groups.childrenByCanvas.get(parentId)?.get(canvasId)) ?? noNodes;
+  }
   moveNode(id: string, x: number, y: number): void {
     const node = this.getNode(id); if (!node || !Number.isFinite(x) || !Number.isFinite(y) || (node.x === x && node.y === y)) return;
     const before = { x: node.x, y: node.y }; node.x = x; node.y = y;
@@ -2821,7 +3119,7 @@ export class Store {
     if (n.parentEdge !== undefined && !isValidEdgeStyleSpec(n.parentEdge)) throw new Error("父子连线格式无效");
     const parent = n.parentId ? this.getNode(n.parentId) : undefined;
     n.canvasId ??= parent?.canvasId ?? this.activeCanvasId;
-    n.order ??= this.nodes.filter(x => x.parentId === n.parentId && x.canvasId === n.canvasId).length;
+    n.order ??= this.groupedNodes().childrenByCanvas.get(n.parentId)?.get(n.canvasId)?.length ?? 0;
     if (n.cardId) n.reference ??= true;
     this.nodes.push(n);
   }); }
@@ -2831,20 +3129,26 @@ export class Store {
     if (patch.parentEdge !== undefined && !isValidEdgeStyleSpec(patch.parentEdge)) throw new Error("父子连线格式无效");
     if (patch.parentId !== undefined) {
       this.assertParent(id, patch.parentId);
-      setNodeParent(n, patch.parentId);
+      this.setNodeParent(n, patch.parentId);
     }
     Object.assign(n, patch, { id });
+    if ("parentId" in patch || "canvasId" in patch || "cardId" in patch) this.nodeGroups = undefined;
   }); }
   updateNodes(patches: { id: string; patch: Partial<MindNode> }[]): void { this.mutate("编辑节点", () => { for (const p of patches) this.updateNode(p.id, p.patch); }); }
   private descendants(ids: string[]): Set<string> {
-    const found = new Set(ids.filter(id => this.getNode(id))); const queue = [...found];
-    while (queue.length) { const id = queue.shift()!; for (const n of this.nodes) if (n.parentId === id && !found.has(n.id)) { found.add(n.id); queue.push(n.id); } }
+    const nodes = this.nodesIndex(), children = this.groupedNodes().nodesByParent;
+    const found = new Set(ids.filter(id => nodes.has(id))), queue = [...found];
+    for (let head = 0; head < queue.length; head++) {
+      for (const child of children.get(queue[head]) ?? noNodes) {
+        if (!found.has(child.id)) { found.add(child.id); queue.push(child.id); }
+      }
+    }
     return found;
   }
   removeNode(id: string): void { this.removeNodes([id]); }
   removeExcerptFromMindmap(id: string): boolean {
     const node=this.getNode(id);if(!node||!node.cardId)return false;
-    this.mutate("撤出脑图",()=>{for(const child of this.nodes)if(child.parentId===id)setNodeParent(child,node.parentId);
+    this.mutate("撤出脑图",()=>{for(const child of this.getChildNodes(id))this.setNodeParent(child,node.parentId);
       this.nodes=this.nodes.filter(item=>item.id!==id);this.edges=this.edges.filter(edge=>edge.from!==id&&edge.to!==id);});return true;
   }
   removeNodes(ids: string[]): void { this.mutate("删除节点", () => {
@@ -2905,7 +3209,9 @@ export class Store {
   }
   reparentNode(id: string, parentId: string | null, index?: number): void { this.mutate("移动分支", () => {
     this.assertParent(id, parentId); const n = this.getNode(id); if (!n) return;
-    setNodeParent(n, parentId); const siblings = this.nodes.filter(x => x.id !== id && x.parentId === parentId && x.canvasId === n.canvasId).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
+    this.setNodeParent(n, parentId);
+    const siblings = (this.groupedNodes().childrenByCanvas.get(parentId)?.get(n.canvasId) ?? noNodes)
+      .filter(x => x.id !== id).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
     siblings.splice(Math.max(0, Math.min(index ?? siblings.length, siblings.length)), 0, n); siblings.forEach((s, i) => s.order = i);
   }); }
   addEdge(from: string, to: string, label?: string, style?: EdgeStyleSpec): void {
@@ -3003,7 +3309,7 @@ export class Store {
         copy.id = ids.get(n.id)!;
         const copiedParentId = n.parentId ? ids.get(n.parentId) : undefined;
         if (copiedParentId) copy.parentId = copiedParentId;
-        else setNodeParent(copy, options.parentId ?? null);
+        else this.setNodeParent(copy, options.parentId ?? null);
         copy.canvasId = targetCanvas; copy.x += offset.x; copy.y += offset.y; copy.sourceNodeId = options.mode === "reference" ? n.id : undefined;
         if (copy.submapId) {
           const source = this.canvases.find(canvas => canvas.id === n.canvasId)?.submaps?.find(submap => submap.id === n.submapId && submap.rootNodeId === n.id);
@@ -3024,7 +3330,7 @@ export class Store {
           if (!existing) this.addCard(shared);
           copy.cardId = shared.id;
           if (n.cardId) cardIds.set(n.cardId, shared.id);
-          if (source) { source.cardId = shared.id; source.reference = true; }
+          if (source) { this.setNodeCard(source, shared.id); source.reference = true; }
         }
         this.nodes.push(copy);
       }
@@ -3051,7 +3357,8 @@ export class Store {
         (target.submaps ??= []).push(...transferring);
       }
       for (const node of this.nodes) if (moved.has(node.id)) { node.canvasId = canvasId; node.x += offset.x; node.y += offset.y; }
-      roots.forEach((node,index) => { setNodeParent(node, parentId); node.order = siblings.length + index; });
+      this.nodeGroups = undefined;
+      roots.forEach((node,index) => { this.setNodeParent(node, parentId); node.order = siblings.length + index; });
       // Internal links travel with the branch; explicit links cannot cross canvases.
       this.edges = this.edges.filter(edge => this.getNode(edge.from)?.canvasId === this.getNode(edge.to)?.canvasId);
       return this.nodes.filter(node => moved.has(node.id)).map(node => node.id);
@@ -3064,41 +3371,70 @@ export class Store {
     const removed = new Set(selected.slice(1).map(n => n.id));
     for (const n of selected) {
       if (n.cardId && this.nodes.some(other => other.id !== n.id && other.cardId === n.cardId)) this.detachNodeReference(n.id,false);
-      if (!n.cardId) { const c: Card = { id: uid("card"), docPath: n.docPath ?? "", type: "comment", front: n.title, image: n.image, tags: n.tags ?? [], links: [], createdAt: new Date().toISOString() }; this.addCard(c); n.cardId = c.id; }
+      if (!n.cardId) { const c: Card = { id: uid("card"), docPath: n.docPath ?? "", type: "comment", front: n.title, image: n.image, tags: n.tags ?? [], links: [], createdAt: new Date().toISOString() }; this.addCard(c); this.setNodeCard(n, c.id); }
     }
       const cardIds = [...new Set(selected.map(n => n.cardId).filter((id): id is string => !!id))];
-    if (cardIds.length) { const c = this.mergeCards(cardIds[0], cardIds.slice(1),selected.map(n => n.id)); if (c) { keep.cardId = c.id; keep.reference = true; keep.title = c.title || c.front; keep.image = c.image; } }
+    if (cardIds.length) { const c = this.mergeCards(cardIds[0], cardIds.slice(1),selected.map(n => n.id)); if (c) { this.setNodeCard(keep, c.id); keep.reference = true; keep.title = c.title || c.front; keep.image = c.image; } }
     else keep.title = [...new Set(selected.map(n => n.title))].join("\n\n");
     keep.tags = [...new Set(selected.flatMap(n => n.tags ?? []))]; keep.comments = selected.flatMap(n => n.comments ?? []);
     // A selected ancestor may be removed: walk to its first surviving parent.
-    let parent = keep.parentId; const visited = new Set<string>(); while (parent && removed.has(parent) && !visited.has(parent)) { visited.add(parent); parent = this.getNode(parent)?.parentId ?? null; } setNodeParent(keep, parent === keep.id ? null : parent);
-    for (const n of this.nodes) if (!removed.has(n.id) && n.id !== keep.id && n.parentId && removed.has(n.parentId)) setNodeParent(n, keep.id);
+    let parent = keep.parentId; const visited = new Set<string>(); while (parent && removed.has(parent) && !visited.has(parent)) { visited.add(parent); parent = this.getNode(parent)?.parentId ?? null; } this.setNodeParent(keep, parent === keep.id ? null : parent);
+    for (const n of this.nodes) if (!removed.has(n.id) && n.id !== keep.id && n.parentId && removed.has(n.parentId)) this.setNodeParent(n, keep.id);
     this.nodes = this.nodes.filter(n => !removed.has(n.id));
     this.edges = this.edges.map(e => ({ ...e, from: removed.has(e.from) ? keep.id : e.from, to: removed.has(e.to) ? keep.id : e.to }));
     return keep.id;
   }); }
 
-  private repairGraph(): void {
-    const cards = new Map(this.cards.map(c => [c.id, c])), nodes = new Map(this.nodes.map(n => [n.id,n]));
-    for (const c of this.cards) c.links = [...new Set(c.links ?? [])].filter(id => id !== c.id && cards.has(id));
+  private repairGraph(): boolean {
+    const cards = this.cardsIndex(), nodes = this.nodesIndex(), canvases = this.canvasesIndex();
+    this.nodeGroups = undefined;
+    let repaired = false;
+    for (const card of this.cards) {
+      const links = card.links;
+      if (!links) { card.links = []; repaired = true; }
+      else if (links.length === 1) {
+        if (links[0] === card.id || !cards.has(links[0])) { card.links = []; repaired = true; }
+      } else if (links.length > 1) {
+        const valid = [...new Set(links)].filter(id => id !== card.id && cards.has(id));
+        if (valid.length !== links.length) { card.links = valid; repaired = true; }
+      }
+    }
+    const checkedParents = new Set<string>();
     for (const n of this.nodes) {
       if (n.cardId) {
         const card = cards.get(n.cardId);
-        if (!card) n.cardId = undefined;
-        else if (n.image && n.image === card.image && /^data:/i.test(n.image)) delete n.image;
+        if (!card) { this.setNodeCard(n, undefined); repaired = true; }
+        else if (n.image && n.image === card.image && /^data:/i.test(n.image)) { delete n.image; repaired = true; }
       }
-      if (n.parentId && (!nodes.has(n.parentId) || nodes.get(n.parentId)?.canvasId !== n.canvasId)) setNodeParent(n, null);
-      const chain = new Set([n.id]); let p = n.parentId;
-      while (p) { if (chain.has(p)) { setNodeParent(n, null); break; } chain.add(p); p = nodes.get(p)?.parentId ?? null; }
-      if (!n.parentId && n.parentEdge !== undefined) delete n.parentEdge;
+      const parent = n.parentId ? nodes.get(n.parentId) : undefined;
+      if (n.parentId && (!parent || parent.canvasId !== n.canvasId)) {
+        this.setNodeParent(n, null); repaired = true;
+      }
+      if (n.parentId && !checkedParents.has(n.parentId)) {
+        const chain = new Set([n.id]);
+        let parentId: string | null = n.parentId;
+        while (parentId && !checkedParents.has(parentId)) {
+          if (chain.has(parentId)) { this.setNodeParent(n, null); repaired = true; break; }
+          chain.add(parentId);
+          parentId = nodes.get(parentId)?.parentId ?? null;
+        }
+        if (n.parentId) for (const id of chain) checkedParents.add(id);
+      }
+      checkedParents.add(n.id);
+      if (!n.parentId && n.parentEdge !== undefined) { delete n.parentEdge; repaired = true; }
     }
-    for (const canvas of this.canvases) if (canvas.submaps) canvas.submaps = canvas.submaps.filter(submap => {
-      const root = nodes.get(submap.rootNodeId);
-      return root?.canvasId === canvas.id && root.submapId === submap.id;
-    });
-    for (const node of this.nodes) if (node.submapId && !this.canvases.find(canvas => canvas.id === node.canvasId)?.submaps?.some(submap => submap.id === node.submapId && submap.rootNodeId === node.id)) delete node.submapId;
+    for (const canvas of this.canvases) if (canvas.submaps) {
+      const submaps = canvas.submaps.filter(submap => {
+        const root = nodes.get(submap.rootNodeId);
+        return root?.canvasId === canvas.id && root.submapId === submap.id;
+      });
+      if (submaps.length !== canvas.submaps.length) { canvas.submaps = submaps; repaired = true; }
+    }
+    for (const node of this.nodes) if (node.submapId && !(node.canvasId !== undefined && canvases.get(node.canvasId)?.submaps?.some(submap => submap.id === node.submapId && submap.rootNodeId === node.id))) {
+      delete node.submapId; repaired = true;
+    }
     const seen = new Map<string, Edge>();
-    this.edges = this.edges.filter(edge => {
+    const edges = this.edges.filter(edge => {
       const from = nodes.get(edge.from), to = nodes.get(edge.to);
       if (!from || !to || from === to || from.canvasId !== to.canvasId) return false;
       const key = edgeKey(edge);
@@ -3107,9 +3443,12 @@ export class Store {
       seen.set(key, edge);
       return true;
     });
+    if (edges.length !== this.edges.length) { this.edges = edges; repaired = true; }
+    const oldSetId = this.activeStudySetId, oldCanvasId = this.activeCanvasId;
     if (this.activeStudySetId && !this.studySets.some(s => s.id === this.activeStudySetId)) { this.activeStudySetId = undefined; this.activeCanvasId = undefined; }
     if (this.activeCanvasId && !this.canvases.some(c => c.id === this.activeCanvasId && c.studySetId === this.activeStudySetId)) this.activeCanvasId = this.canvases.find(c => c.studySetId === this.activeStudySetId)?.id;
     if (this.activeStudySetId && !this.activeCanvasId) this.activeCanvasId = this.canvases.find(c => c.studySetId === this.activeStudySetId)?.id;
+    return repaired || oldSetId !== this.activeStudySetId || oldCanvasId !== this.activeCanvasId;
   }
 
   isFreeExcerptMode(studySetId = this.activeStudySetId): boolean {
@@ -3289,18 +3628,33 @@ export class Store {
     });
   }
   getCanvasKind(id: string): "empty" | "document" | "study" | "review" { const canvas = this.canvases.find(c => c.id === id); return canvas?.kind === "review" ? "review" : this.canvasHasNotes(id) ? "study" : canvas?.kind === "document" || canvas?.lastDocumentPath ? "document" : "empty"; }
+  private canvasesIndex(): Map<string, MindCanvas> {
+    if (!indexIsCurrent(this.canvasById, this.canvases, this.nodesRevision)) {
+      this.canvasById = captureIndex(this.canvases, this.nodesRevision, indexById(this.canvases));
+    }
+    return this.canvasById.index;
+  }
+  getCanvas(id: string): MindCanvas | undefined { return this.canvasesIndex().get(id); }
+  getStudySet(id: string): StudySet | undefined {
+    if (!indexIsCurrent(this.studySetById, this.studySets, this.workspaceMetaRevision)) {
+      this.studySetById = captureIndex(this.studySets, this.workspaceMetaRevision, indexById(this.studySets));
+    }
+    return this.studySetById.index.get(id);
+  }
   cardsForStudySet(id: string | undefined = this.activeStudySetId): Card[] {
-    const set = id && id !== "*" ? this.studySets.find(s => s.id === id) : undefined;
+    const set = id && id !== "*" ? this.getStudySet(id) : undefined;
     if (!set) return this.cards.filter(c => !c.groupId && !c.hidden);
-    const canvasIds = new Set(this.canvases.filter(c => c.studySetId === set.id).map(c => c.id));
-    const nodeCards = new Set(this.nodes.filter(n => n.canvasId && canvasIds.has(n.canvasId)).map(n => n.cardId));
-    return this.cards.filter(c => !c.groupId && !c.hidden && (set.docPaths.includes(c.docPath) || c.sources?.some(s => set.docPaths.includes(s.docPath)) || set.cardIds?.includes(c.id) || nodeCards.has(c.id)));
+    const docPaths = new Set(set.docPaths), cardIds = new Set(set.cardIds);
+    for (const canvas of this.canvases) if (canvas.id && canvas.studySetId === set.id) {
+      for (const node of this.getNodesByCanvas(canvas.id)) if (node.cardId !== undefined) cardIds.add(node.cardId);
+    }
+    return this.cards.filter(c => !c.groupId && !c.hidden && (docPaths.has(c.docPath) || c.sources?.some(s => docPaths.has(s.docPath)) || cardIds.has(c.id)));
   }
   getScopedCards(): Card[] { return this.cardsForStudySet(); }
   getScopedNodes(): MindNode[] {
-    if (!this.activeStudySetId) return this.nodes.filter(node => !node.canvasId);
+    if (!this.activeStudySetId) return this.getNodesByCanvas(undefined).slice();
     const canvasId = this.activeCanvasId;
-    return canvasId ? this.nodes.filter(node => node.canvasId === canvasId) : [];
+    return canvasId ? this.getNodesByCanvas(canvasId).slice() : [];
   }
 
   getReviewState(id: string, questionId?: string): CardState {
@@ -3311,9 +3665,14 @@ export class Store {
     const withdrawn = new Set(this.reviewLogs.filter(l => l.undoneAt).map(reviewEventId));
     return this.reviewLogs.reduce<ReviewLog | undefined>((latest, item) => item.undoneAt || withdrawn.has(reviewEventId(item)) ? latest : !latest || item.reviewedAt >= latest.reviewedAt ? item : latest, undefined);
   }
-  getReviewDeck(id: string): ReviewDeck | undefined { return this.reviewDecks.find(deck => deck.id === id); }
+  getReviewDeck(id: string): ReviewDeck | undefined {
+    if (!indexIsCurrent(this.reviewDeckById, this.reviewDecks, this.reviewRevision)) {
+      this.reviewDeckById = captureIndex(this.reviewDecks, this.reviewRevision, indexById(this.reviewDecks));
+    }
+    return this.reviewDeckById.index.get(id);
+  }
   reviewDeckForStudySet(id: string | undefined = this.activeStudySetId): ReviewDeck | undefined {
-    const deckId = this.studySets.find(set => set.id === id)?.reviewDeckId;
+    const deckId = id === undefined ? undefined : this.getStudySet(id)?.reviewDeckId;
     return deckId ? this.getReviewDeck(deckId) : undefined;
   }
   createReviewDeck(name: string, studySetId?: string): ReviewDeck {
@@ -3361,11 +3720,17 @@ export class Store {
   setActiveReviewDeck(id: string): void { if (id !== this.activeReviewDeckId && this.getReviewDeck(id)) { this.activeReviewDeckId = id; this.save("review"); } }
   /** Membership survives completion and future due times. It is never a due badge. */
   cardReviewDecks(cardId: string): { id: string; name: string }[] {
-    return this.reviewDecks.filter(deck => deck.cardIds.includes(cardId)).map(({ id, name }) => ({ id, name }));
+    if (!indexIsCurrent(this.decksByCard, this.reviewDecks, this.reviewRevision)) {
+      const decksByCard = new Map<string, ReviewDeck[]>();
+      for (const deck of this.reviewDecks) if (deck) for (const id of new Set(deck.cardIds)) appendIndex(decksByCard, id, deck);
+      this.decksByCard = captureIndex(this.reviewDecks, this.reviewRevision, decksByCard);
+    }
+    return this.decksByCard.index.get(cardId)?.map(({ id, name }) => ({ id, name })) ?? [];
   }
   removeCardsFromReviewDeck(cardIds: string[], deckId: string): void { this.mutate("移出复习卡组", () => {
     const deck = this.getReviewDeck(deckId); if (!deck) return; const ids = new Set(cardIds);
     deck.cardIds = deck.cardIds.filter(id => !ids.has(id)); deck.updatedAt = new Date().toISOString();
+    this.decksByCard = undefined;
     this.reviewPending = this.reviewPending.filter(row => !(ids.has(row.cardId) && this.pendingInDeck(row, deck)));
     // Retain schedules and history for audit/undo. Membership alone controls the
     // browse surface, while a future explicit enrollment creates a fresh queue.
@@ -3970,7 +4335,7 @@ export class Store {
         }
         this.annCache.delete(newPath); this.bumpAnnotationsRevision(newPath); this.annBase.delete(newPath); this.annDirty.delete(newPath); this.annBlocked.delete(newPath);
         this.annCache.delete(oldPath); this.bumpAnnotationsRevision(oldPath); this.annBase.delete(oldPath); this.annDirty.delete(oldPath); this.annBlocked.delete(oldPath);
-        for (const [path, annotations] of before.annotations) { this.annCache.set(path, clone(annotations)); this.bumpAnnotationsRevision(path); this.annBase.set(path, await adapter.exists(this.sidecarPath(path)) ? await adapter.read(this.sidecarPath(path)) : null); }
+        for (const [path, annotations] of before.annotations) { this.annCache.set(path, clone([...annotations])); this.bumpAnnotationsRevision(path); this.annBase.set(path, await adapter.exists(this.sidecarPath(path)) ? await adapter.read(this.sidecarPath(path)) : null); }
       } catch { /* recovery record above describes the partial migration */ }
       this.restoreSnapshot(before);
       // Avoid redundant sidecar rewrites during rollback flush; persist rolled-back main data durably so cold restart has no split-brain.
