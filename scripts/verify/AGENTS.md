@@ -97,4 +97,7 @@
 - `plugin-install-resilience-acceptance.mjs` 核对 BRAT 三件套初装和旧 Worker 残留隔离。Chromium 验证 Blob Worker、CSP 降级与动态求值错误。Node 隔离宿主验证生产插件冷启动无需内建模块。
 - `ai-http429-resilience-acceptance.mjs` 在纯 Node 并发池运行本地 HTTP 夹具。核对绑定与对话重试、熔断、中止、错误体上限和 HTTP/SSE 密钥脱敏。
 
+- `perf-benchmark-acceptance.mjs` 通过大库 Store 与 Chromium 合成宿主测量脑图、PDF、看板和手写工作区性能。看板数据查询以七轮完整运行的中位数判定，输出各轮样本及门槛。
+- `full-workflow-e2e-acceptance.mjs` 复用性能门禁的 Chromium 合成宿主。连续验收多格式文档、摘录与批注、脑图、看板、复习、学习集与 Canvas 导出、空库冷导入及多步撤重。
+
 [PROTOCOL]: Update this header on change, then check AGENTS.md

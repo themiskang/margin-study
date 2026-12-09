@@ -194,6 +194,8 @@ const automatedSuites=[
   ["docx-native-parser","scripts/verify/docx-native-parser-acceptance.mjs"],
   ["mobile-vertical-split","scripts/verify/mobile-vertical-split-acceptance.mjs"],
   ["css-containment","scripts/verify/css-containment-acceptance.mjs"],
+  ["perf-benchmark","scripts/verify/perf-benchmark-acceptance.mjs"],
+  ["full-workflow-e2e","scripts/verify/full-workflow-e2e-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -298,6 +300,8 @@ const BROWSER_SUITES=new Set([
   "docx-native-parser",
   "mobile-vertical-split",
   "css-containment",
+  "perf-benchmark",
+  "full-workflow-e2e",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[
