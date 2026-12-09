@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器、存储与复习遮盖契约。
  * [OUTPUT]: 提供 PDF 标注、区域重框、文字重选与高亮内挖空。通过文字层转发高亮上的拖选，保留单击菜单。
- * [POS]: 将手写、回忆遮罩、摘录与挖空锚点投影到页面层。
+ * [POS]: 将手写和回忆遮罩投影到页面层。复用 PDF 截图链路提交空套索区域。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -611,6 +611,7 @@ export class AnnotationController extends BaseAnnotationController {
         }
         this.excerptLassoSelection(num, next, image);
       },
+      onEmptyLassoExcerpt: bounds => this.excerptLassoSelection(num, bounds),
       onUnbind: (ids) => this.unbindInkAnnotations(ids),
       onSelectionChange: (hasSelection) => {
         if (hasSelection) {
@@ -624,7 +625,8 @@ export class AnnotationController extends BaseAnnotationController {
       },
       getInk: () => this.getPenRecords(num, layerId).map(record => ({ ...record, strokes: this.reader.projectAnnotationInk(num, record.strokes) })),
       onChange: (changes) => this.commitPenChanges(changes, { project: strokes => this.reader.projectAnnotationInk(num, strokes), unproject: strokes => this.reader.projectAnnotationInk(num, strokes, true) }),
-      onUndo: () => this.undoPenChange(), onRedo: () => this.redoPenChange(),
+      onUndo: () => this.penTool === "select" ? this.undoLastEdit() : this.undoPenChange(),
+      onRedo: () => this.penTool === "select" ? this.redoLastEdit() : this.redoPenChange(),
     });
     this.watchPenGestures(rec.wrapper.querySelector<SVGSVGElement>(":scope > .ms-pen-overlay")!);
     pc.color = this.color;
@@ -700,10 +702,14 @@ export class AnnotationController extends BaseAnnotationController {
     }));
     this.pushPastedPenAnnotations(annotations);
   }
-  private excerptLassoSelection(pageNum: number, bounds: { x: number; y: number; width: number; height: number }, fallbackImage: string): void {
+  private excerptLassoSelection(pageNum: number, bounds: { x: number; y: number; width: number; height: number }, fallbackImage?: string): void {
     if (!this.docPath) return;
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec?.viewport) return;
+    if (!fallbackImage && rec.renderedScale !== this.reader.getScale()) {
+      new Notice("页面正在缩放，请缩放完成后重新圈选");
+      return;
+    }
     const wrapperRect = rec.wrapper.getBoundingClientRect();
     const canvasRect = rec.canvas.getBoundingClientRect();
     const rawWidth = bounds.width * wrapperRect.width;
@@ -723,8 +729,10 @@ export class AnnotationController extends BaseAnnotationController {
     const captured = ix2 - ix1 > 0 && iy2 - iy1 > 0
       ? this.captureRegion(pageNum, ix1 - canvasRect.left, iy1 - canvasRect.top, ix2 - ix1, iy2 - iy1)
       : undefined;
+    const image = captured || fallbackImage;
+    if (!image) return;
     const target: SelTarget = { kind: "pdf", pageNum, rects: [pdfRect], pdfGeometry: [{ page: pageNum, rects: [pdfRect] }], pdfCoordinateSpace: "pdf" };
-    this.commitRegion(target, captured || fallbackImage, "");
+    this.commitRegion(target, image, "");
   }
 
   // ===== 套索/区域摘录 =====
@@ -1007,10 +1015,14 @@ export class AnnotationController extends BaseAnnotationController {
 
     const pageNum = this.lassoStart.page;
     const rec = this.reader.getPageRecord(pageNum);
-    if (!rec?.viewport || rec.renderedScale !== this.reader.getScale()) return;
+    if (!rec?.viewport) return;
     const canvas = rec.canvas.getBoundingClientRect();
     const client = this.lassoClientRect(e, pageEl.getBoundingClientRect(), canvas);
     if (!client || !isValidRegionSize(client.width, client.height, LASSO_MIN_SIZE_PX)) return;
+    if (rec.renderedScale !== this.reader.getScale()) {
+      new Notice("页面正在缩放，请缩放完成后重新框选");
+      return;
+    }
     if (this.reselectingRegion) {
       const { annId } = this.reselectingRegion;
       this.cancelRegionReselect();

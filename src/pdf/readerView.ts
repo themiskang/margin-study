@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、批注与留白控制器。
- * [OUTPUT]: PDF 阅读器、独立目录、定点缩放、宽度适配、页坐标与导出入口。
+ * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、定点缩放、宽度适配、页坐标与导出入口。
  * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -464,6 +464,8 @@ export class ReaderView extends ItemView {
   setBlockSelectionMode(on:boolean):void { this.annController.setBlockSelectionMode(on); }
   setAutomaticTextExcerpt(on:boolean):void { this.annController.setAutomaticTextExcerpt(on); }
   setRegionMode(on:boolean):void { this.annController.setRegionMode(on); }
+  getRegionMode(): boolean { return this.annController.getRegionMode(); }
+  subscribeRegionModeChange(listener: (on: boolean) => void): () => void { return this.annController.subscribeRegionModeChange(listener); }
   setHandwritingMode(mode: HandwritingMode): void { this.annController.setHandwritingMode(mode); }
   subscribeHandwritingModeChange(listener: (mode: HandwritingMode) => void): () => void { return this.annController.subscribeHandwritingModeChange(listener); }
   getHandwritingSyncPreference(): boolean { return this.annController.getHandwritingSyncPreference(); }
@@ -603,7 +605,7 @@ export class ReaderView extends ItemView {
     }
     await this.restoreHistoryLocation(location, false);
     if (this.destroyed || this.loadedPath !== path || this.loadRevision !== revision) return;
-    this.setHandwritingMode(mode);
+    if (mode !== "off" && !this.getRegionMode() && this.getHandwritingMode() === "off") this.setHandwritingMode(mode);
     if (this.widthFit) {
       await this.fitPageWidth(this.widthFit.mode);
       await this.renderPageUnit(location.page);
@@ -769,7 +771,9 @@ export class ReaderView extends ItemView {
       this.plugin.store.updateDocMeta(path, { ...remapEditedPdfMetadata(meta, previous, next, restored), pdfPageEdits: next });
       await this.plugin.store.flush();
       if (this.destroyed || this.loadedPath !== path || this.doc !== document) return;
-      await this.loadFileByPath(path, true, true); this.setHandwritingMode(mode); this.saveReadingState();
+      await this.loadFileByPath(path, true, true);
+      if (this.loadedPath === path && mode !== "off" && !this.getRegionMode() && this.getHandwritingMode() === "off") this.setHandwritingMode(mode);
+      this.saveReadingState();
       if (label && !this.destroyed && this.loadedPath === path && this.filePath === path && JSON.stringify(this.getPdfPageEdits()) === JSON.stringify(next)) {
         let undoMeta = beforeMeta, redoMeta = structuredClone(this.plugin.store.getDocMeta(path));
         this.annController.recordDocumentEdit(label, async redo => {
@@ -856,7 +860,8 @@ export class ReaderView extends ItemView {
       this.reflowPages(location.page);
       await this.restoreHistoryLocation(location, false);
       if (this.destroyed || this.loadedPath !== path || revision !== this.cropRevision) return;
-      this.setHandwritingMode(mode); this.app.workspace.requestSaveLayout();
+      if (mode !== "off" && !this.getRegionMode() && this.getHandwritingMode() === "off") this.setHandwritingMode(mode);
+      this.app.workspace.requestSaveLayout();
     } finally { if (revision === this.cropRevision) { this.applyingCrop = false; this.syncPageCrop(); } }
   }
   getPageReference(page: number): PageReference | undefined { return this.doc instanceof PageCollectionDocument ? this.doc.pageCollection.pages[page-1] : undefined; }
@@ -2707,17 +2712,19 @@ export class ReaderView extends ItemView {
     this.loadAbort?.abort();
     const abort = this.loadAbort = new AbortController();
     this.filePath = path;
-    const promise = this.loadFile(file, revision, abort.signal, preserveEditHistory && this.loadedPath === path);
+    const sameDocument = this.loadedPath === path;
+    const preserveRegionMode = sameDocument || this.pendingLoad?.path === path;
+    const promise = this.loadFile(file, revision, abort.signal, preserveEditHistory && sameDocument, preserveRegionMode);
     this.pendingLoad = { path, promise };
     try { await promise; }
     finally { if (this.pendingLoad?.promise === promise) this.pendingLoad = null; if (!this.syncingPageEdits) this.syncPdfPageEdits(); }
   }
 
-  private async loadFile(file: TFile, revision: number, signal: AbortSignal, preserveEditHistory = false): Promise<void> {
+  private async loadFile(file: TFile, revision: number, signal: AbortSignal, preserveEditHistory: boolean, preserveRegionMode: boolean): Promise<void> {
     const current = () => revision === this.loadRevision && !this.destroyed && !signal.aborted;
     let candidate: any = null;
     try {
-      await this.annController.releaseDocument(preserveEditHistory);
+      await this.annController.releaseDocument(preserveEditHistory, preserveRegionMode);
       if (!current()) return;
       await this.disposeDocument();
       if (!current()) return;

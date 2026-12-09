@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 库与链接索引、静态内容解析、HTML 批注、阅读位置和共享页面菜单。
- * [OUTPUT]: 导出通用文档阅读器及视图类型。
+ * [OUTPUT]: 导出通用文档阅读器及视图类型。将框选状态转发给工作区。
  * [POS]: 挂载 HTML、EPUB 和 Markdown。验证库内图片并将调用期信任表交给批注控制器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -104,6 +104,8 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   setBlockSelectionMode(on:boolean):void { this.ann.setBlockSelectionMode(on); }
   setAutomaticTextExcerpt(on:boolean):void { this.ann.setAutomaticTextExcerpt(on); }
   setRegionMode(on:boolean):void { this.ann.setRegionMode(on); }
+  getRegionMode(): boolean { return this.ann.getRegionMode(); }
+  subscribeRegionModeChange(listener: (on: boolean) => void): () => void { return this.ann.subscribeRegionModeChange(listener); }
   setHandwritingMode(mode: HandwritingMode): void { this.ann.setHandwritingMode(mode); }
   subscribeHandwritingModeChange(listener: (mode: HandwritingMode) => void): () => void { return this.ann.subscribeHandwritingModeChange(listener); }
   getHandwritingSyncPreference(): boolean { return this.ann.getHandwritingSyncPreference(); }

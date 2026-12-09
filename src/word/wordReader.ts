@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 文件、Word 批注、阅读位置跟踪和共享页面菜单。打开 DOCX 时加载原生 OOXML 转换器。
- * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。
+ * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。将框选状态转发给工作区。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -87,6 +87,8 @@ export class WordReaderView extends ItemView implements HtmlReader {
   setBlockSelectionMode(on:boolean):void { this.ann.setBlockSelectionMode(on); }
   setAutomaticTextExcerpt(on:boolean):void { this.ann.setAutomaticTextExcerpt(on); }
   setRegionMode(on:boolean):void { this.ann.setRegionMode(on); }
+  getRegionMode(): boolean { return this.ann.getRegionMode(); }
+  subscribeRegionModeChange(listener: (on: boolean) => void): () => void { return this.ann.subscribeRegionModeChange(listener); }
   setHandwritingMode(mode: HandwritingMode): void { this.ann.setHandwritingMode(mode); }
   subscribeHandwritingModeChange(listener: (mode: HandwritingMode) => void): () => void { return this.ann.subscribeHandwritingModeChange(listener); }
   getHandwritingSyncPreference(): boolean { return this.ann.getHandwritingSyncPreference(); }

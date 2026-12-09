@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 提供学习集工作区、摘录落点选择、跨画布定位与脑图节点尺寸。
- * [POS]: 协调导航、面板和专注态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。工具栏订阅阅读器框选状态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { addToolbarMenuControls, closeToolbarMenu, showToolbarMenu, togglePageMenuLayout } from "../annot/readerMenuGroups";
@@ -543,6 +543,7 @@ export class StudyWorkspaceView extends ItemView {
     const task = this.openChain.catch(() => {}).then(async () => {
       if (this.closed) throw new Error("学习工作区已关闭");
       if (this.reader?.getFilePath() === file.path) { this.plugin.activeReader = this.reader; return this.reader; }
+      const preserveRegionMode = this.reader?.getRegionMode() ?? false;
       this.dismissPopup(); this.captureReader(); await this.closeComparison(); await this.releaseReader();
       if (this.closed) throw new Error("学习工作区已关闭");
       let tab = this.state.tabs.find(tab => tab.path === file.path);
@@ -563,7 +564,13 @@ export class StudyWorkspaceView extends ItemView {
         // Reserve the saved navigation column before the reader measures its restored position.
         this.readerPane.classList.toggle("has-document-navigation", this.state.documentNavigation);
         reader.setWorkspaceChrome(true);
-        await reader.setState({ ...restoredTabState, filePath: file.path }); await reader.onOpen();
+        await reader.setState({ ...restoredTabState, filePath: file.path });
+        // onOpen 在等待文档 I/O 前挂载批注控制器，工具可在加载期间接受切换。
+        const opened = reader.onOpen();
+        this.connectHandwriting(reader);
+        if (preserveRegionMode) reader.setRegionMode(true);
+        this.drawToolbar();
+        await opened;
         reader.setWorkspaceChrome(true);
         if (this.closed) throw new Error("学习工作区已关闭");
         if (reader.getFilePath() !== file.path) throw new Error("文档未完成加载");
@@ -574,7 +581,7 @@ export class StudyWorkspaceView extends ItemView {
         reader.setRecallHintProvider?.(this.recallHintProvider);
         this.recallSettingsSetId = null;
         this.restoreRecallSettings();
-        this.readerHost.append(this.readerLayersButton()); this.connectHandwriting(reader);this.drawToolbar(); this.syncDocumentNavigation();
+        this.readerHost.append(this.readerLayersButton()); this.drawToolbar(); this.syncDocumentNavigation();
         this.saveLayout(); return reader;
       } catch (error) {
         await this.releaseReader();
@@ -676,6 +683,11 @@ export class StudyWorkspaceView extends ItemView {
     this.readerHandwritingDisposers.splice(0).forEach(dispose=>dispose());
     if("setHandwritingSyncAvailable"in reader)(reader as ChildReader & {setHandwritingSyncAvailable(value:boolean):void}).setHandwritingSyncAvailable(false);
     this.reader = null;
+    if (this.readerTool === "region") {
+      this.readerTool = "text";
+      this.root.dataset.readerTool = "text";
+      if (!this.closed) this.drawToolbar();
+    }
     try { await reader.onClose(); } finally { this.removeChild(reader); reader.containerEl.remove(); }
   }
   /** The plugin serializes source and reference updates before refreshing open documents. */
@@ -692,7 +704,7 @@ export class StudyWorkspaceView extends ItemView {
     this.refresh(true);this.saveLayout();
   }
   private shouldEnableAutomaticTextExcerpt(reader: ChildReader | null = this.reader): boolean {
-    if (!reader || this.readerTool !== "text") return false;
+    if (!reader || this.readerTool !== "text" || reader.getRegionMode()) return false;
     if (reader.getBlockSelectionMode?.()) return false;
     // P0: 连续摘录会话（文本笔激活）——最高优先级，逐笔自动提交
     if (reader instanceof ReaderView && reader.getContinuousExcerpt().active) return true;
@@ -703,6 +715,11 @@ export class StudyWorkspaceView extends ItemView {
   }
   private syncAutomaticTextExcerpt(reader: ChildReader | null = this.reader): void {
     reader?.setAutomaticTextExcerpt(this.shouldEnableAutomaticTextExcerpt(reader));
+  }
+  private readerCaptureTool(reader: ChildReader): string {
+    if (reader.getRegionMode()) return "region";
+    const mode = reader.getHandwritingMode();
+    return mode === "off" ? "text" : mode;
   }
   private connectHandwriting(reader:ChildReader):void {
     const scene = this.plugin.store.getStudyScene(this.plugin.store.activeStudySetId ?? "");
@@ -723,14 +740,18 @@ export class StudyWorkspaceView extends ItemView {
       }));
     }
     this.readerHandwritingDisposers.push(reader.subscribeHandwritingModeChange(mode=>{
-      this.readerTool=mode==="off"?"text":mode;
+      this.readerTool=this.readerCaptureTool(reader);
       if(!this.syncingHandwriting&&reader.getHandwritingSyncPreference()&&this.renderer){this.syncingHandwriting=true;try{this.renderer.setHandwritingMode(mode);}finally{this.syncingHandwriting=false;}}
+      this.syncAutomaticTextExcerpt(reader);
+      this.drawToolbar();
+    }),reader.subscribeRegionModeChange(on=>{
+      if (on || this.readerTool === "region") this.readerTool = this.readerCaptureTool(reader);
       this.syncAutomaticTextExcerpt(reader);
       this.drawToolbar();
     }),reader.subscribeHandwritingSyncPreference(enabled=>{if(enabled&&this.renderer)this.renderer.setHandwritingMode(reader.getHandwritingMode());}),reader.subscribeEditHistory(state=>{if(state.canUndo||state.canRedo)this.historyScope="reader";this.syncHistoryButtons();}));
     if("setHandwritingSyncAvailable"in reader)(reader as ChildReader & {setHandwritingSyncAvailable(value:boolean):void}).setHandwritingSyncAvailable(!!this.renderer);
     if(reader.getHandwritingSyncPreference())this.renderer?.setHandwritingMode(reader.getHandwritingMode());
-    this.readerTool=reader.getHandwritingMode()==="off"?"text":reader.getHandwritingMode();
+    this.readerTool=this.readerCaptureTool(reader);
     this.syncAutomaticTextExcerpt(reader);
     this.syncCleanPenStrip();
   }
@@ -1556,7 +1577,7 @@ export class StudyWorkspaceView extends ItemView {
     const sceneNav=el("div",{class:"ms-bottom-scene-nav",role:"tablist","aria-label":"场景模板："+template.name});
     const activateScene=(sceneId:StudySceneId)=>{
       if(sceneId!==selection.sceneId)this.plugin.store.selectStudyScene(studySetId,template.id,sceneId);
-      if(sceneId==="recall"){this.reader?.setHandwritingMode("off");this.readerTool="text";if(this.reader instanceof ReaderView)this.reader.stopExtend();}
+      if(sceneId==="recall"){this.reader?.setRegionMode(false);this.reader?.setHandwritingMode("off");this.readerTool="text";if(this.reader instanceof ReaderView)this.reader.stopExtend();}
       this.setRecallActive(sceneId==="recall");
       this.syncAutomaticTextExcerpt();
       this.drawToolbar();this.saveLayout();
@@ -1903,7 +1924,7 @@ export class StudyWorkspaceView extends ItemView {
     this.reader.setBlockSelectionMode(false);this.reader.setRegionMode(false);
     const current=this.reader.getHandwritingMode();
     this.reader.setHandwritingMode(toggle&&current===mode?"off":mode);
-    this.readerTool=this.reader.getHandwritingMode()==="off"?"text":this.reader.getHandwritingMode();
+    this.readerTool=this.readerCaptureTool(this.reader);
     this.syncAutomaticTextExcerpt();
     this.state.bottomMode="writing";this.drawToolbar();
   }
@@ -1915,7 +1936,7 @@ export class StudyWorkspaceView extends ItemView {
     const same=this.reader.getHandwritingMode()===mode&&this.reader.getActiveHandwritingPreset?.()===preset;
     this.reader.setActiveHandwritingPreset?.(preset);
     this.reader.setHandwritingMode(toggle&&same?"off":mode);
-    this.readerTool=this.reader.getHandwritingMode()==="off"?"text":this.reader.getHandwritingMode();
+    this.readerTool=this.readerCaptureTool(this.reader);
     this.syncAutomaticTextExcerpt();
     this.state.bottomMode="writing";this.drawToolbar();
   }
@@ -2767,8 +2788,8 @@ export class StudyWorkspaceView extends ItemView {
       this.reader.setRegionMode(false);
       for(const active of controls.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]'))
         if(/手写画笔|手写橡皮|手写套索|区域摘录/.test(active.getAttribute("aria-label")??""))active.click();
-    } else if(mode==="pen") {this.reader.setHandwritingMode(this.reader.getHandwritingMode()==="pen"?"off":"pen");mode=this.reader.getHandwritingMode()==="off"?"text":"pen";}
-    else if(mode==="region") {this.reader.setHandwritingMode("off");this.reader.setRegionMode(true);}
+    } else if(mode==="pen") {this.reader.setRegionMode(false);this.reader.setHandwritingMode(this.reader.getHandwritingMode()==="pen"?"off":"pen");mode=this.readerCaptureTool(this.reader);}
+    else if(mode==="region") {this.reader.setRegionMode(true);mode=this.readerCaptureTool(this.reader);}
     if (mode === "extend") { if (!(this.reader instanceof ReaderView) || !this.reader.getPdfPageEdits()) { new Notice("请先打开 PDF 后添加留白"); return; } this.reader.beginExtend(); }
     this.readerTool=mode;this.syncAutomaticTextExcerpt();this.drawToolbar();
   }

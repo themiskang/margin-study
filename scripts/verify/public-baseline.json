@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 166,
-  "source": "Including FB7-01 markdown-reader-images, scripts/verify.mjs registers 166 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 167,
+  "source": "Including FB7-02 reader-tool-sync-and-lasso-excerpt, scripts/verify.mjs registers 167 public automated suites with zero private fixture dependencies."
 }

@@ -1,11 +1,12 @@
 /**
- * [INPUT]: 依赖笔迹几何、指针采样和调用方提供的回调。
+ * [INPUT]: 依赖笔迹几何、指针采样、区域尺寸门槛和宿主回调。
  * [OUTPUT]: 提供手写控制器、默认笔色、绘制函数和性能采样接口。
- * [POS]: 处理手写指针输入并通知宿主保存活动状态。
+ * [POS]: 手写套索优先选中笔迹。空套索达到区域门槛时把外接框交给宿主摘录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { Stroke } from "../types";
 import { cloneStrokes, eraseInk, inkLayerOpacity, selectInk, transformSelectedInk } from "./penGeometry";
+import { isValidRegionSize, LASSO_MIN_SIZE_PX, type PointerPoint } from "./selectionGuard";
 import type { InkChange, InkClipboardEntry, InkRecord, InkSelection, PenTool } from "./penGeometry";
 import { inkEndpoint, inkPoint, inkSamples, PalmGuard, predictInkPoint } from "./penInput";
 import type { TimedInkPoint } from "./penInput";
@@ -112,6 +113,14 @@ export function recordPenPersistence(start: number, end: number): void {
 }
 
 const SVGNS = "http://www.w3.org/2000/svg";
+function pointBounds(points: PointerPoint[]) {
+  let left = 1, top = 1, right = 0, bottom = 0;
+  for (const point of points) {
+    left = Math.min(left, point.x); top = Math.min(top, point.y);
+    right = Math.max(right, point.x); bottom = Math.max(bottom, point.y);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
 function normCoords(rect: DOMRect, event: PointerEvent): Stroke {
   return inkPoint(event, Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width))),
     Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height))));
@@ -200,6 +209,7 @@ interface PenOptions {
   onChange?: (changes: InkChange[]) => void;
   onSelectionChange?: (hasSelection: boolean) => void;
   onExcerpt?: (selection: InkSelection[], bounds: { x: number; y: number; width: number; height: number }, image: string) => void;
+  onEmptyLassoExcerpt?: (bounds: { x: number; y: number; width: number; height: number }, polygon: PointerPoint[]) => void;
   onUnbind?: (ids: string[]) => void;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -556,6 +566,17 @@ export class PenController {
         this.selection = selectInk(this.snapshot, this.current);
         this.drawSelection();
         this.opts.onSelectionChange?.(this.selection.length > 0);
+        const polygon = this.current, rect = this.bounds;
+        this.flush();
+        if (!this.selection.length && this.opts.onEmptyLassoExcerpt && rect && polygon.length) {
+          const bounds = pointBounds(polygon);
+          // 归一化再还原时，恰好 20 px 可能落在浮点数门槛下方。
+          const minPixels = LASSO_MIN_SIZE_PX - 1e-7;
+          if (isValidRegionSize(bounds.width * rect.width, bounds.height * rect.height, minPixels)) {
+            this.opts.onEmptyLassoExcerpt(bounds, polygon);
+          }
+        }
+        return;
       } else if (gesture === "move") this.opts.onChange?.(transformSelectedInk(this.snapshot, this.selection, this.delta));
       this.flush();
     });
@@ -793,10 +814,7 @@ export class PenController {
   private selectionBounds(): { x: number; y: number; width: number; height: number } | null {
     const selected = new Map(this.selection.map((entry) => [entry.id, new Set(entry.indexes)]));
     const points = this.records().flatMap((record) => record.strokes.filter((_, index) => selected.get(record.id)?.has(index)).flat());
-    if (!points.length) return null;
-    let left = 1, top = 1, right = 0, bottom = 0;
-    for (const point of points) { left = Math.min(left, point.x); top = Math.min(top, point.y); right = Math.max(right, point.x); bottom = Math.max(bottom, point.y); }
-    return { x: left, y: top, width: right - left, height: bottom - top };
+    return points.length ? pointBounds(points) : null;
   }
   private selectionContains(point: Stroke): boolean {
     const bounds = this.selectionBounds(), rect = this.container.getBoundingClientRect();

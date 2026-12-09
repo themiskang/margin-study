@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖页面菜单分组、文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
- * [OUTPUT]: 提供选区操作、挖空制卡、摘录落点与安全分支排布。标注菜单直达脑图、复习与卡片详情。
+ * [OUTPUT]: 提供选区操作、框选状态订阅、挖空制卡、摘录落点与安全分支排布。标注菜单直达脑图、复习与卡片详情。
  * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -577,6 +577,8 @@ export abstract class BaseAnnotationController {
 
   // 套索/区域摘录模式
   protected lassoMode = false;
+  private regionModeListeners = new Set<(on: boolean) => void>();
+  private pendingRegionMode?: boolean;
   protected lassoBtn: HTMLButtonElement | null = null;
 
   private assistiveLayer: HTMLElement | null = null;
@@ -995,6 +997,9 @@ export abstract class BaseAnnotationController {
     this.syncInkLayers(false);
     this.syncHandwritingSyncPreference();
     this.watchAnnotations();
+    const pendingRegionMode = this.pendingRegionMode;
+    this.pendingRegionMode = undefined;
+    if (pendingRegionMode !== undefined) this.setRegionMode(pendingRegionMode);
   }
   private watchAnnotations(): void {
     this.unsubscribeAnnotations?.(); this.unsubscribeAnnotations = null;
@@ -1005,11 +1010,12 @@ export abstract class BaseAnnotationController {
   }
 
   /** 切换前先结束输入并落盘，旧异步 OCR 不可再写入新文档。 */
-  async releaseDocument(preserveEditHistory = false): Promise<void> {
+  async releaseDocument(preserveEditHistory = false, preserveRegionMode = false): Promise<void> {
     this.closeSelectionSpeech?.(); this.closeSelectionSpeech = null;
     this.closeOverlayEditor?.();
     this.removeRecallHint();
     const revision = ++this.documentRevision;
+    this.pendingRegionMode = preserveRegionMode ? (this.pendingRegionMode ?? this.getRegionMode()) : undefined;
     this.releasing = true;
     this.unsubscribeAnnotations?.();
     this.unsubscribeAnnotations = null;
@@ -1029,9 +1035,7 @@ export abstract class BaseAnnotationController {
     }
     this.penBtn?.classList.remove("is-active");
     this.penEditButtons.forEach((button) => button.classList.remove("is-active"));
-    this.lassoMode = false;
-    this.getScrollContainer().classList.remove("ms-region-selecting");this.getScrollContainer().style.touchAction="";
-    this.lassoBtn?.classList.remove("is-active");
+    this.setLassoCapture(false);
     this.onReleaseDocument();
     this.voicePlacing = false;
     this.recordingNotice?.hide(); this.recordingNotice = null;
@@ -1086,6 +1090,7 @@ export abstract class BaseAnnotationController {
     }
     await this.releaseDocument();
     this.handwritingModeListeners.clear();
+    this.regionModeListeners.clear();
     this.editHistoryListeners.clear();
   }
 
@@ -1218,6 +1223,8 @@ export abstract class BaseAnnotationController {
     const lasso = el("button", { class: "ms-tb-btn ms-tb-lasso", title: "区域摘录：拖拽截图", "aria-label": "区域摘录：拖拽截图" }) as HTMLButtonElement;
     lasso.textContent = "▣";
     lasso.addEventListener("click", () => this.toggleLasso());
+    lasso.classList.toggle("is-active", this.getRegionMode());
+    lasso.setAttribute("aria-pressed", String(this.getRegionMode()));
     this.lassoBtn = lasso;
     container.append(lasso);
     const assistive=el("button",{class:"ms-tb-btn ms-tb-text-btn",text:"辅助识别摘录","aria-label":"辅助识别摘录",title:"辅助识别摘录（原有一键摘录）"});assistive.addEventListener("click",()=>this.toggleLegacyAssistive());container.append(assistive);
@@ -1337,7 +1344,7 @@ export abstract class BaseAnnotationController {
   };
 
   private onSelectionMouseDown = (event: MouseEvent): void => {
-    if (!this.pointerSelecting || !this.selectionDragStart) return;
+    if (this.lassoMode || !this.pointerSelecting || !this.selectionDragStart) return;
     if (event.detail > this.selectionDragStart.explicitDetail) {
       this.selectionDragStart.explicitDetail = event.detail;
       if (this.lastPointerDownMeta && event.detail > this.lastPointerDownMeta.count) {
@@ -3414,8 +3421,16 @@ export abstract class BaseAnnotationController {
 
   // ===== 套索/区域摘录 =====
   toggleLasso(): void {
-    if (this.disposed || this.releasing || !this.docPath) return;
-    const on = !this.lassoMode;
+    this.setRegionMode(!(this.pendingRegionMode ?? this.lassoMode));
+  }
+
+  setRegionMode(on: boolean): void {
+    if (this.disposed) return;
+    if (this.releasing || !this.docPath) {
+      this.pendingRegionMode = on;
+      return;
+    }
+    if (this.lassoMode === on) return;
     this.cancelRegionGesture();
     this.setBlockSelectionMode(false);
     this.closeOverlayEditor?.(); this.cancelOverlayPlacement();
@@ -3426,8 +3441,7 @@ export abstract class BaseAnnotationController {
       this.syncPenButtons();
     }
     this.setLassoCapture(on);
-    if (this.lassoMode) {
-      window.getSelection()?.removeAllRanges();
+    if (on) {
       new Notice("区域摘录模式：在页面上拖拽框选区域，松开后生成摘录");
     } else {
       new Notice("已退出区域摘录模式");
@@ -3435,19 +3449,33 @@ export abstract class BaseAnnotationController {
   }
 
   protected setLassoCapture(on: boolean): void {
+    const changed = this.lassoMode !== on;
     this.selectionSession++;
     this.regionSession++;
     this.removePop();
     this.lassoMode = on;
-    this.getScrollContainer().classList.toggle("ms-region-selecting", on);
-    this.getScrollContainer().style.touchAction = on ? "none" : "";
+    const scroll = this.getScrollContainer();
+    scroll.classList.toggle("ms-region-selecting", on);
+    scroll.style.touchAction = on ? "none" : "";
     this.lassoBtn?.classList.toggle("is-active", on);
+    this.lassoBtn?.setAttribute("aria-pressed", String(on));
+    if (on) {
+      if (this.selTimer !== null) window.clearTimeout(this.selTimer);
+      this.selTimer = null;
+      this.onSelectionPointerCancel();
+      this.lastSelectionDrag = null;
+      window.getSelection()?.removeAllRanges();
+    }
+    if (changed) for (const listener of this.regionModeListeners) listener(on);
   }
 
-  isLassoMode(): boolean {
-    return this.lassoMode;
+  isLassoMode(): boolean { return this.getRegionMode(); }
+  getRegionMode(): boolean { return this.lassoMode; }
+  subscribeRegionModeChange(listener: (on: boolean) => void): () => void {
+    if (this.disposed) return () => {};
+    this.regionModeListeners.add(listener);
+    return () => this.regionModeListeners.delete(listener);
   }
-  setRegionMode(on:boolean):void { if(this.lassoMode!==on)this.toggleLasso(); }
 
   /**
    * 由子类在框选完成后调用：生成 region 标注并可选择直接成卡。

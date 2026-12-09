@@ -18,6 +18,7 @@
 - `cloze-workflow-fixture.txt` 在内存学习库装配卡片列表、合成 PDF 和 DOCX，采集保存、复习与撤销状态。
 - `pdf-selection-boundary-acceptance.mjs` 用真实 PDF Worker 和 Chromium 指针验证空白选区、标记内容、页眉隔离、双栏顺序和区域摘录几何。
 - `lasso-ui-workflow-acceptance.mjs` 验证套索编辑、撤重、重载和导出。核对浮条零遮挡、笔迹逐点命中和命中路由拖拽位移。
+- `reader-tool-sync-and-lasso-excerpt-acceptance.mjs` 验证 PDF、HTML、DOCX 空套索区域摘录与撤重。核对微拖、笔迹优先和框选随加载、切标签、重载及编辑同步。
 - `pdf-nested-region-occlusion-acceptance.mjs` 在普通与旋转 PDF 中验证框内遮盖、复习题、原位预览、删除和撤重。核对设置、回退手势、重叠阈值与扩行顺序。
 - `edit-highlight-selection-acceptance.mjs` 用 PDF 与 HTML 阅读器验证区域手柄、重框、遮盖与截图同步。核对文字重选、卡片正文保护、工具恢复和单步撤重。
 - `nested-text-cloze-acceptance.mjs` 用真实指针验证 PDF 独立阅读器、工作区手形与文本工具、HTML 的拖选与单击。核对重复字定位、设置持久化、卡片保护、复习题和单步撤重。

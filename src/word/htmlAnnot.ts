@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
  * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。字符锚点定位文字重选和高亮内挖空。行内标记保留正文字符。
- * [POS]: Word、EPUB、HTML 与 Markdown 阅读器共用的批注渲染和定位层。
+ * [POS]: Word 与通用文档共用的批注定位层。矩形与空套索共用区域摘录链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -31,6 +31,7 @@ export interface HtmlReader {
 }
 
 interface HtmlReadingLocation { section?: string; sectionOffset: number; ratio: number; left: number; }
+interface HtmlRegionRect { left: number; top: number; right: number; bottom: number; }
 
 // Selection.toString() 会在 HTML 块之间加入换行。只对齐空白差异。
 function alignClozeText(dom: string, parent: string) {
@@ -388,10 +389,12 @@ export class HtmlAnnotationController extends BaseAnnotationController {
         }
         this.excerptLassoSelection(next, image);
       },
+      onEmptyLassoExcerpt: bounds => this.excerptLassoSelection(bounds),
       onUnbind: (ids) => this.unbindInkAnnotations(ids),
       getInk: () => this.getPenRecords(undefined, layerId),
       onChange: (changes) => this.commitPenChanges(changes),
-      onUndo: () => this.undoPenChange(), onRedo: () => this.redoPenChange(),
+      onUndo: () => this.penTool === "select" ? this.undoLastEdit() : this.undoPenChange(),
+      onRedo: () => this.penTool === "select" ? this.redoLastEdit() : this.redoPenChange(),
     });
     this.watchPenGestures(body.querySelector<SVGSVGElement>(":scope > .ms-pen-overlay")!);
     pc.color = this.color;
@@ -460,29 +463,18 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     }));
     this.pushPastedPenAnnotations(annotations);
   }
-  private excerptLassoSelection(bounds: { x: number; y: number; width: number; height: number }, image: string): void {
+  private excerptLassoSelection(bounds: { x: number; y: number; width: number; height: number }, image?: string): void {
     if (!this.docPath) return;
     const body = this.getBodyEl(), rect = body.getBoundingClientRect();
     const rawWidth = bounds.width * rect.width;
     const rawHeight = bounds.height * rect.height;
     if (!isValidRegionSize(rawWidth, rawHeight, REGION_MIN_SIZE_PX)) return;
-    const selRect = {
+    void this.commitLassoRegion({
       left: bounds.x * rect.width,
       top: bounds.y * rect.height,
       right: (bounds.x + bounds.width) * rect.width,
       bottom: (bounds.y + bounds.height) * rect.height,
-    };
-    const text = this.extractTextInRect(selRect);
-    const startNode = this.nodeAtOffset(body, selRect.left, selRect.top);
-    const endNode = this.nodeAtOffset(body, selRect.right, selRect.bottom);
-    let range: DomRange = { start: 0, end: 0 };
-    if (startNode.nodeType === Node.TEXT_NODE && endNode.nodeType === Node.TEXT_NODE) {
-      const selection = document.createRange();
-      selection.setStart(startNode, 0); selection.setEnd(endNode, (endNode.textContent ?? "").length);
-      const resolved = this.resolveSelection(selection);
-      if (resolved?.kind === "html") range = resolved.range;
-    }
-    this.commitRegion({ kind: "html", range }, image, text);
+    }, image);
   }
 
   // ===== 套索/区域摘录 =====
@@ -555,8 +547,6 @@ export class HtmlAnnotationController extends BaseAnnotationController {
 
   private async onLassoPointerUp(e: PointerEvent): Promise<void> {
     if (!this.lassoActive) return;
-    const revision = this.documentRevision, regionSession = this.regionSession;
-    const docPath = this.docPath;
     this.lassoActive = false;
     const overlay = this.lassoOverlay;
     this.lassoOverlay = null;
@@ -572,13 +562,16 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     const height = Math.abs(y - this.lassoStart.y);
     if (!isValidRegionSize(width, height, LASSO_MIN_SIZE_PX)) return;
 
-    // 提取区域内的文本与图片
-    const selRect = { left, top, right: left + width, bottom: top + height };
-    const text = this.extractTextInRect(selRect);
-    const image = await this.captureImageInRect(selRect);
+    await this.commitLassoRegion({ left, top, right: left + width, bottom: top + height });
+  }
 
-    if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath) return;
-    const fullText = text;
+  private async commitLassoRegion(selRect: HtmlRegionRect, inkImage?: string): Promise<void> {
+    const revision = this.documentRevision, regionSession = this.regionSession, docPath = this.docPath;
+    if (!docPath) return;
+    const body = this.getBodyEl();
+    const text = this.extractTextInRect(selRect);
+    const image = inkImage ?? await this.captureImageInRect(selRect);
+    if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath || !body.isConnected) return;
     const startNode = this.nodeAtOffset(body, selRect.left, selRect.top);
     const endNode = this.nodeAtOffset(body, selRect.right, selRect.bottom);
     let range: DomRange = { start: 0, end: 0 };
@@ -589,11 +582,10 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       if (resolved?.kind === "html") range = resolved.range;
     }
 
-    const target: SelTarget = { kind: "html", range };
-    this.commitRegion(target, image, fullText);
+    this.commitRegion({ kind: "html", range }, image, text);
   }
 
-  private extractTextInRect(rect: { left: number; top: number; right: number; bottom: number }): string {
+  private extractTextInRect(rect: HtmlRegionRect): string {
     const body = this.getBodyEl();
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const parts: string[] = [];
@@ -618,9 +610,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     return parts.join(" ").trim();
   }
 
-  private async captureImageInRect(
-    rect: { left: number; top: number; right: number; bottom: number }
-  ): Promise<string | undefined> {
+  private async captureImageInRect(rect: HtmlRegionRect): Promise<string | undefined> {
     const body = this.getBodyEl();
     const images = Array.from(body.querySelectorAll<HTMLImageElement>("img"));
     const bodyR = body.getBoundingClientRect();
