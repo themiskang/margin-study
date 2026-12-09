@@ -7,7 +7,7 @@ BRAT 安装和自动更新使用 `main.js`、`manifest.json`、`styles.css`。PD
 - `readerView.ts` 挂载 PDF 阅读器和独立目录。转发框选状态，同文档重载时恢复框选。滚轮与捏合按可达边界预览。以已提交尺寸对齐叠加层，随双缓冲提交清锁。按页缓存文本列顺序。为 PDF 和 OCR 文本层挂载末尾选区屏障。每帧合并滚动定位。
 - `pdfjs.ts` 首次打开 PDF 时共享一次内置 Worker 解压。失败后允许重试。CSP 拦截原生 Worker 时隔离执行。
 - `cmaps.json` 随 `main.js` 提供离线 Worker、版本、gzip 回退及三个资源槽。Worker 按需解压中文 CMap、其余 CMap 和标准字体。
-- `annotationLayer.ts` 将 PDF 批注、手写栅格和回忆遮罩投影到页面层。空套索使用页面截图提交区域摘录。区域调整重截图片并重映射卡片遮盖。文字重选临时放行文字命中。为带批注文字的标注绘制提示。以 `--ms-hl-color` 注入高亮色。
+- `annotationLayer.ts` 将批注、手写和回忆遮罩投影到 PDF 页面。区域重选重截图片并重映射卡片遮盖。遮盖拖动和八向手柄使用归一化坐标。文字层穿透转发双击。字符中线决定挖空边界，原文字形决定挖空投影。
 - `cropEditor.ts` 提供页面裁剪交互。
 - `pageCrop.ts` 转换裁剪前后的页面坐标。
 - `pageEditor.ts` 提供页面排列、旋转和增删交互。

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖页面菜单分组、文档阅读器、标注模型、插件存储、填空语法、媒体指纹、卡片详情与脑图落位计算。
- * [OUTPUT]: 统一解析摘录父节点、跟随锚点和文档所属画布。提供选区操作、框选状态订阅、挖空制卡、摘录落点与安全分支排布。标注菜单直达脑图、复习与卡片详情。
- * [POS]: 将阅读器摘录与锚点变更写入同一次编辑。阅读器、Markdown 和脑图拖放共用落点规则。
+ * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影和脑图落位计算。
+ * [OUTPUT]: 统一摘录落点、框选状态、标注菜单、双击分发和字符边界。提供挖空手柄与卡片正文同步。
+ * [POS]: PDF 和 HTML 共用编辑生命周期。标注范围、挖空和卡片内容共用阅读器历史。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { addToolbarMenuControls, closeToolbarMenu, markReaderMenuGroup, showToolbarMenu } from "./readerMenuGroups";
@@ -44,6 +44,7 @@ import { annotationTextRuns } from "./textRuns";
 import type { OverlayBox, OverlaySurface } from "./overlay";
 import { imageUrl } from "../review/content";
 import { hasCloze, parseCloze, togglePlainCloze } from "../utils/markdown";
+import { editedExcerptBlocks } from "../cards/excerptBlocks";
 import { sha256Hex } from "../utils/sha256";
 
 type ExcerptPlacement = {
@@ -261,7 +262,7 @@ export type SelTarget =
 type SelectionEditAnnotation = Partial<Pick<Annotation,
   "text" | "range" | "page" | "rects" | "pdfGeometry" | "pdfCoordinateSpace" | "pdfReferencePages" | "image" | "clozeSpans"
 >>;
-type SelectionEditCard = Partial<Pick<Card, "front" | "page" | "sources" | "image" | "images" | "occlusions">>;
+type SelectionEditCard = Partial<Pick<Card, "front" | "page" | "sources" | "image" | "images" | "occlusions" | "excerptBlocks">>;
 
 function selectionEditFields<T extends object>(value: T, fields: object): Partial<T> {
   return Object.fromEntries(Object.keys(fields).map(key => [key, value[key as keyof T]])) as Partial<T>;
@@ -307,6 +308,42 @@ export type NestedTextCloze = {
   parent: Annotation;
   span: Omit<AnnotationClozeSpan, "id">;
 };
+
+export function isWholeCharacterBoundary(text: string, offset: number): boolean {
+  return Number.isInteger(offset) && offset >= 0 && offset <= text.length &&
+    !(/[\uD800-\uDBFF]/.test(text[offset - 1] ?? "") && /[\uDC00-\uDFFF]/.test(text[offset] ?? ""));
+}
+
+// Selection.toString() 会在行和块之间加入空白。正文定位只允许空白差异。
+export function alignClozeText(dom: string, text: string) {
+  const toParent: number[] = [], toDom: number[] = [];
+  let i = 0, j = 0;
+  while (i < dom.length || j < text.length) {
+    if (i < dom.length && dom[i] === text[j]) {
+      toParent[i] = j;
+      toDom[j] = i;
+      i++;
+      j++;
+    } else if (/\s/.test(dom[i] ?? "")) i++;
+    else if (/\s/.test(text[j] ?? "")) j++;
+    else return null;
+  }
+  return { toParent, toDom };
+}
+
+type ClozeRangeProjection = (start: number, end: number) => Range[];
+type TextSelectionDrag = { start: { x: number; y: number }; end: { x: number; y: number } };
+
+function clozeClientRects(ranges: Range[]): DOMRect[] {
+  return ranges.flatMap(range => [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0));
+}
+
+function clozeCaret(ranges: Range[], start: boolean): { x: number; y: number; height: number } | undefined {
+  const range = (start ? ranges[0] : ranges[ranges.length - 1])?.cloneRange();
+  range?.collapse(start);
+  const rect = range?.getBoundingClientRect();
+  return rect?.height ? { x: rect.left, y: rect.top + rect.height / 2, height: rect.height } : undefined;
+}
 
 function nestedClozeFrontRange(front: string, parentText: string, start: number, end: number) {
   const tokens = parseCloze(front);
@@ -828,6 +865,7 @@ export abstract class BaseAnnotationController {
 
   /** Recall controls affect this reader view only. */
   setRecallMode(on: boolean, coverAllExcerpts = this.coverAllExcerpts): void {
+    if (on) this.cancelSelectionEdit();
     if (!on) this.removeRecallHint();
     this.getScrollContainer().closest(".ms-reader-root")?.classList.toggle("ms-recall",on);
     this.coverAllExcerpts = coverAllExcerpts; this.recall.clear(); this.syncOcclusionElements();
@@ -1371,6 +1409,7 @@ export abstract class BaseAnnotationController {
   private onSelectionPointerDown = (event: PointerEvent): void => {
     if (this.disposed || this.releasing || this.voicePlacing || this.penMode || this.lassoMode || this.assistiveMode === "block") return;
     if (event.button !== 0 || event.isPrimary === false) return;
+    if (event.target instanceof Element && event.target.closest("[data-region-occlusion-edit],[data-mask-id],[data-cloze-range-edit]")) return;
     if (this.popEl && this.popEl.contains(event.target as Node)) return;
     if (this.popEl) this.removePop();
     if (!this.pointerSelecting) this.bindSelectionPointerWindowListeners();
@@ -1512,6 +1551,21 @@ export abstract class BaseAnnotationController {
   protected canEditRegionSelection(_ann: Annotation): boolean { return false; }
   protected beginRegionResize(_ann: Annotation): void {}
   protected beginRegionReselect(_ann: Annotation): void {}
+  protected beginRegionOcclusionEdit(_ann: Annotation, _page: number): void {}
+  protected beginClozeRangeEdit(_ann: Annotation, _selectId?: string): void {}
+
+  protected onAnnDoubleClick(ann: Annotation, event: MouseEvent, page = ann.page): void {
+    if (event.defaultPrevented || !this.canPassTextMarks() || !this.editableSelectionAnnotation(ann.id) ||
+        !this.isAnnotationVisible(ann)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.removePop();
+    if (ann.type === "region" && ann.docKind === "pdf") {
+      if (event.shiftKey) this.beginRegionOcclusionEdit(ann, page);
+      else this.beginRegionResize(ann);
+    } else if (event.shiftKey) this.beginClozeRangeEdit(ann);
+    else this.beginTextReselect(ann);
+  }
 
   protected editableSelectionAnnotation(id: string): Annotation | undefined {
     if (this.disposed || this.releasing || !this.docPath) return;
@@ -1534,7 +1588,8 @@ export abstract class BaseAnnotationController {
   }
 
   private canReselectText(ann: Annotation): boolean {
-    return !ann.overlay && ["highlight", "underline", "strike", "note"].includes(ann.type);
+    return !ann.overlay && (["highlight", "underline", "strike", "note"].includes(ann.type) ||
+      (ann.type === "region" && ann.docKind === "html" && !!ann.range && ann.range.imageIndex === undefined));
   }
 
   protected beginTextReselect(ann: Annotation): void {
@@ -1553,7 +1608,34 @@ export abstract class BaseAnnotationController {
     this.cancelSelectionEdit();
   };
 
-  protected cancelSelectionEdit(): void { this.cancelTextReselect(); }
+  private precisionEditCleanup: (() => void) | undefined;
+  private editingClozeAnnId: string | undefined;
+
+  protected isEditingCloze(ann: Annotation): boolean { return this.editingClozeAnnId === ann.id; }
+
+  protected watchPrecisionEdit(contains: (target: Node, event: PointerEvent) => boolean, cleanup: () => void): void {
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !contains(event.target, event)) this.cancelSelectionEdit();
+    };
+    const blur = () => this.cancelSelectionEdit();
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", this.onSelectionEditEscape, true);
+    window.addEventListener("blur", blur);
+    this.precisionEditCleanup = () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", this.onSelectionEditEscape, true);
+      window.removeEventListener("blur", blur);
+      cleanup();
+    };
+  }
+
+  protected cancelSelectionEdit(): void {
+    this.cancelTextReselect();
+    const cleanup = this.precisionEditCleanup;
+    this.precisionEditCleanup = undefined;
+    this.editingClozeAnnId = undefined;
+    cleanup?.();
+  }
 
   private cancelTextReselect(): void {
     if (!this.reselectingTextAnnId) return;
@@ -1607,7 +1689,7 @@ export abstract class BaseAnnotationController {
     const annId = ann.id;
     const store = this.plugin.store;
     const after = { ...ann, ...patch };
-    if (ann.docKind === "pdf") {
+    if (ann.docKind === "pdf" && ("page" in patch || "rects" in patch || "pdfGeometry" in patch)) {
       this.prepareAnnotation(after);
       patch = { ...patch, pdfReferencePages: after.pdfReferencePages };
     }
@@ -1645,14 +1727,284 @@ export abstract class BaseAnnotationController {
 
   protected renderSelectionEdit(_before: Annotation, _after: Annotation): void { this.onAnnotationsChanged(); }
 
+  protected projectNestedClozeRange(_ann: Annotation, _start: number, _end: number):
+    Partial<AnnotationClozeSpan> | null { return {}; }
+
+  protected updateNestedClozeRange(ann: Annotation, clozeId: string, nextStart: number, nextEnd: number): boolean {
+    return this.commitNestedClozeRange(ann, clozeId, { start: nextStart, end: nextEnd });
+  }
+
+  private commitNestedClozeRange(ann: Annotation, clozeId: string, next?: { start: number; end: number }): boolean {
+    if (this.editableSelectionAnnotation(ann.id) !== ann) return false;
+    const spans = ann.clozeSpans ?? [];
+    const span = spans.find(item => item.id === clozeId);
+    const card = ann.cardId && this.plugin.store.getCard(ann.cardId);
+    if (!span || !card || card.groupId) return false;
+    if (next && (!isWholeCharacterBoundary(ann.text, next.start) || !isWholeCharacterBoundary(ann.text, next.end) ||
+        next.start >= next.end || !ann.text.slice(next.start, next.end).trim() ||
+        spans.some(item => item !== span && next.start < item.end && next.end > item.start))) return false;
+    try {
+      const source = nestedClozeFrontRange(card.front, ann.text, span.start, span.end);
+      if (source.added || card.front.slice(source.start + 2, source.end - 2) !== span.text) {
+        throw new Error("卡片中的原挖空已修改，请重新选择。");
+      }
+      let front = card.front.slice(0, source.start) + span.text + card.front.slice(source.end);
+      let updated: AnnotationClozeSpan | undefined;
+      if (next) {
+        const geometry = this.projectNestedClozeRange(ann, next.start, next.end);
+        if (!geometry) throw new Error("原文位置已变化，请重新打开挖空调整。");
+        const range = nestedClozeFrontRange(front, ann.text, next.start, next.end);
+        if (!range.added) throw new Error("所选文字与已有挖空重叠。");
+        front = togglePlainCloze(front, range.start, range.end);
+        updated = { ...span, ...geometry, ...next, text: ann.text.slice(next.start, next.end) };
+      }
+      if (parseCloze(front).map(token => token.text).join("") !== source.plain) {
+        throw new Error("所选文字含有挖空标记，请重新选择完整词句。");
+      }
+      const clozeSpans = spans.flatMap(item => item !== span ? [item] : updated ? [updated] : []);
+      return this.commitSelectionEdit(ann, { clozeSpans: clozeSpans.length ? clozeSpans : undefined },
+        next ? "调整挖空范围" : "取消高亮内挖空", { front, excerptBlocks: editedExcerptBlocks(card, front) });
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
+
+  protected mountClozeRangeEdit(ann: Annotation, project: ClozeRangeProjection,
+    marksForSpan: (id: string) => HTMLElement[], selectId?: string): void {
+    if (this.editableSelectionAnnotation(ann.id) !== ann || this.isRecallActive()) return;
+    const wholeRange = project(0, ann.text.length);
+    if (!wholeRange.length) { new Notice("原文未能精确定位，无法调整挖空。"); return; }
+    this.prepareSelectionEdit();
+    this.editingClozeAnnId = ann.id;
+    const originalSpans = ann.clozeSpans, originalText = ann.text;
+    const spans = originalSpans ?? [];
+    const anchors = wholeRange.flatMap(range => [range.startContainer, range.endContainer]);
+    const scroll = this.getScrollContainer();
+    const layer = el("div", { "data-cloze-range-edit": ann.id });
+    Object.assign(layer.style, { position: "fixed", inset: "0", zIndex: "1000", pointerEvents: "none" });
+    const toolbar = el("div", { role: "group", "aria-label": "调整挖空范围" });
+    Object.assign(toolbar.style, {
+      position: "absolute", display: "flex", alignItems: "center", gap: "4px", padding: "3px 6px",
+      borderRadius: "6px", background: "var(--background-primary, #fff)", color: "var(--text-normal, #222)",
+      boxShadow: "0 1px 6px #0003", pointerEvents: "auto", maxWidth: "100%",
+    });
+    const label = el("span", { "data-cloze-preview": "", "aria-live": "polite" });
+    Object.assign(label.style, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+    toolbar.append(label);
+    const preview = el("div");
+    layer.append(preview, toolbar);
+    const scope = new AbortController();
+    const options = { signal: scope.signal };
+    let active = spans.find(span => span.id === selectId) ?? spans[0];
+    let edge: "start" | "end" = "end";
+    let draft: { start: number; end: number } | undefined;
+    let hiddenMarks: { node: HTMLElement; background: string; decoration: string; border: string }[] = [];
+    const close = () => this.cancelSelectionEdit();
+    const live = () => this.editableSelectionAnnotation(ann.id) === ann && ann.clozeSpans === originalSpans &&
+      ann.text === originalText && anchors.every(node => node.isConnected && scroll.contains(node));
+    const restoreMarks = () => {
+      for (const { node, background, decoration, border } of hiddenMarks) {
+        node.style.background = background;
+        node.style.textDecoration = decoration;
+        node.style.borderBottom = border;
+      }
+      hiddenMarks = [];
+    };
+    const handles: { span: AnnotationClozeSpan; edge: "start" | "end"; node: HTMLElement }[] = [];
+    const paint = () => {
+      if (!live()) { close(); return; }
+      const viewport = scroll.getBoundingClientRect();
+      layer.style.clipPath = `inset(${Math.max(0, viewport.top)}px ${Math.max(0, window.innerWidth - viewport.right)}px ${Math.max(0, window.innerHeight - viewport.bottom)}px ${Math.max(0, viewport.left)}px)`;
+      const positions = handles.map(handle => {
+        const range = handle.span === active && draft ? draft : handle.span;
+        return { handle, caret: clozeCaret(project(range.start, range.end), handle.edge === "start") };
+      });
+      for (const { handle, caret } of positions) {
+        handle.node.hidden = !caret;
+        if (!caret) continue;
+        const overlaps = positions.some(other => other.handle !== handle && other.handle.edge !== handle.edge &&
+          other.caret && Math.abs(caret.x - other.caret.x) < 10 && Math.abs(caret.y - other.caret.y) < 8);
+        const height = Math.max(14, caret.height);
+        const handleHeight = overlaps ? Math.max(10, height / 2) : height;
+        const separation = overlaps ? handleHeight / 2 + 1 : 0;
+        const top = caret.y + (handle.edge === "start" ? -separation : separation);
+        Object.assign(handle.node.style, { left: `${caret.x}px`, top: `${top}px`, height: `${handleHeight}px` });
+      }
+      const current = draft ?? active;
+      const ranges = current ? project(current.start, current.end) : wholeRange;
+      label.textContent = current ? `「${ann.text.slice(current.start, current.end)}」` : "在标注内划选文字以添加挖空";
+      preview.replaceChildren();
+      if (draft) for (const box of clozeClientRects(ranges)) {
+        const rect = el("div", { "data-cloze-draft": "" });
+        Object.assign(rect.style, {
+          position: "absolute", left: `${box.left}px`, top: `${box.top}px`,
+          width: `${box.width}px`, height: `${box.height}px`, boxSizing: "border-box",
+          borderBottom: "2px dashed #d97706", background: "rgba(217,119,6,0.18)",
+        });
+        preview.append(rect);
+      }
+      const anchor = clozeCaret(ranges, true), last = clozeCaret(ranges, false);
+      if (anchor && last) {
+        const height = toolbar.offsetHeight;
+        const below = last.y + last.height / 2 + 8;
+        const above = anchor.y - anchor.height / 2 - height - 8;
+        toolbar.style.top = `${below + height <= viewport.bottom ? below : Math.max(viewport.top, above)}px`;
+        toolbar.style.left = `${Math.max(viewport.left, Math.min(anchor.x, viewport.right - toolbar.offsetWidth))}px`;
+      }
+    };
+    const submit = (span: AnnotationClozeSpan, next?: { start: number; end: number }) => {
+      if (!live()) { close(); return; }
+      restoreMarks();
+      draft = undefined;
+      if (next && next.start === span.start && next.end === span.end) { paint(); return; }
+      const changed = next ? this.updateNestedClozeRange(ann, span.id, next.start, next.end)
+        : this.commitNestedClozeRange(ann, span.id);
+      if (!changed) { paint(); return; }
+      const focus = layer.contains(document.activeElement) && document.activeElement instanceof HTMLElement
+        ? document.activeElement.dataset.clozeHandle : undefined;
+      close();
+      this.beginClozeRangeEdit(ann, span.id);
+      if (focus && next) document.querySelector<HTMLElement>(
+        `[data-cloze-range-edit="${CSS.escape(ann.id)}"] [data-cloze-id="${CSS.escape(span.id)}"][data-cloze-handle="${focus}"]`
+      )?.focus({ preventScroll: true });
+    };
+    const boundaries = (span: AnnotationClozeSpan, side: typeof edge) => {
+      const lower = spans.reduce((limit, item) => item.end <= span.start ? Math.max(limit, item.end) : limit, 0);
+      const upper = spans.reduce((limit, item) => item.start >= span.end ? Math.min(limit, item.start) : limit, ann.text.length);
+      const answer = ann.text.slice(span.start, span.end);
+      const from = side === "start" ? lower : span.start + answer.search(/\S/) + 1;
+      const to = side === "start" ? span.start + answer.trimEnd().length - 1 : upper;
+      const offsets: number[] = [];
+      for (let index = from; index <= to; index++) {
+        if (isWholeCharacterBoundary(ann.text, index)) offsets.push(index);
+      }
+      return offsets;
+    };
+    const step = (span: AnnotationClozeSpan, side: typeof edge, direction: number) => {
+      const allowed = boundaries(span, side);
+      const offset = allowed[allowed.indexOf(span[side]) + direction];
+      if (offset !== undefined) submit(span, { start: span.start, end: span.end, [side]: offset });
+    };
+    for (const span of spans) for (const side of ["start", "end"] as const) {
+      const handle = el("button", { type: "button", "data-cloze-handle": side, "data-cloze-id": span.id,
+        "aria-label": `调整挖空${side === "start" ? "起点" : "终点"}，可用方向键` });
+      Object.assign(handle.style, {
+        position: "absolute", width: "10px", minWidth: "0", minHeight: "0", padding: "0", margin: "0",
+        background: "#d97706", border: "2px solid #fff", borderRadius: "5px",
+        transform: "translate(-50%, -50%)", pointerEvents: "auto", cursor: "ew-resize", touchAction: "none",
+        userSelect: "none", WebkitUserSelect: "none",
+      });
+      const activate = () => { active = span; edge = side; paint(); };
+      handle.addEventListener("focus", activate);
+      handle.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        event.stopPropagation();
+        step(span, side, event.key === "ArrowLeft" ? -1 : 1);
+      });
+      const candidates = () => boundaries(span, side).flatMap(offset => {
+        const caret = side === "start" ? clozeCaret(project(offset, span.end), true)
+          : clozeCaret(project(span.start, offset), false);
+        return caret ? [{ offset, ...caret }] : [];
+      });
+      let drag: { id: number; x: number; y: number; deltaX: number; deltaY: number;
+        positions: ReturnType<typeof candidates>; moved: boolean } | undefined;
+      handle.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || event.isPrimary === false || drag) return;
+        event.preventDefault();
+        handle.focus({ preventScroll: true });
+        activate();
+        const positions = candidates(), origin = positions.find(point => point.offset === span[side]);
+        if (!origin) return;
+        handle.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, positions, moved: false,
+          deltaX: origin.x - event.clientX, deltaY: origin.y - event.clientY };
+      });
+      const move = (event: PointerEvent) => {
+        if (drag?.id !== event.pointerId) return;
+        if (!live()) { close(); return; }
+        if (!drag.moved) {
+          if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 2) return;
+          drag.moved = true;
+          hiddenMarks = marksForSpan(span.id).map(node => ({
+            node, background: node.style.background, decoration: node.style.textDecoration, border: node.style.borderBottom,
+          }));
+          for (const { node } of hiddenMarks) {
+            node.style.background = "transparent";
+            node.style.textDecoration = "none";
+            node.style.borderBottomColor = "transparent";
+          }
+        }
+        let offset = span[side], distance = Infinity;
+        for (const caret of drag.positions) {
+          const d = Math.hypot(caret.x - event.clientX - drag.deltaX,
+            Math.max(0, Math.abs(caret.y - event.clientY - drag.deltaY) - caret.height / 2));
+          if (d < distance) { offset = caret.offset; distance = d; }
+        }
+        draft = { start: span.start, end: span.end, [side]: offset };
+        paint();
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", event => {
+        if (drag?.id !== event.pointerId) return;
+        move(event);
+        drag = undefined;
+        if (draft) submit(span, draft);
+      });
+      const abort = (event: PointerEvent) => {
+        if (drag?.id !== event.pointerId) return;
+        drag = undefined;
+        draft = undefined;
+        restoreMarks();
+        paint();
+      };
+      handle.addEventListener("pointercancel", abort);
+      handle.addEventListener("lostpointercapture", abort);
+      const remeasure = () => { if (drag) drag.positions = candidates(); };
+      document.addEventListener("scroll", remeasure, { ...options, capture: true, passive: true });
+      window.addEventListener("resize", remeasure, options);
+      handles.push({ span, edge: side, node: handle });
+      layer.append(handle);
+    }
+    const button = (text: string, action: () => void, description = text) => {
+      const control = el("button", { type: "button", class: "ms-btn", text, "aria-label": description });
+      control.addEventListener("click", action);
+      toolbar.append(control);
+    };
+    if (active) {
+      button("←", () => step(active, edge, -1), "向左缩扩挖空");
+      button("→", () => step(active, edge, 1), "向右缩扩挖空");
+      button("取消此挖空", () => submit(active));
+    }
+    button("完成", close);
+    document.body.append(layer);
+    this.watchPrecisionEdit((target, event) => layer.contains(target) || (!spans.length && scroll.contains(target) &&
+      clozeClientRects(wholeRange).some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom)), () => {
+      scope.abort();
+      restoreMarks();
+      layer.remove();
+    });
+    document.addEventListener("scroll", paint, { ...options, capture: true, passive: true });
+    window.addEventListener("resize", paint, options);
+    paint();
+  }
+
+  protected refineSelectionRange(range: Range, _drag?: TextSelectionDrag): Range { return range; }
+
   protected tryNestedTextCloze(target: SelTarget, type: AnnotationType, text: string, options?: CommitAnnotationOptions): boolean {
-    if ((type !== "highlight" && type !== "underline") || this.plugin.store.settings.nestedTextCloze === false ||
+    if ((type !== "highlight" && type !== "underline") || (this.plugin.store.settings.nestedTextCloze === false && !this.editingClozeAnnId) ||
         options?.skipNestedCloze || options?.forceCard || options?.focusCloze || options?.excerptDestination ||
         this.continuousExcerpt || this.reselectingTextAnnId || this.isRecallActive() || this.applyingEditHistory) return false;
     const match = this.findNestedTextCloze(target, text);
-    if (!match) return false;
+    if (!match || (this.editingClozeAnnId && match.parent.id !== this.editingClozeAnnId) ||
+        !isWholeCharacterBoundary(match.parent.text, match.span.start) ||
+        !isWholeCharacterBoundary(match.parent.text, match.span.end)) return false;
+    const reopen = this.isEditingCloze(match.parent);
     try {
       this.toggleNestedTextCloze(match);
+      if (reopen) this.beginClozeRangeEdit(match.parent);
     } catch (error) {
       new Notice(error instanceof Error ? error.message : String(error));
     }
@@ -1731,9 +2083,9 @@ export abstract class BaseAnnotationController {
       // pop 的关闭统一由 onDocMouseDown（点击 pop 之外）处理。
       return;
     }
-    const range = sel.getRangeAt(0);
+    let range = sel.getRangeAt(0);
     if (!range.startContainer.isConnected || !range.endContainer.isConnected || !this.getScrollContainer().contains(range.commonAncestorContainer)) return;
-    const selectedText = sel.toString();
+    let selectedText = sel.toString();
     if (!fromBlock && this.lastSelectionDrag) {
       const drag = this.lastSelectionDrag;
       if (drag.committed && drag.committedRange) {
@@ -1755,6 +2107,17 @@ export abstract class BaseAnnotationController {
         this.removePop();
         return;
       }
+    }
+    const drag = fromBlock ? null : this.lastSelectionDrag;
+    const refined = this.refineSelectionRange(range, drag && drag.detail <= 1 && !drag.touchLongPress ? drag : undefined);
+    if (refined !== range) {
+      sel.removeAllRanges();
+      if (refined.collapsed) { this.removePop(); return; }
+      sel.addRange(refined);
+      range = refined;
+      selectedText = sel.toString();
+      if (drag) drag.selectionText = selectedText;
+      if (!selectedText.trim()) { this.removePop(); return; }
     }
     const rb = range.getBoundingClientRect();
     if (!fromBlock && (rb.width || rb.height) && !isValidSelectionRect(rb)) {
@@ -1784,7 +2147,7 @@ export abstract class BaseAnnotationController {
     }
     const meetsMinLength = meetsExcerptMinLength(selectedText, this.plugin.store.settings.autoExcerptMinChars);
     const skipNestedCloze = this.lastSelectionDrag?.shiftKey;
-    if (this.automaticTextExcerpt && !fromBlock && this.tryNestedTextCloze(target, "highlight", selectedText, { skipNestedCloze })) {
+    if ((this.automaticTextExcerpt || this.editingClozeAnnId) && !fromBlock && this.tryNestedTextCloze(target, "highlight", selectedText, { skipNestedCloze })) {
       sel.removeAllRanges();
       this.removePop();
       return;

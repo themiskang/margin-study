@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
- * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。字符锚点定位文字重选和高亮内挖空。行内标记保留正文字符。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。双击调用重选或挖空调整。字符锚点定位行内挖空和手柄。
  * [POS]: Word 与通用文档共用的批注定位层。矩形与空套索共用区域摘录链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,7 +15,7 @@ import { saveVoiceBlob } from "../audio/voice";
 import { PenController } from "../annot/pen";
 import { cloneStrokes } from "../annot/penGeometry";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
-import { BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
+import { alignClozeText, BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
 import type { CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { NavigationHistory } from "../anchors/navigationHistory";
@@ -32,23 +32,6 @@ export interface HtmlReader {
 
 interface HtmlReadingLocation { section?: string; sectionOffset: number; ratio: number; left: number; }
 interface HtmlRegionRect { left: number; top: number; right: number; bottom: number; }
-
-// Selection.toString() 会在 HTML 块之间加入换行。只对齐空白差异。
-function alignClozeText(dom: string, parent: string) {
-  const toParent: number[] = [], toDom: number[] = [];
-  let i = 0, j = 0;
-  while (i < dom.length || j < parent.length) {
-    if (i < dom.length && dom[i] === parent[j]) {
-      toParent[i] = j;
-      toDom[j] = i;
-      i++;
-      j++;
-    } else if (/\s/.test(dom[i] ?? "")) i++;
-    else if (/\s/.test(parent[j] ?? "")) j++;
-    else return null;
-  }
-  return { toParent, toDom };
-}
 
 /** Word/HTML 标注控制器：选区→字符偏移、wrapRange 增量渲染（继承公共基类） */
 export class HtmlAnnotationController extends BaseAnnotationController {
@@ -281,7 +264,8 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     let best: NestedTextCloze | undefined;
     let bestLength = Infinity;
     for (const parent of this.cache) {
-      if (parent.type !== "highlight" || parent.overlay || this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
+      if ((parent.type !== "highlight" && !this.isEditingCloze(parent)) || parent.overlay ||
+          this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
       const bounds = this.locateRange(parent);
       if (!bounds) continue;
       const { start, end } = target.range;
@@ -304,9 +288,35 @@ export class HtmlAnnotationController extends BaseAnnotationController {
   }
 
   private clozeTextOffsets(ann: Annotation, start: number, end: number) {
-    const exact = ann.range?.exact ?? (end - start === ann.text.length ? ann.text
-      : this.textNodes(this.getBodyEl()).map(node => node.data).join("").slice(start, end));
+    const exact = ann.range?.exact ?? this.domRange(start, end)?.toString() ?? "";
     return exact === ann.text ? undefined : alignClozeText(exact, ann.text);
+  }
+
+  private clozeDomRange(bounds: { start: number; end: number }, start: number, end: number,
+    offsets: ReturnType<HtmlAnnotationController["clozeTextOffsets"]>): Range | null {
+    if (offsets === null) return null;
+    if (!offsets) return this.domRange(bounds.start + start, bounds.start + end);
+    while (start < end && offsets.toDom[start] === undefined) start++;
+    while (end > start && offsets.toDom[end - 1] === undefined) end--;
+    return start < end ? this.domRange(bounds.start + offsets.toDom[start], bounds.start + offsets.toDom[end - 1] + 1) : null;
+  }
+
+  protected beginClozeRangeEdit(ann: Annotation, selectId?: string): void {
+    const stored = this.editableSelectionAnnotation(ann.id);
+    const bounds = stored && stored.range?.imageIndex === undefined ? this.locateRange(stored) : null;
+    if (!stored || !bounds || !stored.text.trim()) { new Notice("原文未能精确定位，无法调整挖空。"); return; }
+    const offsets = this.clozeTextOffsets(stored, bounds.start, bounds.end);
+    const project = (start: number, end: number) => {
+      const range = this.clozeDomRange(bounds, start, end, offsets);
+      return range ? [range] : [];
+    };
+    this.mountClozeRangeEdit(stored, project, id => [...this.getBodyEl()
+      .querySelectorAll<HTMLElement>(".ms-hl-cloze")].filter(mark => mark.dataset.clozeId === id), selectId);
+  }
+
+  protected projectNestedClozeRange(ann: Annotation, start: number, end: number): {} | null {
+    const bounds = this.locateRange(ann);
+    return bounds && this.clozeDomRange(bounds, start, end, this.clozeTextOffsets(ann, bounds.start, bounds.end)) ? {} : null;
   }
 
   protected commitAnnotation(target: SelTarget, type: AnnotationType, color: string, text: string, options?: CommitAnnotationOptions): void {
@@ -791,6 +801,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
         }
         if (!this.reselectingTextAnnId) this.onAnnClick(ann, ev);
       });
+      span.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event));
       frag.append(span);
       if (after) frag.append(document.createTextNode(after));
       parent.replaceChild(frag, node);
@@ -873,7 +884,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
   private appendRegion(ann: Annotation): void {
     const body = this.reader.getBodyEl();
     if(ann.range?.imageIndex!==undefined){
-      const div=el('div',{class:'ms-ann ms-ann-region',draggable:'true'});div.dataset.annId=ann.id;div.title='图片摘录';this.layoutImageRegion(ann,div);div.addEventListener('click',event=>this.onAnnClick(ann,event));div.addEventListener('dragstart',event=>{event.dataTransfer?.setData('text/plain',ann.cardId??'');event.dataTransfer?.setData('application/margin-study-ann-id',ann.id);});body.append(div);return;
+      const div=el('div',{class:'ms-ann ms-ann-region',draggable:'true'});div.dataset.annId=ann.id;div.title='图片摘录';this.layoutImageRegion(ann,div);div.addEventListener('click',event=>this.onAnnClick(ann,event));div.addEventListener('dblclick',event=>this.onAnnDoubleClick(ann,event));div.addEventListener('dragstart',event=>{event.dataTransfer?.setData('text/plain',ann.cardId??'');event.dataTransfer?.setData('application/margin-study-ann-id',ann.id);});body.append(div);return;
     }
     const located = this.locateRange(ann);
     if (!located) {
@@ -913,11 +924,25 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       ev.stopPropagation();
       this.onAnnClick(ann, ev);
     });
+    div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event));
     div.addEventListener("dragstart", (ev) => {
       ev.dataTransfer?.setData("text/plain", ann.cardId ?? "");
       ev.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
     });
     body.append(div);
+    const offsets = ann.clozeSpans?.length ? this.clozeTextOffsets(ann, located.start, located.end) : undefined;
+    for (const cloze of ann.clozeSpans ?? []) {
+      const range = this.clozeDomRange(located, cloze.start, cloze.end, offsets);
+      const origin = body.getBoundingClientRect();
+      for (const rect of range?.getClientRects() ?? []) {
+        if (!rect.width || !rect.height) continue;
+        const marker = el("div", { class: "ms-ann ms-hl-cloze", "data-cloze-id": cloze.id, "aria-hidden": "true" });
+        Object.assign(marker.style, { pointerEvents: "none", left: `${rect.left - origin.left}px`, top: `${rect.top - origin.top}px`,
+          width: `${rect.width}px`, height: `${rect.height}px`, boxSizing: "border-box",
+          background: "rgba(217,119,6,0.16)", borderBottom: "2px dashed #d97706" });
+        body.append(marker);
+      }
+    }
   }
 
   protected afterNoteEdited(ann: Annotation): void {

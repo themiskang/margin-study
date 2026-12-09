@@ -2,7 +2,7 @@
 
 > L2 | Parent [AGENTS.md](../../AGENTS.md)
 
-- `baseController.ts` 将选区、笔迹和覆层写入文档标注。发布实际框选状态，加载完成后应用暂存的框选请求。标注浮窗复用原动作生成精简菜单。统一计算摘录父节点与跟随锚点。独立阅读器按文档定位画布。
+- `baseController.ts` 将选区、笔迹和覆层写入文档标注。发布实际框选状态和摘录落点。统一分发标注双击和清理编辑句柄。挖空微调同步提交标注、卡片正文及摘录块。
 - `contextActions.ts` 从当前选区和场景配置生成摘录动作。
 - `documentNotebooks.ts` 提供文档笔记本选择与管理入口。
 - `handwritingPresets.ts` 为阅读器和画布解析手写笔预设。

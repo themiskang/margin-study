@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 PDF 阅读器、标注基类、手写控制器、存储与复习遮盖契约。
- * [OUTPUT]: 提供 PDF 标注、区域重框、文字重选与高亮内挖空。通过文字层转发高亮上的拖选，保留单击菜单。
- * [POS]: 将手写和回忆遮罩投影到页面层。复用 PDF 截图链路提交空套索区域。
+ * [INPUT]: 依赖 PDF 阅读器、标注基类、Store 和复习遮盖样式。
+ * [OUTPUT]: 提供选区重选、双击穿透、字符中线和挖空投影。支持归一化遮盖移动与缩放。
+ * [POS]: 将标注、手写和回忆遮罩投影到页面。区域摘录和空套索共用截图链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -15,13 +15,14 @@ import { saveVoiceBlob } from "../audio/voice";
 import { PenController, inkHitTest, measurePenCommit, paintInkStrokes } from "../annot/pen";
 import { inkLayerOpacity } from "../annot/inkLayers";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
-import { BaseAnnotationController, SelTarget, TEXT_MARK_DRAG_PX, VoiceTarget } from "../annot/baseController";
+import { alignClozeText, BaseAnnotationController, isWholeCharacterBoundary, SelTarget, TEXT_MARK_DRAG_PX, VoiceTarget } from "../annot/baseController";
 import type { AnnotationMenuOptions, CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { recognizeImage, mergeOcrWords } from "../ocr/ocr";
 import { annotationGeometry, clientRectToPdfRect, uniquePdfRects } from "../anchors/pdfGeometry";
 import type { ClientBox, CssRect } from "../anchors/pdfGeometry";
 import type { ImageOcclusion } from "../review/contracts";
+import { OCCLUSION_EDIT_BORDER, OCCLUSION_EDIT_FILL } from "../review/occlusionEditor";
 import { validOcclusions } from "../review/questions";
 import { PageCollectionDocument, mapCollectionAnnotation } from "../documents/pageCollection";
 import type { LinkedPageAnnotation } from "../documents/pageCollection";
@@ -34,6 +35,7 @@ import type { HandwritingSource } from "../documents/readingPosition";
 
 type PenCommit = (strokes: Stroke[][]) => void;
 type RegionMaskState = { cardId: string; signature: string };
+type RegionMaskEditor = { annId: string; page: number; refresh: () => void; select: (id: string) => void; preview: (mask: ImageOcclusion) => void };
 type PageAnnotation = { annId: string; els: HTMLElement[]; scale: number; page: number; fingerprint: string; strokes?: Stroke[][]; regionMasks?: RegionMaskState };
 type PageInkEntry = { ann: Annotation; strokes: Stroke[][]; projected: Stroke[][]; fingerprint: string; reference: boolean; masks: HTMLElement[] };
 type PageInkRaster = { canvas: HTMLCanvasElement; maskLayer: HTMLElement; layer: HTMLElement; wrapper: HTMLElement; width: number; height: number; ratio: number; scale: number; projection: string; recall: boolean; entries: PageInkEntry[]; observer: ResizeObserver | null; click: (event: MouseEvent) => void };
@@ -128,6 +130,64 @@ function regionMaskFields(mask: ImageOcclusion) {
   return [mask.id, mask.x, mask.y, mask.width, mask.height, mask.label, mask.points?.map(point => [point.x, point.y])];
 }
 
+function positionRegionMask(shape: HTMLElement, mask: ImageOcclusion): void {
+  Object.assign(shape.style, { left: `${mask.x * 100}%`, top: `${mask.y * 100}%`,
+    width: `${mask.width * 100}%`, height: `${mask.height * 100}%` });
+}
+
+function moveRegionMask(mask: ImageOcclusion, dx: number, dy: number, direction = ""): ImageOcclusion {
+  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+  let { x, y, width, height } = mask;
+  if (!direction) {
+    x = clamp(x + dx, 0, Math.max(0, 1 - width));
+    y = clamp(y + dy, 0, Math.max(0, 1 - height));
+  } else {
+    let right = x + width, bottom = y + height;
+    if (direction.includes("w") && dx) x = clamp(x + dx, 0, Math.max(0, right - 0.01));
+    if (direction.includes("e") && dx) right = clamp(right + dx, Math.min(1, x + 0.01), 1);
+    if (direction.includes("n") && dy) y = clamp(y + dy, 0, Math.max(0, bottom - 0.01));
+    if (direction.includes("s") && dy) bottom = clamp(bottom + dy, Math.min(1, y + 0.01), 1);
+    width = right - x;
+    height = bottom - y;
+  }
+  if (x === mask.x && y === mask.y && width === mask.width && height === mask.height) return mask;
+  const points = mask.points?.map(point => ({
+    x: clamp(x + (point.x - mask.x) * width / mask.width, 0, 1),
+    y: clamp(y + (point.y - mask.y) * height / mask.height, 0, 1),
+  }));
+  return { ...mask, x, y, width, height, ...(points ? { points } : {}) };
+}
+
+function textCaretAtCharacterMidline(caret: TextCaret, x: number, y: number): TextCaret {
+  if (!(caret.node instanceof Text)) return caret;
+  const { node, offset } = caret;
+  const range = document.createRange();
+  const boundary = (index: number, step: number) =>
+    isWholeCharacterBoundary(node.data, index) ? index : index + step;
+  const first = boundary(Math.max(0, offset - 1), -1);
+  const last = boundary(Math.min(node.length, offset + 1), 1);
+  for (let start = first; start < last;) {
+    const end = boundary(start + 1, 1);
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const box = range.getBoundingClientRect();
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      range.collapse(true);
+      const leading = range.getBoundingClientRect();
+      range.setStart(node, end);
+      const trailing = range.getBoundingClientRect();
+      const ax = leading.left + leading.width / 2, ay = leading.top + leading.height / 2;
+      const bx = trailing.left + trailing.width / 2, by = trailing.top + trailing.height / 2;
+      if (ax !== bx || ay !== by) {
+        const secondHalf = (x - (ax + bx) / 2) * (bx - ax) + (y - (ay + by) / 2) * (by - ay) >= 0;
+        return { node, offset: secondHalf ? end : start };
+      }
+    }
+    start = end;
+  }
+  return { node, offset: boundary(offset, 1) };
+}
+
 /** PDF 标注控制器：坐标换算、rects 增量渲染、per-page 手写（继承公共基类） */
 export class AnnotationController extends BaseAnnotationController {
   reader: ReaderView;
@@ -145,6 +205,8 @@ export class AnnotationController extends BaseAnnotationController {
   private unsubscribeRegionMasks: (() => void) | undefined;
   private regionMaskCardsRevision = -1;
   private textMarkDrag: TextMarkDrag | null = null;
+  private regionMaskEditor?: RegionMaskEditor;
+  private suppressRegionMaskClick = false;
 
   // 手写批注（仅平板）：每页一个 PenController
   private penControllers = new Map<number, PenController>();
@@ -166,6 +228,9 @@ export class AnnotationController extends BaseAnnotationController {
     this.attach();
     this.bindLasso();
     this.getScrollContainer().addEventListener("click", this.onHighlightLayerClick);
+    this.getScrollContainer().addEventListener("dblclick", this.onHighlightLayerClick);
+    this.getScrollContainer().addEventListener("pointerdown", this.resetRegionMaskClick, true);
+    this.getScrollContainer().addEventListener("click", this.onRegionMaskClickCapture, true);
     this.unsubscribeRegionMasks = plugin.store.subscribe?.(() => this.refreshRegionMasks());
     window.addEventListener("resize", this.onInkViewportResize);
   }
@@ -226,7 +291,7 @@ export class AnnotationController extends BaseAnnotationController {
     const source=(ann as LinkedPageAnnotation).referenceSource;
     if(source){ev.stopPropagation();if(this.handleRecallClick(ann,ev))return;void(async()=>{const file=this.plugin.app.vault.getAbstractFileByPath(source.docPath);if(!(file instanceof TFile))throw new Error("源文档已不存在");const reader=await this.plugin.openDocument(file);await (reader as any).selectDocumentNotebook?.(source.notebookId);reader.flashAnnotation(source.anchorAnnId);})().catch(error=>new Notice(String(error)));return;}
     const stored = this.cache.find(item => item.id === ann.id) ?? ann;
-    if (this.resizingRegion?.annId === stored.id || this.reselectingRegion) { ev.stopPropagation(); return; }
+    if (this.resizingRegion?.annId === stored.id || this.regionMaskEditor?.annId === stored.id || this.reselectingRegion) { ev.stopPropagation(); return; }
     const previous = this.popEl;
     super.onAnnClick(stored,ev,options);
     if (this.popEl && this.popEl !== previous && this.hasExtendSource(stored.id)) {
@@ -259,6 +324,9 @@ export class AnnotationController extends BaseAnnotationController {
     this.unsubscribeRegionMasks?.();
     this.getScrollContainer().removeEventListener("pointerdown", this.onLassoPointerDown);
     this.getScrollContainer().removeEventListener("click", this.onHighlightLayerClick);
+    this.getScrollContainer().removeEventListener("dblclick", this.onHighlightLayerClick);
+    this.getScrollContainer().removeEventListener("pointerdown", this.resetRegionMaskClick, true);
+    this.getScrollContainer().removeEventListener("click", this.onRegionMaskClickCapture, true);
     window.removeEventListener("resize", this.onInkViewportResize);
     await super.destroy();
     for (const page of this.inkRasters.keys()) this.releaseInkRaster(page);
@@ -267,7 +335,8 @@ export class AnnotationController extends BaseAnnotationController {
 
   /** 页面回收时同时清掉覆盖层引用，保留 sidecar 中的批注。 */
   releasePage(pageNum: number): void {
-    if (this.resizingRegion?.page === pageNum || (this.lassoActive && this.lassoStart.page === pageNum)) this.cancelRegionGesture();
+    if (this.resizingRegion?.page === pageNum || this.regionMaskEditor?.page === pageNum ||
+        (this.lassoActive && this.lassoStart.page === pageNum)) this.cancelRegionGesture();
     const pen = this.penControllers.get(pageNum);
     pen?.destroy();
     this.penControllers.delete(pageNum);
@@ -325,7 +394,26 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   // ===== 选区 → PDF 坐标矩形 =====
+  protected refineSelectionRange(range: Range, drag?: { start: { x: number; y: number }; end: { x: number; y: number } }): Range {
+    const selection = window.getSelection();
+    const forward = selection?.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
+    const start = drag && (forward ? drag.start : drag.end), end = drag && (forward ? drag.end : drag.start);
+    const refine = (node: Node, offset: number, step: number, point?: { x: number; y: number }) => {
+      if (!(node instanceof Text)) return offset;
+      if (point) return textCaretAtCharacterMidline({ node, offset }, point.x, point.y).offset;
+      return isWholeCharacterBoundary(node.data, offset) ? offset : offset + step;
+    };
+    const first = refine(range.startContainer, range.startOffset, -1, start);
+    const last = refine(range.endContainer, range.endOffset, 1, end);
+    if (first === range.startOffset && last === range.endOffset) return range;
+    const refined = range.cloneRange();
+    refined.setStart(range.startContainer, first);
+    refined.setEnd(range.endContainer, last);
+    return refined;
+  }
+
   protected resolveSelection(range: Range): SelTarget | null {
+    range = this.refineSelectionRange(range);
     const scroll = this.getScrollContainer();
     if (range.collapsed || !scroll.contains(range.startContainer) || !scroll.contains(range.endContainer)) return null;
     const pdfGeometry: PdfPageGeometry[] = [];
@@ -470,7 +558,8 @@ export class AnnotationController extends BaseAnnotationController {
     let bestArea = Infinity;
     const context = this.selectionContext(target.pageNum, text);
     for (const parent of this.cache) {
-      if (parent.type !== "highlight" || parent.overlay || this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
+      if ((parent.type !== "highlight" && !this.isEditingCloze(parent)) || parent.overlay ||
+          this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
       const displayed = this.mapAnnotationForDisplay(parent);
       const parts = annotationGeometry(displayed);
       if (!pdfGeometry.every(part => parts.some(outer => outer.page === part.page))) continue;
@@ -480,7 +569,9 @@ export class AnnotationController extends BaseAnnotationController {
       const covered = textBoxArea(selected.flatMap(box => boxes.flatMap(outer => textBoxIntersection(box, outer))));
       if (covered / area < 0.85) continue;
       const indices: number[] = [];
-      for (let index = parent.text.indexOf(needle); index >= 0; index = parent.text.indexOf(needle, index + 1)) indices.push(index);
+      for (let index = parent.text.indexOf(needle); index >= 0; index = parent.text.indexOf(needle, index + 1)) {
+        if (isWholeCharacterBoundary(parent.text, index) && isWholeCharacterBoundary(parent.text, index + needle.length)) indices.push(index);
+      }
       if (!indices.length) continue;
       const offset = indices.length === 1 ? indices[0] : this.matchRepeatedCloze(parent.text, needle, indices, boxes, selected, context);
       const anchor = { ...parent, page: target.pageNum, rects: target.rects, pdfGeometry, pdfCoordinateSpace: target.pdfCoordinateSpace };
@@ -490,6 +581,92 @@ export class AnnotationController extends BaseAnnotationController {
         rects: anchor.rects, pdfGeometry: anchor.pdfGeometry, pdfReferencePages: anchor.pdfReferencePages } };
     }
     return best;
+  }
+
+  private clozeTextProjection(ann: Annotation): ((start: number, end: number) => Range[]) | undefined {
+    const displayed = this.mapAnnotationForDisplay(ann);
+    const parts = annotationGeometry(displayed);
+    const segments: { node: Text; from: number; start: number; end: number }[] = [];
+    let text = "";
+    for (const { page, rects } of parts) {
+      const rec = this.reader.getPageRecord(page);
+      if (!rec?.viewport || rec.renderedScale !== this.reader.getScale()) return;
+      const canvas = rec.canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rec.canvas.clientWidth, scaleY = canvas.height / rec.canvas.clientHeight;
+      const boxes = this.projectTextBoxes([{ page, rects }], displayed.pdfCoordinateSpace).map(box => ({
+        left: canvas.left + box.left * scaleX, top: canvas.top + box.top * scaleY,
+        right: canvas.left + (box.left + box.width) * scaleX, bottom: canvas.top + (box.top + box.height) * scaleY,
+      }));
+      const walker = document.createTreeWalker(rec.textLayer, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        range.selectNodeContents(node);
+        const bounds = range.getBoundingClientRect();
+        const near = boxes.filter(box => box.left < bounds.right && bounds.left < box.right &&
+          box.top < bounds.bottom && bounds.top < box.bottom);
+        if (!near.length) continue;
+        let from = -1, to = 0;
+        for (let index = 0; index < node.length;) {
+          const end = index + (node.data.codePointAt(index)! > 0xffff ? 2 : 1);
+          range.setStart(node, index);
+          range.setEnd(node, end);
+          const box = range.getBoundingClientRect();
+          const x = box.left + box.width / 2, y = box.top + box.height / 2;
+          if (box.width > 0 && box.height > 0 && near.some(parent =>
+            x >= parent.left && x <= parent.right && y >= parent.top && y <= parent.bottom)) {
+            if (from < 0) from = index;
+            to = end;
+          }
+          index = end;
+        }
+        if (from < 0) continue;
+        const start = text.length;
+        text += node.data.slice(from, to);
+        segments.push({ node, from, start, end: text.length });
+      }
+    }
+    const aligned = alignClozeText(text, ann.text);
+    if (!aligned) return;
+    return (start, end) => {
+      let first = start, last = end - 1;
+      while (first <= last && aligned.toDom[first] === undefined) first++;
+      while (last >= first && aligned.toDom[last] === undefined) last--;
+      if (first > last) return [];
+      const left = aligned.toDom[first], right = aligned.toDom[last] + 1;
+      return segments.flatMap(segment => {
+        const from = Math.max(left, segment.start), to = Math.min(right, segment.end);
+        if (from >= to || !segment.node.isConnected) return [];
+        const range = document.createRange();
+        range.setStart(segment.node, segment.from + from - segment.start);
+        range.setEnd(segment.node, segment.from + to - segment.start);
+        return [range];
+      });
+    };
+  }
+
+  protected beginClozeRangeEdit(ann: Annotation, selectId?: string): void {
+    const stored = this.editableSelectionAnnotation(ann.id);
+    if (!stored || !["highlight", "underline", "strike", "note"].includes(stored.type)) return;
+    const project = this.clozeTextProjection(stored);
+    if (!project) { new Notice("原文未能精确定位，无法调整挖空。"); return; }
+    this.mountClozeRangeEdit(stored, project, id => [...this.getScrollContainer()
+      .querySelectorAll<HTMLElement>(".ms-ann-cloze-sub")].filter(mark => mark.dataset.clozeId === id), selectId);
+  }
+
+  protected projectNestedClozeRange(ann: Annotation, start: number, end: number): Partial<NonNullable<Annotation["clozeSpans"]>[number]> | null {
+    const ranges = this.clozeTextProjection(ann)?.(start, end) ?? [];
+    const parts = new Map<number, PdfRect[]>();
+    for (const range of ranges) {
+      const target = this.resolveSelection(range);
+      if (target?.kind !== "pdf") continue;
+      for (const part of target.pdfGeometry ?? []) parts.set(part.page, [...(parts.get(part.page) ?? []), ...part.rects]);
+    }
+    const pdfGeometry = [...parts].map(([page, rects]) => ({ page, rects: uniquePdfRects(rects) }));
+    if (!pdfGeometry.length) return null;
+    const [{ page, rects }] = pdfGeometry;
+    const anchor = { ...ann, page, rects, pdfGeometry, pdfCoordinateSpace: "pdf" as const };
+    this.prepareAnnotation(anchor);
+    return { page, rects, pdfGeometry, pdfReferencePages: anchor.pdfReferencePages };
   }
 
   private matchRepeatedCloze(text: string, needle: string, indices: number[], parent: TextBox[], selected: TextBox[],
@@ -1072,43 +1249,108 @@ export class AnnotationController extends BaseAnnotationController {
     if (!best) return false;
     const parent = this.cache.find(ann => ann.id === best.annId);
     if (!parent) return false;
+    this.addRegionMask(parent, page, best.bounds);
+    return true;
+  }
+
+  private addRegionMask(parent: Annotation, page: number, bounds: Omit<ImageOcclusion, "id">): string | undefined {
     const store = this.plugin.store;
     try {
       const card = (parent.cardId ? store.getCard(parent.cardId) : undefined) ??
         this.makeCard(parent, "excerpt", true, true, undefined, true)?.card;
-      if (card) this.editRegionMask(page, card.id, { id: uid("mask"), ...best.bounds }, card.occlusions?.length ?? 0, true);
+      const id = uid("mask");
+      if (card) {
+        this.editRegionMask(page, card.id, { id, ...bounds }, card.occlusions?.length ?? 0, true);
+        return id;
+      }
     } catch (error) {
       new Notice(String(error));
     }
-    return true;
   }
 
-  private editRegionMask(page: number, cardId: string, mask: ImageOcclusion, index: number, add: boolean): void {
-    const saved = structuredClone(mask);
-    const signature = JSON.stringify(regionMaskFields(saved));
-    const apply = (insert: boolean) => {
+  private editRegionMask(page: number, cardId: string, mask: ImageOcclusion, index: number, add: boolean,
+    replacement?: ImageOcclusion, owner?: Annotation, label?: string): void {
+    const before = add ? undefined : structuredClone(mask);
+    const after = replacement ? structuredClone(replacement) : add ? structuredClone(mask) : undefined;
+    const signature = (value: ImageOcclusion | undefined) => value && JSON.stringify(regionMaskFields(value));
+    if (signature(before) === signature(after)) return;
+    const apply = (redo: boolean) => {
       const store = this.plugin.store;
       const card = store.getCard(cardId);
-      if (!card) return false;
+      if (!card || (owner && this.editableSelectionAnnotation(owner.id)?.cardId !== cardId)) return false;
       const masks = [...(card.occlusions ?? [])];
-      const currentIndex = masks.findIndex(item => item.id === saved.id);
-      if (insert) {
-        if (currentIndex !== -1) return false;
-        masks.splice(index, 0, saved);
-      } else {
-        // 保留外部编辑器对同一遮盖的修改。
-        if (currentIndex === -1 || JSON.stringify(regionMaskFields(masks[currentIndex])) !== signature) return false;
-        masks.splice(currentIndex, 1);
-      }
+      const currentIndex = masks.findIndex(item => item.id === mask.id);
+      const expected = redo ? before : after, next = redo ? after : before;
+      // 只替换当前遮盖，保留外部编辑器对其他遮盖的修改。
+      if (signature(masks[currentIndex]) !== signature(expected)) return false;
+      masks.splice(currentIndex < 0 ? index : currentIndex, currentIndex < 0 ? 0 : 1, ...(next ? [structuredClone(next)] : []));
       store.applyLinkedSilentMutation(() => store.updateCard(cardId, { occlusions: masks }));
       this.renderPage(page);
       this.plugin.refreshSidebar();
       this.plugin.refreshMindmap();
       return true;
     };
-    if (!apply(add)) return;
-    this.recordDocumentEdit(add ? "添加图片遮盖" : "删除图片遮盖", async redo => { apply(redo === add); });
-    new Notice(add ? "已为区域摘录添加图片遮盖" : "已删除图片遮盖，可撤销");
+    if (!apply(true)) return;
+    this.recordDocumentEdit(label ?? (add ? "添加图片遮盖" : "删除图片遮盖"), async redo => {
+      if (replacement) this.cancelSelectionEdit();
+      if (!apply(redo)) throw new Error("遮盖已在其他位置修改，无法重放编辑。");
+    });
+    if (!replacement) new Notice(add ? "已为区域摘录添加图片遮盖" : "已删除图片遮盖，可撤销");
+  }
+
+  private resetRegionMaskClick = (): void => { this.suppressRegionMaskClick = false; };
+
+  private onRegionMaskClickCapture = (event: MouseEvent): void => {
+    if (!this.suppressRegionMaskClick || event.detail === 0) return;
+    this.resetRegionMaskClick();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
+  private bindRegionMaskDrag(handle: HTMLElement, region: () => HTMLElement | undefined, read: () => ImageOcclusion | undefined,
+    paint: (draft: ImageOcclusion) => void, submit: (start: ImageOcclusion, draft: ImageOcclusion) => void,
+    direction = "", select?: () => void): void {
+    let drag: { id: number; x: number; y: number; width: number; height: number; start: ImageOcclusion; moved: boolean } | undefined;
+    handle.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.isPrimary === false || drag || !this.canPassTextMarks()) return;
+      const start = read(), bounds = region()?.getBoundingClientRect();
+      if (!start || !bounds?.width || !bounds.height) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select?.();
+      if (direction) handle.focus({ preventScroll: true });
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        width: bounds.width, height: bounds.height, start: structuredClone(start), moved: false };
+    });
+    const move = (event: PointerEvent): ImageOcclusion | undefined => {
+      if (drag?.id !== event.pointerId || !this.canPassTextMarks()) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < (direction ? 1 : TEXT_MARK_DRAG_PX)) return;
+      drag.moved = true;
+      const draft = moveRegionMask(drag.start, dx / drag.width, dy / drag.height, direction);
+      paint(draft);
+      return draft;
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", event => {
+      if (drag?.id !== event.pointerId) return;
+      const { start } = drag;
+      const draft = move(event);
+      const moved = drag.moved;
+      drag = undefined;
+      if (!moved) return;
+      this.suppressRegionMaskClick = true;
+      paint(start);
+      if (draft && handle.isConnected) submit(start, draft);
+    });
+    const cancel = (event: PointerEvent) => {
+      if (drag?.id !== event.pointerId) return;
+      paint(drag.start);
+      drag = undefined;
+    };
+    handle.addEventListener("pointercancel", cancel);
+    handle.addEventListener("lostpointercapture", cancel);
   }
 
   private appendRegionMasks(region: HTMLElement, ann: Annotation, page: number, card: Card): void {
@@ -1117,12 +1359,12 @@ export class AnnotationController extends BaseAnnotationController {
       const label = "删除图片遮盖" + (mask.label ? `：${mask.label}` : "");
       const shape = el(editable ? "button" : "span", { class: "ms-region-occlusion", "data-mask-id": mask.id });
       Object.assign(shape.style, {
-        position: "absolute", left: `${mask.x * 100}%`, top: `${mask.y * 100}%`,
-        width: `${mask.width * 100}%`, height: `${mask.height * 100}%`,
-        background: "rgba(23,32,51,0.72)", border: "1.5px solid #ffd166", borderRadius: "2px",
+        position: "absolute", background: OCCLUSION_EDIT_FILL, border: OCCLUSION_EDIT_BORDER, borderRadius: "2px",
         boxSizing: "border-box", minWidth: "0", minHeight: "0", padding: "0", margin: "0",
-        boxShadow: "none", pointerEvents: editable ? "auto" : "none", cursor: editable ? "pointer" : "",
+        boxShadow: "none", pointerEvents: editable ? "auto" : "none", cursor: editable ? "grab" : "",
+        touchAction: editable ? "none" : "", userSelect: "none", WebkitUserSelect: "none",
       });
+      positionRegionMask(shape, mask);
       if (mask.points) {
         const points = mask.points.map(point => `${(point.x - mask.x) / mask.width * 100}% ${(point.y - mask.y) / mask.height * 100}%`);
         shape.style.clipPath = `polygon(${points.join(",")})`;
@@ -1131,12 +1373,26 @@ export class AnnotationController extends BaseAnnotationController {
         shape.type = "button";
         shape.title = label;
         shape.setAttribute("aria-label", label);
+        const current = () => {
+          const owner = this.editableSelectionAnnotation(ann.id);
+          return owner?.cardId === card.id && this.isAnnotationVisible(owner) ? owner : undefined;
+        };
+        const read = () => current() && this.plugin.store.getCard(card.id)?.occlusions?.find(item => item.id === mask.id);
+        this.bindRegionMaskDrag(shape, () => region, read, draft => {
+          positionRegionMask(shape, draft);
+          if (this.regionMaskEditor?.annId === ann.id) this.regionMaskEditor.preview(draft);
+        }, (start, draft) => {
+          const owner = current();
+          if (owner) this.editRegionMask(page, card.id, start, 0, false, draft, owner, "调整图片遮盖位置");
+        },
+        "", () => { if (this.regionMaskEditor?.annId === ann.id) this.regionMaskEditor.select(mask.id); });
+        shape.addEventListener("dragstart", event => { event.preventDefault(); event.stopPropagation(); });
         shape.addEventListener("click", event => {
-          if (region.classList.contains("is-occluded") && region.closest(".ms-recall")) return;
+          if (this.isRecallActive()) return;
           event.stopPropagation();
           if (this.isLassoMode()) return;
-          const current = this.cache.find(item => item.id === ann.id);
-          if (!current || current.cardId !== card.id || this.isNotebookReference(current) || !this.isAnnotationVisible(current)) return;
+          if (this.regionMaskEditor?.annId === ann.id) { this.regionMaskEditor.select(mask.id); return; }
+          if (!current()) return;
           const liveMasks = this.plugin.store.getCard(card.id)?.occlusions ?? [];
           const index = liveMasks.findIndex(item => item.id === mask.id);
           if (index === -1) return;
@@ -1149,6 +1405,171 @@ export class AnnotationController extends BaseAnnotationController {
       }
       region.append(shape);
     }
+  }
+
+  protected beginRegionOcclusionEdit(ann: Annotation, page: number): void {
+    const owner = this.editableSelectionAnnotation(ann.id);
+    const shown = owner && this.mapAnnotationForDisplay(owner);
+    const first = shown && annotationGeometry(shown).find(part => part.rects.length);
+    const rec = first && this.reader.getPageRecord(first.page);
+    if (!owner || !first || !rec || this.isRecallActive()) return;
+    page = first.page;
+    const region = () => this.elMap.get(this.pageKey(owner.id, page))?.els
+      .find(node => node.matches(".ms-ann-region") && node.isConnected);
+    if (!region()) return;
+    this.prepareSelectionEdit();
+    const frame = el("div", { "data-region-occlusion-edit": owner.id, role: "group", "aria-label": "调整区域内图片遮盖" });
+    const controls = el("div");
+    const selectionFrames = el("div");
+    Object.assign(frame.style, { position: "absolute", pointerEvents: "none" });
+    Object.assign(controls.style, {
+      position: "absolute", right: "0", display: "flex", gap: "4px", padding: "3px",
+      whiteSpace: "nowrap", pointerEvents: "auto", zIndex: "3", borderRadius: "6px",
+      background: "var(--background-primary, #fff)", boxShadow: "0 1px 6px #0003",
+    });
+    frame.append(selectionFrames, controls);
+    rec.handlesLayer.append(frame);
+    const button = (text: string, action: () => void) => {
+      const control = el("button", { type: "button", text, class: "ms-btn" }) as HTMLButtonElement;
+      control.addEventListener("click", action);
+      controls.append(control);
+      return control;
+    };
+    const close = () => this.cancelSelectionEdit();
+    let selected: string | undefined;
+    let draw: HTMLElement | undefined;
+    const frames = new Map<string, HTMLElement>();
+    const select = (id: string) => {
+      selected = id;
+      for (const [maskId, box] of frames) box.style.borderStyle = maskId === id ? "solid" : "dashed";
+      remove.disabled = !frames.has(id);
+    };
+    const card = () => owner.cardId ? this.plugin.store.getCard(owner.cardId) : undefined;
+    const remove = button("删除选中遮盖", () => {
+      const live = card(), index = live?.occlusions?.findIndex(item => item.id === selected) ?? -1;
+      if (live && index >= 0) this.editRegionMask(page, live.id, live.occlusions![index], index, false);
+    });
+    const startDraw = button("框内新增遮盖", () => {
+      if (draw) { draw.remove(); draw = undefined; startDraw.setAttribute("aria-pressed", "false"); return; }
+      const surface = el("div", { "data-region-mask-create": "" });
+      Object.assign(surface.style, { position: "absolute", inset: "0", pointerEvents: "auto", cursor: "crosshair",
+        touchAction: "none", background: "rgba(255, 213, 79, 0.08)", zIndex: "2" });
+      const preview = el("div");
+      Object.assign(preview.style, { position: "absolute", pointerEvents: "none", background: OCCLUSION_EDIT_FILL,
+        border: OCCLUSION_EDIT_BORDER, boxSizing: "border-box" });
+      let origin: { id: number; x: number; y: number } | undefined;
+      const point = (event: PointerEvent) => {
+        const rect = surface.getBoundingClientRect();
+        return { x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+          y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) };
+      };
+      const bounds = (event: PointerEvent) => {
+        const start = origin!, end = point(event);
+        return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+          width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+      };
+      surface.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || event.isPrimary === false || origin) return;
+        event.preventDefault();
+        origin = { id: event.pointerId, ...point(event) };
+        surface.setPointerCapture(event.pointerId);
+        positionRegionMask(preview, { id: "", ...bounds(event) });
+        surface.append(preview);
+      });
+      surface.addEventListener("pointermove", event => {
+        if (origin?.id === event.pointerId) positionRegionMask(preview, { id: "", ...bounds(event) });
+      });
+      surface.addEventListener("pointerup", event => {
+        if (origin?.id !== event.pointerId) return;
+        const box = bounds(event);
+        origin = undefined;
+        preview.remove();
+        if (box.width < 0.01 || box.height < 0.01) return;
+        this.suppressRegionMaskClick = true;
+        surface.remove();
+        draw = undefined;
+        startDraw.setAttribute("aria-pressed", "false");
+        const id = this.addRegionMask(owner, page, box);
+        if (id) select(id);
+      });
+      const cancel = (event: PointerEvent) => {
+        if (origin?.id === event.pointerId) { origin = undefined; preview.remove(); }
+      };
+      surface.addEventListener("pointercancel", cancel);
+      surface.addEventListener("lostpointercapture", cancel);
+      draw = surface;
+      startDraw.setAttribute("aria-pressed", "true");
+      frame.append(surface);
+    });
+    startDraw.setAttribute("aria-pressed", "false");
+    button("完成", close);
+    let fingerprint = "";
+    const refresh = () => {
+      const parent = region();
+      if (!parent || !frame.isConnected || this.editableSelectionAnnotation(owner.id) !== owner) { close(); return; }
+      const live = card();
+      const masks = live ? validOcclusions(live) : [];
+      const next = JSON.stringify([parent.style.left, parent.style.top, parent.style.width, parent.style.height, masks.map(regionMaskFields)]);
+      if (fingerprint === next) return;
+      fingerprint = next;
+      Object.assign(frame.style, { left: parent.style.left, top: parent.style.top, width: parent.style.width, height: parent.style.height });
+      const below = rec.handlesLayer.clientHeight - parent.offsetTop - parent.offsetHeight > 42 || parent.offsetTop < 42;
+      controls.style.top = below ? "calc(100% + 8px)" : "";
+      controls.style.bottom = below ? "" : "calc(100% + 8px)";
+      const focus = document.activeElement instanceof HTMLElement && selectionFrames.contains(document.activeElement)
+        ? document.activeElement.dataset : undefined;
+      selectionFrames.replaceChildren();
+      frames.clear();
+      for (const mask of masks) {
+        const box = el("div", { "data-occlusion-mask-frame": mask.id });
+        Object.assign(box.style, { position: "absolute", boxSizing: "border-box", border: "1.5px dashed #d97706" });
+        positionRegionMask(box, mask);
+        frames.set(mask.id, box);
+        selectionFrames.append(box);
+        const read = () => card()?.occlusions?.find(item => item.id === mask.id);
+        const submit = (start: ImageOcclusion, draft: ImageOcclusion) => {
+          if (live) this.editRegionMask(page, live.id, start, 0, false, draft, owner, "调整图片遮盖大小");
+        };
+        const paint = (draft: ImageOcclusion) => {
+          positionRegionMask(box, draft);
+          const shape = [...(region()?.querySelectorAll<HTMLElement>(".ms-region-occlusion") ?? [])]
+            .find(node => node.dataset.maskId === mask.id);
+          if (shape) positionRegionMask(shape, draft);
+        };
+        for (const [direction, x, y, label] of regionHandles) {
+          const handle = el("button", { type: "button", "data-occlusion-resize-handle": direction,
+            "data-occlusion-mask-id": mask.id, "aria-label": `调整遮盖${label}，可用方向键` });
+          Object.assign(handle.style, {
+            position: "absolute", left: `${x}%`, top: `${y}%`, width: "11px", height: "11px",
+            minWidth: "0", minHeight: "0", margin: "0", padding: "0", border: "2px solid #fff",
+            background: "#d97706", borderRadius: "50%", transform: "translate(-50%,-50%)",
+            pointerEvents: "auto", touchAction: "none", userSelect: "none", WebkitUserSelect: "none", cursor: `${direction}-resize`,
+          });
+          handle.addEventListener("focus", () => select(mask.id));
+          this.bindRegionMaskDrag(handle, region, read, paint, submit, direction, () => select(mask.id));
+          handle.addEventListener("keydown", event => {
+            const step = event.shiftKey ? 10 : 1;
+            const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+            const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+            const start = read(), bounds = region()?.getBoundingClientRect();
+            if ((!dx && !dy) || !start || !bounds?.width || !bounds.height) return;
+            event.preventDefault();
+            event.stopPropagation();
+            submit(start, moveRegionMask(start, dx / bounds.width, dy / bounds.height, direction));
+          });
+          box.append(handle);
+          if (focus?.occlusionMaskId === mask.id && focus.occlusionResizeHandle === direction) handle.focus({ preventScroll: true });
+        }
+      }
+      select(selected && frames.has(selected) ? selected : frames.keys().next().value ?? "");
+    };
+    this.regionMaskEditor = { annId: owner.id, page, refresh, select,
+      preview: mask => { const box = frames.get(mask.id); if (box) positionRegionMask(box, mask); } };
+    this.watchPrecisionEdit(target => frame.contains(target) || !!region()?.contains(target), () => {
+      this.regionMaskEditor = undefined;
+      frame.remove();
+    });
+    refresh();
   }
 
   private regionMaskSignature(cardId: string): string {
@@ -1391,6 +1812,11 @@ export class AnnotationController extends BaseAnnotationController {
       for (const page of this.inkRasters.keys()) this.syncInkRaster(page);
     }
     super.syncOcclusionElements();
+    for (const shape of this.getScrollContainer().querySelectorAll<HTMLElement>(".ms-region-occlusion")) {
+      const covered = recall && !!shape.closest(".ms-ann-region.is-occluded:not(.is-revealed)");
+      shape.style.background = covered ? "#172033" : OCCLUSION_EDIT_FILL;
+      shape.style.pointerEvents = recall || !(shape instanceof HTMLButtonElement) ? "none" : "auto";
+    }
   }
 
   renderPage(pageNum: number): void {
@@ -1425,6 +1851,7 @@ export class AnnotationController extends BaseAnnotationController {
       this.renderOnPage(a, pageNum, annotationGeometry(a).find((geometry) => geometry.page === pageNum)?.rects ?? []);
     }
     this.syncOcclusionElements();this.refreshAssistiveExcerpt();this.renderTitleLinks();this.renderMarginNotes(pageNum);
+    if (this.regionMaskEditor?.page === pageNum) this.regionMaskEditor.refresh();
   }
 
   protected renderOne(ann: Annotation): void {
@@ -1453,7 +1880,7 @@ export class AnnotationController extends BaseAnnotationController {
       const range = point ? undefined : document.caretRangeFromPoint?.(x, y);
       const node = point?.offsetNode ?? range?.startContainer;
       const offset = point?.offset ?? range?.startOffset;
-      if (node && offset !== undefined && record.textLayer.contains(node)) return { node, offset };
+      if (node && offset !== undefined && record.textLayer.contains(node)) return textCaretAtCharacterMidline({ node, offset }, x, y);
     } finally {
       for (const { mark, pointerEvents } of marks) mark.style.pointerEvents = pointerEvents;
     }
@@ -1505,9 +1932,10 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   private onHighlightLayerClick = (event: MouseEvent): void => {
+    const doubleClick = event.type === "dblclick";
     if (event.defaultPrevented || !this.canPassTextMarks() ||
         !this.getScrollContainer().closest('.ms-study-workspace[data-reader-tool="text"]') ||
-        this.wasRecentSelectionDrag(event) || window.getSelection()?.toString().trim()) return;
+        this.wasRecentSelectionDrag(event) || (!doubleClick && window.getSelection()?.toString().trim())) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest(".ms-ann,.ms-ann-pop,.ms-extend-layer,.ms-overlay-handles-layer,a,button,input,select,textarea,[contenteditable]")) return;
     const page = Number(target.closest<HTMLElement>(".ms-page")?.dataset.page);
@@ -1526,7 +1954,8 @@ export class AnnotationController extends BaseAnnotationController {
         return !!box && x >= box.left && x <= box.left + box.width && y >= box.top && y <= box.top + box.height;
       });
       if (hit) {
-        this.onAnnClick(ann, event);
+        if (doubleClick) this.onAnnDoubleClick(ann, event, page);
+        else this.onAnnClick(ann, event);
         return;
       }
     }
@@ -1608,6 +2037,7 @@ export class AnnotationController extends BaseAnnotationController {
           ev.stopPropagation();
           this.onAnnClick(ann, ev);
         });
+        div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event, pageNum));
         div.addEventListener("dragstart", (ev) => {
           ev.dataTransfer?.setData("text/plain", ann.cardId ?? "");
           ev.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
@@ -1656,6 +2086,7 @@ export class AnnotationController extends BaseAnnotationController {
         ev.stopPropagation();
         this.onAnnClick(ann, ev);
       });
+      div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event, pageNum));
       markNote(projected);
       rec.annLayer.append(div);
       made.push(div);
@@ -1677,7 +2108,7 @@ export class AnnotationController extends BaseAnnotationController {
         made.push(mask);
       }
     }
-    if (ann.type === "highlight" && !(ann as LinkedPageAnnotation).referenceSource) {
+    if (ann.clozeSpans?.length && !(ann as LinkedPageAnnotation).referenceSource) {
       for (const span of ann.clozeSpans ?? []) {
         if (!span.id || span.page === undefined) continue;
         const anchor = this.mapAnnotationForDisplay({ ...ann, page: span.page, rects: span.rects ?? [],

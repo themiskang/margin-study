@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖卡片图片、Store 和学习库保存反馈。
- * [OUTPUT]: 提供图片遮挡题编辑器。
- * [POS]: 以图片相对坐标编辑遮挡，并将修改交给 Store。
+ * [OUTPUT]: 提供图片遮挡题编辑器与浅色遮盖样式。
+ * [POS]: PDF 和卡片编辑器共用遮盖颜色。卡片编辑器用归一化坐标保存遮盖。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -16,6 +16,8 @@ import { cardImages, imageUrl } from "./content";
 type Tool = "rectangle" | "free" | "adjust";
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 const uid = () => `mask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export const OCCLUSION_EDIT_FILL = "rgba(255, 213, 79, 0.24)";
+export const OCCLUSION_EDIT_BORDER = "1.5px solid rgba(217, 119, 6, 0.8)";
 
 /** Edit image masks in normalized source-image coordinates so geometry survives display resizing. */
 export function openOcclusionEditor(plugin: MarginStudyPlugin, card: Card, onChanged?: () => void): void {
@@ -50,7 +52,7 @@ export function openOcclusionEditor(plugin: MarginStudyPlugin, card: Card, onCha
     remove.textContent=masks.length?`删除图片遮挡 ${selected+1}`:"删除选中遮挡";
     const buttons=[...tools.querySelectorAll("button")]; buttons.forEach((b,i)=>b.classList.toggle("primary",toolButtons[i][0]===tool));
     masks.forEach((m,i)=>{
-      const shape=el("div",{title:m.label||`遮挡 ${i+1}`,style:`position:absolute;left:${m.x*100}%;top:${m.y*100}%;width:${m.width*100}%;height:${m.height*100}%;background:#172033eF;border:2px solid ${i===selected?"#ffd166":"#8fa4c8"};box-sizing:border-box;cursor:${tool==="adjust"?"move":"crosshair"};pointer-events:${tool==="adjust"?"auto":"none"};`});
+      const shape=el("div",{title:m.label||`遮挡 ${i+1}`,style:`position:absolute;left:${m.x*100}%;top:${m.y*100}%;width:${m.width*100}%;height:${m.height*100}%;background:${OCCLUSION_EDIT_FILL};border:${OCCLUSION_EDIT_BORDER};outline:${i===selected&&tool==="adjust"?"1px solid #ffd166":"none"};box-sizing:border-box;cursor:${tool==="adjust"?"move":"crosshair"};pointer-events:${tool==="adjust"?"auto":"none"};`});
       if(m.points?.length) shape.style.clipPath=`polygon(${m.points.map(p=>`${((p.x-m.x)/m.width)*100}% ${((p.y-m.y)/m.height)*100}%`).join(",")})`;
       shape.addEventListener("pointerdown",e=>{if(tool!=="adjust")return;e.stopPropagation();selected=i;labelInput.value=m.label??"";drag={start:pos(e),current:pos(e),kind:"move",origin:structuredClone(m)};layer.setPointerCapture(e.pointerId);});
       layer.append(shape);
@@ -62,7 +64,7 @@ export function openOcclusionEditor(plugin: MarginStudyPlugin, card: Card, onCha
   };
   layer.addEventListener("pointerdown",e=>{if((e.target as HTMLElement)!==layer||tool==="adjust")return;labelInput.value="";const p=pos(e);drag={start:p,current:p,path:[p],kind:"draw"};layer.setPointerCapture(e.pointerId);});
   layer.addEventListener("pointermove",e=>{if(!drag)return;drag.current=pos(e);const d=drag, m=d.origin;
-    if(d.kind==="draw"){if(tool==="rectangle"){const x=Math.min(d.start.x,d.current.x),y=Math.min(d.start.y,d.current.y);const w=Math.abs(d.current.x-d.start.x),h=Math.abs(d.current.y-d.start.y);let preview=layer.querySelector("[data-preview]") as HTMLElement|null;if(!preview){preview=el("div",{"data-preview":"",style:"position:absolute;background:#172033cc;border:2px dashed #ffd166;pointer-events:none"});layer.append(preview);}Object.assign(preview.style,{left:`${x*100}%`,top:`${y*100}%`,width:`${w*100}%`,height:`${h*100}%`});}else{const last=d.path?.[d.path.length-1];if(!last||Math.hypot(d.current.x-last.x,d.current.y-last.y)>.008)d.path?.push(d.current);let preview=layer.querySelector("[data-preview]") as HTMLElement|null;if(!preview){preview=el("div",{"data-preview":"",style:"position:absolute;inset:0;background:#ffd16622;pointer-events:none"});layer.append(preview);}preview.style.clipPath=`polygon(${(d.path??[]).map(p=>`${p.x*100}% ${p.y*100}%`).join(",")})`;}}
+    if(d.kind==="draw"){if(tool==="rectangle"){const x=Math.min(d.start.x,d.current.x),y=Math.min(d.start.y,d.current.y);const w=Math.abs(d.current.x-d.start.x),h=Math.abs(d.current.y-d.start.y);let preview=layer.querySelector("[data-preview]") as HTMLElement|null;if(!preview){preview=el("div",{"data-preview":"",style:`position:absolute;background:${OCCLUSION_EDIT_FILL};border:${OCCLUSION_EDIT_BORDER};pointer-events:none`});layer.append(preview);}Object.assign(preview.style,{left:`${x*100}%`,top:`${y*100}%`,width:`${w*100}%`,height:`${h*100}%`});}else{const last=d.path?.[d.path.length-1];if(!last||Math.hypot(d.current.x-last.x,d.current.y-last.y)>.008)d.path?.push(d.current);let preview=layer.querySelector("[data-preview]") as HTMLElement|null;if(!preview){preview=el("div",{"data-preview":"",style:`position:absolute;inset:0;background:${OCCLUSION_EDIT_FILL};pointer-events:none`});layer.append(preview);}preview.style.clipPath=`polygon(${(d.path??[]).map(p=>`${p.x*100}% ${p.y*100}%`).join(",")})`;}}
     else if(m){const dx=d.current.x-d.start.x,dy=d.current.y-d.start.y;const next=structuredClone(m);if(d.kind==="move"){next.x=clamp(m.x+dx);next.y=clamp(m.y+dy);next.x=Math.min(next.x,1-next.width);next.y=Math.min(next.y,1-next.height);if(next.points)next.points=next.points.map(p=>({x:clamp(p.x+dx),y:clamp(p.y+dy)}));}else if(d.kind==="vertex"&&next.points&&d.index!==undefined){next.points[d.index]=d.current;const xs=next.points.map(p=>p.x),ys=next.points.map(p=>p.y);next.x=Math.min(...xs);next.y=Math.min(...ys);next.width=Math.max(.01,Math.max(...xs)-next.x);next.height=Math.max(.01,Math.max(...ys)-next.y);}else{next.width=Math.max(.01,Math.min(1-next.x,m.width+dx));next.height=Math.max(.01,Math.min(1-next.y,m.height+dy));}masks[selected]=next;draw();}
   });
   layer.addEventListener("pointerup",e=>{if(!drag)return;const d=drag;drag=null;if(d.kind==="draw"){const b=pos(e);if(tool==="free"){const last=d.path?.[d.path.length-1];if(!last||Math.hypot(b.x-last.x,b.y-last.y)>.008)d.path?.push(b);const pts=d.path??[],xs=pts.map(p=>p.x),ys=pts.map(p=>p.y),x=Math.min(...xs),y=Math.min(...ys),w=Math.max(...xs)-x,h=Math.max(...ys)-y;if(pts.length<3||w<.01||h<.01){draw();return;}masks.push({id:uid(),x,y,width:w,height:h,label:labelInput.value.trim()||undefined,points:pts});}else{const a=d.start,x=Math.min(a.x,b.x),y=Math.min(a.y,b.y),w=Math.abs(b.x-a.x),h=Math.abs(b.y-a.y);if(w<.01||h<.01){draw();return;}masks.push({id:uid(),x,y,width:w,height:h,label:labelInput.value.trim()||undefined});}selected=masks.length-1;labelInput.value=masks[selected].label??"";}else if(masks[selected])masks[selected].label=labelInput.value.trim()||undefined;draw();});
