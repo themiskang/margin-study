@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 171,
-  "source": "Including FB7-06 quiet-menus-side-note-and-custom-pop, scripts/verify.mjs registers 171 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 172,
+  "source": "Including FB7-07 reader-shortcuts-and-wheel-zoom, scripts/verify.mjs registers 172 public automated suites with zero private fixture dependencies."
 }

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影和脑图落位计算。
- * [OUTPUT]: 统一摘录落点、框选状态、可配置标注菜单、侧边批注和双击分发。提供挖空手柄与卡片正文同步。
+ * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影、阅读器输入契约和脑图落位计算。
+ * [OUTPUT]: 统一摘录落点、框选状态、可配置标注菜单、侧边批注和双击分发。提供挖空手柄、选中标注删除与文本选区快捷操作。
  * [POS]: PDF 和 HTML 共用编辑生命周期。标注范围、挖空和卡片内容共用阅读器历史。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -32,6 +32,7 @@ import { cloneStrokes } from "./penGeometry";
 import { measurePenCommit } from "./pen";
 import type { HandwritingMode, InkChange, InkRecord, PenTool } from "./penGeometry";
 import { annotationInkLayer, INK_REFERENCE_OPACITY, inkLayerOpacity, inkLayerState, InkLayerControls, isInkLayerBound, isOrphanInkLayer } from "./inkLayers";
+import { matchReaderShortcut, readerInputBlocked, type ReaderAction } from "./readerInput";
 import { isPointerMicroDrag, isValidSelectionRect, meetsExcerptMinLength } from "./selectionGuard";
 import type { InkLayerState } from "./inkLayers";
 import { annotationNotebook, documentNotebookState, DocumentNotebookControls, notebookMeta, updateNotebookMeta } from "./documentNotebooks";
@@ -839,7 +840,12 @@ export abstract class BaseAnnotationController {
       this.docPath = newPath;
       this.watchAnnotations();
     }) ?? null;
-    this.getScrollContainer().addEventListener("mouseup", this.onMouseUp);
+    const scroll = this.getScrollContainer();
+    if (scroll.ownerDocument?.defaultView) {
+      if (!scroll.hasAttribute("tabindex")) scroll.tabIndex = -1;
+      scroll.ownerDocument.addEventListener("keydown", this.onReaderShortcut);
+    }
+    scroll.addEventListener("mouseup", this.onMouseUp);
     this.getScrollContainer().addEventListener("scroll", this.onInputScroll, { passive: true });
     this.getScrollContainer().addEventListener("wheel", this.onInputScroll, { passive: true });
     this.getScrollContainer().addEventListener("pointerdown", this.onInputPointerDown, true);
@@ -1174,6 +1180,7 @@ export abstract class BaseAnnotationController {
     this.unsubscribeDocumentRename?.(); this.unsubscribeDocumentRename = null;
     this.handwritingSyncListeners.clear();
     this.unsubscribeStore?.(); this.unsubscribeStore = null;
+    this.getScrollContainer().ownerDocument?.removeEventListener("keydown", this.onReaderShortcut);
     this.getScrollContainer().removeEventListener("mouseup", this.onMouseUp);
     this.getScrollContainer().removeEventListener("scroll", this.onInputScroll);
     this.getScrollContainer().removeEventListener("wheel", this.onInputScroll);
@@ -1387,6 +1394,8 @@ export abstract class BaseAnnotationController {
       targetKey: string;
     };
   } | null = null;
+  private selectedAnnId: string | null = null;
+  private selectedAnnElements?: HTMLElement[];
   private activePopSelection: {
     startContainer: Node;
     startOffset: number;
@@ -2075,6 +2084,86 @@ export abstract class BaseAnnotationController {
       paint(current, redo ? afterSpans : beforeSpans);
     });
     new Notice(range.added ? "已在高亮内添加挖空，可撤销" : "已取消该处挖空，可撤销");
+  }
+
+  private onReaderShortcut = (event: KeyboardEvent): void => {
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    const scroll = this.getScrollContainer();
+    if (scroll.contains(target) || this.popEl?.contains(target)) this.handleReaderShortcut(event);
+  };
+
+  handleReaderShortcut(event: KeyboardEvent, useTool?: (tool: "region" | "text") => void): boolean {
+    const action = matchReaderShortcut(event, this.plugin.store.settings.readerShortcuts);
+    if (!action || readerInputBlocked(this.getScrollContainer().ownerDocument, event.target)) return false;
+    if (!this.runReaderAction(action, event.repeat, useTool)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  runReaderAction(action: ReaderAction, checking = false, useTool?: (tool: "region" | "text") => void): boolean {
+    if (this.disposed || this.releasing || !this.docPath || !this.getScrollContainer().isConnected) return false;
+    if (action === "delete" && (this.penMode || !this.selectedAnnotation())) return false;
+    if (checking) return true;
+    if (readerInputBlocked(this.getScrollContainer().ownerDocument)) return false;
+    if (action === "region" || action === "text") {
+      const tool = action === "region" && !this.getRegionMode() ? "region" : "text";
+      if (useTool) useTool(tool);
+      else {
+        this.setBlockSelectionMode(false);
+        this.setHandwritingMode("off");
+        this.setRegionMode(tool === "region");
+      }
+    } else if (action === "delete") {
+      return this.deleteSelectedAnnotation();
+    } else {
+      this.triggerSelectionAnnotation(action);
+    }
+    return true;
+  }
+
+  triggerSelectionAnnotation(type: "highlight" | "underline"): boolean {
+    const scroll = this.getScrollContainer();
+    if (this.disposed || this.releasing || !this.docPath || !scroll.isConnected || this.pointerSelecting ||
+      this.voicePlacing || this.penMode || this.lassoMode || this.assistiveMode === "block" ||
+      this.reselectingTextAnnId || readerInputBlocked(scroll.ownerDocument)) return false;
+    const selection = scroll.ownerDocument.getSelection();
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    const current = range && range.startContainer.isConnected && range.endContainer.isConnected &&
+      scroll.contains(range.commonAncestorContainer);
+    const refined = current ? this.refineSelectionRange(range) : null;
+    const text = refined?.toString() ?? "";
+    const target = refined && text.trim() ? this.resolveSelection(refined) : null;
+    if (!target) {
+      new Notice("请先在当前文档中选择文字");
+      return false;
+    }
+    if (type !== "highlight" || this.lastAutomaticSelection?.target !== JSON.stringify(target) ||
+      this.lastAutomaticSelection.text !== text ||
+      !this.cache.some(ann => ann.id === this.lastAutomaticSelection?.annotationId)) {
+      this.commitAnnotation(target, type, this.color, text, { skipNestedCloze: true, showPopup: false });
+    }
+    this.selectionSession++;
+    selection?.removeAllRanges();
+    this.removePop();
+    return true;
+  }
+
+  private selectedAnnotation(): Annotation | undefined {
+    return this.selectedAnnId ? this.cache.find(ann => ann.id === this.selectedAnnId &&
+      !this.isNotebookReference(ann) && this.isAnnotationVisible(ann)) : undefined;
+  }
+
+  deleteSelectedAnnotation(): boolean {
+    const scroll = this.getScrollContainer();
+    if (this.disposed || this.releasing || this.penMode || readerInputBlocked(scroll.ownerDocument)) return false;
+    const annotation = this.selectedAnnotation();
+    if (!annotation) return false;
+    this.removePop();
+    scroll.focus({ preventScroll: true });
+    this.deleteAnn(annotation, true);
+    return true;
   }
 
   private handleSelection(fromBlock = false): void {
@@ -3964,35 +4053,69 @@ export abstract class BaseAnnotationController {
       linkedCard,
     });
   }
-  private recordRegionLifecycleEdit(label: string, savedAnn: Annotation, savedIndex: number, created: boolean, savedCard?: Card, savedNodes: MindNode[] = []): void {
+  private prepareAnnotationDeletion(removed: Annotation[]): (() => void) | undefined {
+    const { store } = this.plugin;
+    const entries = this.cache.flatMap((annotation, index) => removed.includes(annotation)
+      ? [{ annotation: structuredClone(annotation), index }] : []);
+    if (!entries.length) return;
     const path = this.docPath, revision = this.documentRevision;
-    this.recordDocumentEdit(label, async redo => {
-      if (path !== this.docPath || revision !== this.documentRevision) throw new Error("文档已切换，区域摘录撤销已取消");
-      const shouldExist = created ? redo : !redo;
-      if (shouldExist) {
-        if (!this.cache.some(item => item.id === savedAnn.id)) {
-          const restored = structuredClone(savedAnn);
-          restored.docPath = this.docPath!;
-          this.cache.splice(Math.min(Math.max(0, savedIndex), this.cache.length), 0, restored);
-        }
-        if (savedCard && !this.plugin.store.getCard(savedCard.id)) {
-          this.plugin.store.addCard(structuredClone(savedCard));
-        }
-        for (const node of savedNodes) {
-          if (!this.plugin.store.nodes.some(existing => existing.id === node.id)) {
-            this.plugin.store.addNode(structuredClone(node));
+    const ids = new Set(entries.map(entry => entry.annotation.id));
+    const cardIds = new Set(removed.map(ann => ann.cardId).filter((id): id is string => !!id));
+    const savedCards = store.settings.syncDeleteCardOnSourceRemoval
+      ? structuredClone(store.cards.filter(card => cardIds.has(card.id))) : [];
+    const syncedIds = new Set(savedCards.map(card => card.id));
+    const savedNodes = structuredClone(store.nodes.filter(node => syncedIds.has(node.cardId ?? "")));
+    const savedNodeIds = new Set(savedNodes.map(node => node.id));
+    const savedEdges = structuredClone((store.edges ?? []).filter(edge => savedNodeIds.has(edge.from) || savedNodeIds.has(edge.to)));
+    const anchors = store.cards.flatMap(card => {
+      const anchor = card.docPath === path && card.anchorAnnId && ids.has(card.anchorAnnId) ? card.anchorAnnId : undefined;
+      const sources = (card.sources ?? []).flatMap((source, index) => source.docPath === path && source.anchorAnnId && ids.has(source.anchorAnnId)
+        ? [{ index, anchor: source.anchorAnnId }] : []);
+      return anchor || sources.length ? [{ id: card.id, anchor, sources }] : [];
+    });
+    return () => this.recordDocumentEdit("删除" + this.typeLabel(entries[0].annotation.type), async redo => {
+      if (path !== this.docPath || revision !== this.documentRevision) throw new Error("文档已切换，标注删除撤销已取消");
+      if (this.selectedAnnId && ids.has(this.selectedAnnId)) this.removePop();
+      if (redo) {
+        for (const { annotation } of entries) {
+          const live = this.cache.find(item => item.id === annotation.id);
+          if (!live || annotationContentFingerprint(live) !== annotationContentFingerprint(annotation)) {
+            throw new Error("标注已变更，已取消重做删除");
           }
         }
+        store.applyLinkedSilentMutation(() => {
+          for (const { annotation } of entries) store.removeAnnotationLinks(annotation.docPath, annotation.id);
+          this.removeCardsForAnnotations(savedCards.map(card => ({ cardId: card.id })));
+        });
+        this.cache = this.cache.filter(item => !ids.has(item.id));
       } else {
-        const idx = this.cache.findIndex(item => item.id === savedAnn.id);
-        if (idx >= 0) this.cache.splice(idx, 1);
-        this.plugin.store.removeAnnotationLinks(savedAnn.docPath, savedAnn.id);
-        if (savedCard) {
-          for (const node of [...this.plugin.store.nodes].filter(n => n.cardId === savedCard.id)) {
-            this.plugin.store.removeExcerptFromMindmap(node.id);
+        for (const { annotation, index } of entries) {
+          if (!this.cache.some(item => item.id === annotation.id)) {
+            this.cache.splice(Math.min(index, this.cache.length), 0, structuredClone(annotation));
           }
-          if (this.plugin.store.getCard(savedCard.id)) this.plugin.store.removeCard(savedCard.id);
         }
+        store.applyLinkedSilentMutation(() => {
+          for (const card of savedCards) if (!store.getCard(card.id)) store.addCard(structuredClone(card));
+          for (const node of savedNodes) {
+            if (!store.nodes.some(existing => existing.id === node.id)) store.addNode(structuredClone(node));
+          }
+          const nodeIds = new Set(store.nodes.map(node => node.id));
+          for (const edge of savedEdges) {
+            if (nodeIds.has(edge.from) && nodeIds.has(edge.to) && !store.edges.some(existing =>
+              existing.from === edge.from && existing.to === edge.to)) {
+              store.edges.push(structuredClone(edge));
+            }
+          }
+          for (const link of anchors) {
+            const card = store.getCard(link.id);
+            if (!card) continue;
+            if (link.anchor && card.docPath === path && !card.anchorAnnId) card.anchorAnnId = link.anchor;
+            for (const { index, anchor } of link.sources) {
+              const source = card.sources?.[index];
+              if (source && source.docPath === path && !source.anchorAnnId) source.anchorAnnId = anchor;
+            }
+          }
+        });
       }
       this.persist();
       this.onAnnotationsChanged();
@@ -4183,6 +4306,8 @@ export abstract class BaseAnnotationController {
     }
     pop.append(mk("delete", () => this.deleteAnn(ann)));
     const scroll = this.getScrollContainer();
+    this.selectedAnnId = ann.id;
+    if (ev.target instanceof Node && scroll.contains(ev.target)) scroll.focus({ preventScroll: true });
     const mark = ev.target instanceof Element
       ? ev.target.closest<HTMLElement>(".ms-ann[data-ann-id],.ms-hl[data-ann-id]") : null;
     const point = new DOMRect(ev.clientX, ev.clientY);
@@ -4200,7 +4325,13 @@ export abstract class BaseAnnotationController {
       }
       return point;
     };
-    const layout = () => this.placeAnnotationMenu(pop, anchor(), ann.id);
+    const layout = () => {
+      if (this.selectedAnnId === ann.id && !this.selectedAnnElements?.some(node => node.isConnected)) {
+        this.selectedAnnElements = Array.from(scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`));
+        for (const element of this.selectedAnnElements) element.dataset.annSelected = "true";
+      }
+      this.placeAnnotationMenu(pop, anchor(), ann.id);
+    };
     const direct = Array.from(pop.querySelectorAll("button"));
     if (custom.length && regular) direct.push(this.annotationColorControl(ann, layout));
     const minimal = custom.length === MINIMAL_ANNOTATION_ACTIONS.length &&
@@ -4686,34 +4817,31 @@ export abstract class BaseAnnotationController {
     modal.append(status,text,run,save,cancel);text.focus();if(automatic)void recognize();
   }
 
-  protected deleteAnn(ann: Annotation): void {
+  protected deleteAnn(ann: Annotation, readerHistoryOnly = false): void {
     if(ann.mediaKind || ann.type === "voice" && ann.audioPath){ann.mediaDeleted=true;this.recordMediaEdit(ann,false);this.persist();this.removeAnnotationEl(ann);return;}
-    const regionUndo = ann.type === "region" ? (() => {
-      const idx = this.cache.findIndex(candidate => candidate.id === ann.id);
-      if (idx < 0) return null;
-      const syncCard = this.plugin.store.settings.syncDeleteCardOnSourceRemoval && ann.cardId ? this.plugin.store.getCard(ann.cardId) : undefined;
-      const savedNodes = syncCard ? structuredClone(this.plugin.store.nodes.filter(n => n.cardId === syncCard.id)) : [];
-      return { savedAnn: structuredClone(ann), idx, savedCard: syncCard ? structuredClone(syncCard) : undefined, savedNodes };
-    })() : null;
     const removed: Annotation[] = [ann];
     if (ann.overlay) {
       for (const pen of this.getBoundPenAnnotations(ann.id, annotationNotebook(ann))) removed.push(pen);
     }
+    const recordDeletion = this.prepareAnnotationDeletion(removed);
+    const { store } = this.plugin;
+    const unlink = () => {
+      for (const item of removed) store.removeAnnotationLinks(item.docPath, item.id);
+      if (store.settings.syncDeleteCardOnSourceRemoval) this.removeCardsForAnnotations(removed);
+    };
+    if (readerHistoryOnly) store.applyLinkedSilentMutation(unlink);
+    else unlink();
     for (const item of removed) {
-      const index = this.cache.findIndex((candidate) => candidate.id === item.id);
+      const index = this.cache.findIndex(candidate => candidate.id === item.id);
       if (index >= 0) this.cache.splice(index, 1);
-      this.plugin.store.removeAnnotationLinks(item.docPath, item.id);
     }
-    if (this.plugin.store.settings.syncDeleteCardOnSourceRemoval) this.removeCardsForAnnotations(removed);
     this.persist();
     for (const item of removed) this.removeAnnotationEl(item);
-    if (regionUndo) {
-      this.recordRegionLifecycleEdit("删除区域摘录", regionUndo.savedAnn, regionUndo.idx, false, regionUndo.savedCard, regionUndo.savedNodes);
-    }
+    recordDeletion?.();
   }
 
   /** 学习集「同步删除卡片」：源标注删除时移除其卡片与被引用的脑图节点。 */
-  protected removeCardsForAnnotations(annotations: Annotation[]): void {
+  protected removeCardsForAnnotations(annotations: Pick<Annotation, "cardId">[]): void {
     const ids = new Set(annotations.map(ann => ann.cardId).filter((id): id is string => !!id));
     if (!ids.size) return;
     this.plugin.store.libraryTransaction("同步删除卡片", () => {
@@ -4857,6 +4985,9 @@ export abstract class BaseAnnotationController {
   }
 
   protected removePop(): void {
+    this.selectedAnnId = null;
+    for (const element of this.selectedAnnElements ?? []) delete element.dataset.annSelected;
+    this.selectedAnnElements = undefined;
     const note = this.sideNote;
     this.sideNote = undefined;
     if (note) {

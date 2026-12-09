@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 文件、Word 批注、阅读位置跟踪和共享页面菜单。打开 DOCX 时加载原生 OOXML 转换器。
- * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。将框选状态转发给工作区。
+ * [INPUT]: 依赖 Obsidian 文件、Word 批注、阅读位置跟踪、共享字体缩放和页面菜单。打开 DOCX 时加载原生 OOXML 转换器。
+ * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。保存字体缩放。将框选状态和标注操作转发给工作区。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { applyReaderFontScale, attachReaderTextWheel, clampReaderFontScale } from "../documents/readerTextZoom";
 import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout } from "../annot/readerMenuGroups";
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
@@ -36,6 +37,9 @@ export class WordReaderView extends ItemView implements HtmlReader {
   private workspaceChrome = false;
   private stopMenuLayoutSync?: () => void;
   private reading = new ReadingPositionTracker();
+  private fontScale = 1;
+  private baseFontSize = 0;
+  private textWheel?: ReturnType<typeof attachReaderTextWheel>;
   private saveTimer: number | null = null;
   private disposeSwipeGuard: (() => void) | null = null;
 
@@ -54,11 +58,20 @@ export class WordReaderView extends ItemView implements HtmlReader {
     return "file-text";
   }
   getReaderToolbar(): HTMLElement { return this.toolbarEl; }
+  getAnnotationController(): HtmlAnnotationController | undefined { return this.ann; }
   setWorkspaceChrome(enabled: boolean): void {
+    const changed = this.workspaceChrome !== enabled;
     this.workspaceChrome = enabled;
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
     this.refreshMenuLayout();
     (this.containerEl.children[1] as HTMLElement | undefined)?.classList.toggle("ms-reader-native-chrome", enabled);
+    if (changed && this.bodyEl?.isConnected) {
+      const position = this.reading.get();
+      this.updateBaseFontSize();
+      this.reading.set(position);
+      this.reading.restore();
+      this.ann?.refreshAnnotationLayout();
+    }
   }
   openHandwritingSettings(anchor?: HTMLElement): void { this.ann.openHandwritingSettings(anchor); }
   getTitleLinksEnabled(): boolean { return this.ann.getTitleLinksEnabled(); }
@@ -125,8 +138,17 @@ export class WordReaderView extends ItemView implements HtmlReader {
   async setState(state: any): Promise<void> {
     if (state && (typeof state.filePath === "string" || typeof state.file === "string")) {
       const p = (state.filePath ?? state.file) as string;
+      this.textWheel?.flush();
+      if (Number.isFinite(state.fontScale)) this.fontScale = clampReaderFontScale(state.fontScale);
       this.reading.set(state.position);
-      if (this.scrollEl && !this.destroyed) { await this.loadFileByPath(p); this.reading.restore(); }
+      if (this.scrollEl && !this.destroyed) {
+        await this.loadFileByPath(p);
+        if (this.loadedPath === p) {
+          this.bodyEl.style.fontSize = this.fontSize();
+          this.reading.restore();
+          this.ann.refreshAnnotationLayout();
+        }
+      }
       else this.filePath = p;
     }
   }
@@ -138,7 +160,10 @@ export class WordReaderView extends ItemView implements HtmlReader {
     else this.filePath = file.path;
   }
 
-  getState(): Record<string, unknown> { return { filePath: this.filePath, position: this.reading.get() }; }
+  getState(): Record<string, unknown> {
+    this.textWheel?.flush();
+    return { filePath: this.filePath, position: this.reading.get(), fontScale: this.fontScale };
+  }
 
   async onOpen(): Promise<void> {
     this.destroyed = false;
@@ -167,6 +192,9 @@ export class WordReaderView extends ItemView implements HtmlReader {
     window.addEventListener("keydown", this.onStandaloneHistoryKey);
 
     this.ann = new HtmlAnnotationController(this.plugin, this);
+    this.textWheel = attachReaderTextWheel(this.scrollEl,
+      () => this.plugin.store.settings.documentWheelZoom,
+      () => this.fontScale, scale => { if (this.loadedPath) this.resizeText(scale); });
     this.speech = new ReadingSpeechControls({ owner: `word-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.bodyEl, documentSource: () => documentSpeechSections(this.bodyEl), ready: () => !!this.loadedPath });
     this.buildToolbar();
@@ -177,6 +205,8 @@ export class WordReaderView extends ItemView implements HtmlReader {
   }
 
   async onClose(): Promise<void> {
+    this.textWheel?.dispose();
+    this.textWheel = undefined;
     this.stopMenuLayoutSync?.();
     this.stopMenuLayoutSync = undefined;
     applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, false);
@@ -219,9 +249,11 @@ export class WordReaderView extends ItemView implements HtmlReader {
     this.ann.buildToolbar(annTools);
     const back = btn("undo-2", "返回上次阅读位置", () => this.ann.goBack());
     const forward = btn("redo-2", "前进到下一阅读位置", () => this.ann.goForward());
-    markReaderMenuGroup("view", back, forward, compareBtn, recallBtn, this.recallScopeEl);
+    const smaller = btn("minus", "减小字号", () => this.resizeTextBy(-0.1));
+    const larger = btn("plus", "增大字号", () => this.resizeTextBy(0.1));
+    markReaderMenuGroup("view", back, forward, compareBtn, recallBtn, this.recallScopeEl, smaller, larger);
     markReaderMenuGroup("study", reload, this.speech!.element);
-    this.toolbarEl.append(reload, back, forward, compareBtn, recallBtn, this.recallScopeEl, this.speech!.element, spacer, annTools);
+    this.toolbarEl.append(reload, back, forward, smaller, larger, compareBtn, recallBtn, this.recallScopeEl, this.speech!.element, spacer, annTools);
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
     this.refreshMenuLayout();
   }
@@ -239,11 +271,35 @@ export class WordReaderView extends ItemView implements HtmlReader {
     this.recallScopeEl.setAttribute("aria-pressed",String(this.recallCoverAll));
   }
 
+  private fontSize(): string {
+    return this.fontScale === 1 ? "" : `${this.baseFontSize * this.fontScale}px`;
+  }
+
+  private updateBaseFontSize(): void {
+    this.bodyEl.style.fontSize = "";
+    this.baseFontSize = parseFloat(getComputedStyle(this.bodyEl).fontSize) || 16;
+    this.bodyEl.style.fontSize = this.fontSize();
+  }
+
+  private resizeTextBy(delta: number): void {
+    this.textWheel?.flush();
+    this.resizeText(clampReaderFontScale(this.fontScale + delta));
+  }
+
+  private resizeText(scale: number): void {
+    if (scale === this.fontScale) return;
+    this.fontScale = scale;
+    this.reading.prepareNavigation();
+    applyReaderFontScale(this.scrollEl, this.bodyEl, this.fontSize());
+    this.ann.refreshAnnotationLayout();
+    this.onScroll();
+  }
+
   private compare(): void {
     if (!this.filePath) return;
     const leaf = this.app.workspace.getLeaf("split", "horizontal");
     void leaf
-      .setViewState({ type: VIEW_TYPE_WORD, active: true, state: { filePath: this.filePath } })
+      .setViewState({ type: VIEW_TYPE_WORD, active: true, state: this.getState() })
       .then(() => new Notice("已开启对照视图（拖动中间分隔条调节比例）"));
   }
 
@@ -256,6 +312,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
       new Notice("请选择 Word(.docx) 文件");
       return;
     }
+    this.textWheel?.flush();
     const revision = ++this.loadRevision;
     this.speech?.stop();
     this.filePath = path;
@@ -275,6 +332,7 @@ export class WordReaderView extends ItemView implements HtmlReader {
       clear(this.scrollEl);
       clear(this.bodyEl);
       this.scrollEl.append(this.bodyEl);
+      this.updateBaseFontSize();
       new Notice(`正在转换 ${file.name} …`);
       const buf = await this.app.vault.readBinary(file);
       if (!current()) return;

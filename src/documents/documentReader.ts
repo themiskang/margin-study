@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 Obsidian 库与链接索引、静态内容解析、HTML 批注、阅读位置和共享页面菜单。
- * [OUTPUT]: 导出通用文档阅读器及视图类型。将框选状态转发给工作区。
+ * [INPUT]: 依赖 Obsidian 库与链接索引、静态内容解析、HTML 批注、阅读位置、共享字体缩放和页面菜单。
+ * [OUTPUT]: 导出通用文档阅读器及视图类型。保存字体缩放。将框选状态和标注操作转发给工作区。
  * [POS]: 挂载 HTML、EPUB 和 Markdown。验证库内图片并将调用期信任表交给批注控制器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { applyReaderFontScale, attachReaderTextWheel, clampReaderFontScale } from "./readerTextZoom";
 import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout } from "../annot/readerMenuGroups";
 import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
@@ -39,6 +40,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   private ann!: HtmlAnnotationController;
   private content: StaticDocument | null = null;
   private reading = new ReadingPositionTracker();
+  private textWheel?: ReturnType<typeof attachReaderTextWheel>;
   private saveTimer: number | null = null;
   private searchTimer: number | null = null;
   private searchInput!: HTMLInputElement;
@@ -71,6 +73,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   flashAnnotation(id: string): void { this.ann.flashAnnotation(id); }
   flashExcerptBlock(id: string, block: import("../types").ExcerptBlock): void { this.ann.flashAnnotation(id, block); }
   getReaderToolbar(): HTMLElement { return this.toolbarEl; }
+  getAnnotationController(): HtmlAnnotationController | undefined { return this.ann; }
   setWorkspaceChrome(enabled: boolean): void {
     this.workspaceChrome = enabled;
     syncStandaloneWorkspaceActions(this.toolbarEl, this.plugin, () => this.getFilePath(), !this.workspaceChrome);
@@ -140,16 +143,22 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   subscribeEditHistory(listener: (state: ReaderEditHistoryState) => void): () => void { return this.ann.subscribeEditHistory(listener); }
 
   getState(): Record<string, unknown> {
+    this.textWheel?.flush();
     return { filePath: this.filePath, position: this.reading.get(), fontScale: this.fontScale };
   }
   async setState(state: any): Promise<void> {
     const path = typeof state?.filePath === "string" ? state.filePath : typeof state?.file === "string" ? state.file : null;
     if (!path) return;
-    if (Number.isFinite(state.fontScale)) this.fontScale = Math.min(2, Math.max(0.75, state.fontScale));
+    this.textWheel?.flush();
+    if (Number.isFinite(state.fontScale)) this.fontScale = clampReaderFontScale(state.fontScale);
     this.reading.set(state.position);
     if (this.scrollEl && !this.destroyed) {
       await this.loadFileByPath(path);
-      if (this.loadedPath === path) { this.bodyEl.style.fontSize = `${this.fontScale}em`; this.reading.restore(); }
+      if (this.loadedPath === path) {
+        this.bodyEl.style.fontSize = `${this.fontScale}em`;
+        this.reading.restore();
+        this.ann.refreshAnnotationLayout();
+      }
     } else this.filePath = path;
   }
   async onLoadFile(file: TFile): Promise<void> {
@@ -177,6 +186,9 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     this.reading.connect(this.scrollEl, this.bodyEl);
     root.append(this.toolbarEl, this.tocEl, this.scrollEl);
     this.ann = new HtmlAnnotationController(this.plugin, this);
+    this.textWheel = attachReaderTextWheel(this.scrollEl,
+      () => this.plugin.store.settings.documentWheelZoom,
+      () => this.fontScale, scale => { if (this.loadedPath) this.resizeText(scale); });
     this.speech = new ReadingSpeechControls({ owner: `document-${Math.random().toString(36).slice(2)}`,
       selectionRoot: () => this.bodyEl, documentSource: () => documentSpeechSections(this.bodyEl), ready: () => !!this.loadedPath });
     this.buildToolbar();
@@ -194,6 +206,8 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
   }
   private activate = () => { this.plugin.activeReader = this; };
   async onClose(): Promise<void> {
+    this.textWheel?.dispose();
+    this.textWheel = undefined;
     this.stopMenuLayoutSync?.();
     this.stopMenuLayoutSync = undefined;
     applyReaderToolbarLayout(this.toolbarEl, this.plugin.store, false);
@@ -247,7 +261,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       button("list", "目录", () => { this.tocEl.style.display = this.tocEl.style.display === "none" ? "block" : "none"; }),
       button("refresh-cw", "重新加载", () => { if (this.filePath) { this.reading.set(this.reading.get()); void this.loadFileByPath(this.filePath, true); } }, "study"),
       button("undo-2", "返回上次阅读位置", () => this.ann.goBack(), "view"), button("redo-2", "前进到下一阅读位置", () => this.ann.goForward(), "view"),
-      button("minus", "减小字号", () => this.resizeText(-0.1)), button("plus", "增大字号", () => this.resizeText(0.1)),
+      button("minus", "减小字号", () => this.resizeTextBy(-0.1)), button("plus", "增大字号", () => this.resizeTextBy(0.1)),
       this.searchInput, button("chevron-up", "上一个结果", () => this.gotoHit(-1)), button("chevron-down", "下一个结果", () => this.gotoHit(1)), this.searchCount,
       button("columns", "对照阅读", () => { if (this.filePath) void this.app.workspace.getLeaf("split", "horizontal").setViewState({ type: VIEW_TYPE_DOCUMENT, active: true, state: this.getState() }); }, "view"),
       button("eye-off", "忆模式：遮住摘录，点击揭示", () => this.toggleRecall(), "view"),
@@ -265,15 +279,26 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
     this.recallScopeEl.title=`忆模式遮挡范围：${this.recallScopeEl.textContent}`;
     this.recallScopeEl.setAttribute("aria-pressed",String(this.recallCoverAll));
   }
-  private resizeText(delta: number): void {
-    const position = this.reading.get(); this.fontScale = Math.min(2, Math.max(0.75, this.fontScale + delta));
-    this.bodyEl.style.fontSize = `${this.fontScale}em`; this.reading.set(position); this.reading.restore(); this.onScroll();
+  private resizeTextBy(delta: number): void {
+    this.textWheel?.flush();
+    this.resizeText(clampReaderFontScale(this.fontScale + delta));
   }
+
+  private resizeText(scale: number): void {
+    if (scale === this.fontScale) return;
+    this.fontScale = scale;
+    this.reading.prepareNavigation();
+    applyReaderFontScale(this.scrollEl, this.bodyEl, `${scale}em`);
+    this.ann.refreshAnnotationLayout();
+    this.onScroll();
+  }
+
   async loadFileByPath(path: string, force = false): Promise<void> {
     if (!force && this.loadedPath === path) return;
     if (!force && this.pendingLoad?.path === path) return this.pendingLoad.promise;
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || !EXTENSIONS.has(file.extension.toLowerCase())) throw new Error("请选择 EPUB / HTML / Markdown 文档");
+    this.textWheel?.flush();
     const revision = ++this.loadRevision;
     this.speech?.stop();
     this.loadAbort?.abort(); this.loadAbort = new AbortController();
@@ -314,6 +339,7 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
       await this.ann.loadForDoc(file.path);
       if (!current()) return;
       this.content = candidate; candidate = null;
+      this.bodyEl.style.fontSize = `${this.fontScale}em`;
       this.ann.setHtml(this.content.html, trustedImages);
       this.loadedPath = file.path;
       const activeLeaf = this.app.workspace?.activeLeaf;

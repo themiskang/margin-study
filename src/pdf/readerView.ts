@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、批注与留白控制器。
- * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、定点缩放、宽度适配、页坐标与导出入口。
+ * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、滚轮输入契约、批注与留白控制器。
+ * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、可配置滚轮缩放、宽度适配、页坐标与导出入口。
  * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { readerWheelIntent, readerWheelPixels, scrollReaderVertically } from "../annot/readerInput";
 import { applyReaderToolbarLayout, markReaderMenuGroup, subscribeReaderToolbarLayout, readerMenuAnchor } from "../annot/readerMenuGroups";
 import { pdfImageRegions } from "./imageRegions";
 import { orderTextColumns } from "./textColumns";
@@ -465,6 +466,7 @@ export class ReaderView extends ItemView {
   setAutomaticTextExcerpt(on:boolean):void { this.annController.setAutomaticTextExcerpt(on); }
   setRegionMode(on:boolean):void { this.annController.setRegionMode(on); }
   getRegionMode(): boolean { return this.annController.getRegionMode(); }
+  getAnnotationController(): AnnotationController | undefined { return this.annController; }
   subscribeRegionModeChange(listener: (on: boolean) => void): () => void { return this.annController.subscribeRegionModeChange(listener); }
   setHandwritingMode(mode: HandwritingMode): void { this.annController.setHandwritingMode(mode); }
   subscribeHandwritingModeChange(listener: (mode: HandwritingMode) => void): () => void { return this.annController.subscribeHandwritingModeChange(listener); }
@@ -1060,11 +1062,20 @@ export class ReaderView extends ItemView {
     this.scrollEl.addEventListener("touchend", clearTouchNav, { passive: true, signal });
     this.scrollEl.addEventListener("touchcancel", clearTouchNav, { passive: true, signal });
     this.scrollEl.addEventListener("wheel", (event) => {
-      if (event.ctrlKey || event.metaKey) {
+      const mode = this.plugin.store.settings.documentWheelZoom ?? "ctrl";
+      const intent = readerWheelIntent(event, this.scrollEl, mode);
+      if (intent === "zoom") {
         this.zoomFromWheel(event);
         return;
       }
+      // 输入框内的修饰滚轮不属于文档滚动，保留跳页锚点。
+      if (mode === "ctrl" && (event.ctrlKey || event.metaKey)) return;
       if (this.wheelZoomState) this.commitWheelZoom();
+      if (intent === "scroll") {
+        this.releaseNavigationOnUserInput();
+        scrollReaderVertically(event, this.scrollEl);
+        return;
+      }
       const absY = Math.abs(event.deltaY);
       const absX = Math.abs(event.deltaX);
       if (absY > 0 && absY >= absX) this.releaseNavigationOnUserInput();
@@ -1920,12 +1931,9 @@ export class ReaderView extends ItemView {
   }
 
   private zoomFromWheel(event: WheelEvent): void {
-    if (!this.doc || event.defaultPrevented || this.isPinching() || hasBlockingHistoryOverlay(this.scrollEl.ownerDocument)) return;
-    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], dialog')) return;
-    const mode = event.deltaMode;
-    const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? this.scrollEl.clientHeight : 1;
-    const pixels = event.deltaY * unit;
-    if (!Number.isFinite(pixels) || !pixels) return;
+    if (!this.doc || this.isPinching()) return;
+    const pixels = readerWheelPixels(event, this.scrollEl);
+    if (!pixels) return;
     event.preventDefault();
     const previous = this.getScale();
     const scale = Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, Number((previous * Math.exp(-pixels * .002)).toFixed(3))));

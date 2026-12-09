@@ -1,15 +1,16 @@
 /**
- * [INPUT]: 依赖 Obsidian 设置组件、插件存储、标注工具定制面板和手写控制器。
+ * [INPUT]: 依赖 Obsidian 设置组件、插件存储、标注工具定制面板和手写控制器和共享快捷键校验。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 按用途呈现插件设置。同步页面菜单、默认摘录落点和脑图显示偏好，并通知已打开的视图。
+ * [POS]: 按用途呈现插件设置。同步阅读器输入偏好、页面菜单、默认摘录落点和脑图显示偏好，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
 import type MarginStudyPlugin from "./main";
-import { BRANCH_STYLES, ACCENTS, ThemeMode } from "./types";
+import { BRANCH_STYLES, ACCENTS, DEFAULT_READER_SHORTCUTS, ThemeMode, type DocumentWheelZoom } from "./types";
 import { applyTheme } from "./theme";
 import { setInkPredictionReader } from "./annot/pen";
 import { openAnnotationToolbarCustomizer } from "./annot/contextActions";
+import { READER_SHORTCUT_LABELS, READER_SHORTCUTS, readerShortcutValue, validateReaderShortcuts, type ReaderShortcut } from "./annot/readerInput";
 import { el } from "./utils/dom";
 import { syncReaderSwipeGuards } from "./utils/swipeGuard";
 
@@ -26,6 +27,48 @@ export class MarginStudySettingTab extends PluginSettingTab {
   hide(): void {
     this.stopPageMenuSync?.();
     this.stopPageMenuSync = undefined;
+  }
+
+  private renderReaderShortcuts(setting: Setting): void {
+    if (!setting.controlEl) return;
+    const store = this.plugin.store;
+    const panel = el("div", { style: "display:flex;flex-wrap:wrap;align-items:center;gap:8px" });
+    const feedback = el("span", { role: "status", style: "flex-basis:100%" });
+    const inputs = {} as Record<ReaderShortcut, HTMLInputElement>;
+    const save = (event?: Event) => {
+      if (event instanceof InputEvent && event.isComposing) return;
+      const values = { ...DEFAULT_READER_SHORTCUTS };
+      for (const action of READER_SHORTCUTS) values[action] = inputs[action].value;
+      const result = validateReaderShortcuts(values);
+      feedback.textContent = "message" in result ? result.message : "";
+      for (const action of READER_SHORTCUTS) {
+        inputs[action].setAttribute("aria-invalid", String("fields" in result && result.fields.includes(action)));
+      }
+      if ("shortcuts" in result && READER_SHORTCUTS.some(action =>
+        readerShortcutValue(store.settings.readerShortcuts, action) !== result.shortcuts[action])) {
+        store.settings.readerShortcuts = result.shortcuts;
+        store.save();
+      }
+    };
+    for (const action of READER_SHORTCUTS) {
+      const text = READER_SHORTCUT_LABELS[action];
+      const label = el("label", { text, style: "display:grid;gap:2px" });
+      const input = el("input", { type: "text", value: readerShortcutValue(store.settings.readerShortcuts, action),
+        spellcheck: "false", size: 12 });
+      input.addEventListener("input", save);
+      input.addEventListener("compositionend", save);
+      label.append(input);
+      panel.append(label);
+      inputs[action] = input;
+    }
+    const reset = el("button", { type: "button", text: "重置快捷键" });
+    reset.addEventListener("click", () => {
+      for (const action of READER_SHORTCUTS) inputs[action].value = DEFAULT_READER_SHORTCUTS[action];
+      save();
+    });
+    panel.append(reset, feedback);
+    setting.controlEl.append(panel);
+    save();
   }
 
   display(): void {
@@ -157,6 +200,19 @@ export class MarginStudySettingTab extends PluginSettingTab {
     heading("阅读与文档");
 
     new Setting(containerEl)
+      .setName("文档滚轮缩放模式")
+      .setDesc("适用于 PDF、Word、Markdown、HTML 和 EPUB。")
+      .addDropdown(dropdown => dropdown
+        .addOption("ctrl", "按住 Ctrl/Cmd + 滚轮缩放（默认）")
+        .addOption("wheel", "滚轮直接缩放（Shift+滚轮翻页）")
+        .addOption("off", "关闭滚轮缩放")
+        .setValue(s.documentWheelZoom ?? "ctrl")
+        .onChange(value => {
+          s.documentWheelZoom = value as DocumentWheelZoom;
+          this.plugin.store.save();
+        }));
+
+    new Setting(containerEl)
       .setName("默认缩放")
       .setDesc("新打开 PDF 的默认缩放比例")
       .addSlider((sl) => {
@@ -222,6 +278,10 @@ export class MarginStudySettingTab extends PluginSettingTab {
     }
 
     heading("摘录、标注与卡片");
+
+    this.renderReaderShortcuts(new Setting(containerEl)
+      .setName("阅读器标注快捷键")
+      .setDesc("可用单键 R 或组合键 Alt+R。Mod 在 macOS 上表示 Cmd，在其他系统上表示 Ctrl。"));
 
     new Setting(containerEl)
       .setName("标注颜色")

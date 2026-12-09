@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、标注浮窗与脑图菜单偏好、画布外观、摘录落点和文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、标注浮窗、阅读器输入与脑图菜单偏好、画布外观、摘录落点和文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -436,7 +436,15 @@ export interface SyncStatusItem {
 export type ThemeMode = "light" | "dark" | "auto";
 export type ReadingTheme = "white" | "sepia" | "gray" | "dark" | "green";
 export type MindmapMouseMode = "trackpad" | "mouse";
+export type DocumentWheelZoom = "ctrl" | "wheel" | "off";
+export type ReaderShortcuts = { region?: string; highlight?: string; underline?: string; text?: string };
+export const DEFAULT_READER_SHORTCUTS: Required<ReaderShortcuts> = {
+  region: "Alt+R", highlight: "Alt+H", underline: "Alt+U", text: "Alt+T",
+};
+
 export interface MarginStudySettings {
+  documentWheelZoom?: DocumentWheelZoom;
+  readerShortcuts?: ReaderShortcuts;
   diagnosticNoPersist: boolean;
   hideHostTabBar?: boolean;
   pageMenuLayout?: "standard" | "compact";
@@ -537,6 +545,8 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   theme: "light",
   readingTheme: "white",
   readingMode: "vertical",
+  documentWheelZoom: "ctrl",
+  readerShortcuts: { ...DEFAULT_READER_SHORTCUTS },
   doublePage: false,
   blockSidebarSwipe: true,
   mobileLowRes: true,

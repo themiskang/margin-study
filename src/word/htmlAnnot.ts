@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
- * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。双击调用重选或挖空调整。字符锚点定位行内挖空和手柄。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。双击调用重选或挖空调整。字符锚点定位行内挖空和手柄。提供正文缩放后的叠层重排。
  * [POS]: Word 与通用文档共用的批注定位层。矩形与空套索共用区域摘录链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -807,6 +807,8 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       parent.replaceChild(frag, node);
     }
   }
+
+  refreshAnnotationLayout(): void { this.queueReferenceLayout(); }
 
   private queueReferenceLayout = (): void => {
     if (this.referenceFrame !== null) return;

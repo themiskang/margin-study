@@ -2,7 +2,7 @@
 
 > L2 | Parent [AGENTS.md](../../AGENTS.md)
 
-- `baseController.ts` 将选区、笔迹和覆层写入文档标注。发布框选状态和摘录落点。标注菜单、侧边批注和双击编辑共用关闭流程。挖空微调同步提交标注和卡片内容。
+- `baseController.ts` 将选区、笔迹和覆层写入文档标注。发布框选状态和摘录落点。标注菜单、侧边批注和双击编辑共用关闭流程。挖空微调同步提交标注和卡片内容。选中标注的删除进入阅读器历史。
 - `contextActions.ts` 提供标注动作目录和排序面板。划词菜单读取场景配置。
 - `documentNotebooks.ts` 提供文档笔记本选择与管理入口。
 - `handwritingPresets.ts` 为阅读器和画布解析手写笔预设。
@@ -12,6 +12,7 @@
 - `pen.ts` 维护笔迹采样与渲染。套索先选中笔迹，再将达到 20 px 双边门槛的空套索外接框交给宿主摘录。
 - `penGeometry.ts` 提供笔迹路径与命中几何。
 - `penInput.ts` 将指针事件转为笔迹输入。
+- `readerInput.ts` 统一快捷键解析、冲突检查、编辑焦点判断与滚轮模式分派。
 - `readerMenuGroups.ts` 按 Store 偏好收拢阅读器工具。菜单转发到底层按钮和选择框，嵌入工作区的阅读器保留工具节点供代理调用。
 - `recognizeInk.ts` 串联笔迹识别与转写入口。
 - `selectionGuard.ts` 约束阅读器原生选区的边界与恢复。

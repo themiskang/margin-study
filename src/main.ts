@@ -1,10 +1,11 @@
 /**
  * [INPUT]: 依赖 Obsidian 宿主和安装清单、Store、导入事务、Markdown 快捷入口、工作区图标和插件各视图。
- * [OUTPUT]: 注册插件界面和命令。提供文档与摘录卡直达脑图的入口。
+ * [OUTPUT]: 注册插件界面和命令。将阅读器命令交给活动页签。提供文档与摘录卡直达脑图的入口。
  * [POS]: 将宿主生命周期接入 Store。唤醒恢复的学习工作区。立即保存命令请求显示停写原因。恢复面板显示已校验备份和桌面冲突版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Plugin, WorkspaceLeaf, TFile, TFolder, Notice, Menu, Platform } from "obsidian";
+import type { ReaderAction } from "./annot/readerInput";
 import { Store } from "./model/store";
 import { ReaderView, VIEW_TYPE_READER } from "./pdf/readerView";
 import { WordReaderView, VIEW_TYPE_WORD } from "./word/wordReader";
@@ -218,6 +219,14 @@ export default class MarginStudyPlugin extends Plugin {
     });
     this.addCommand({ id: "open-document-reader", name: "在 MarginStudy 中打开当前文档（PDF / Word / EPUB / HTML / Markdown）", callback: () => this.openCurrentDocument() });
     this.addCommand({ id: "open-study-workspace", name: "打开 MarginStudy 学习工作区", callback: () => { void this.openStudyWorkspace().catch(error => new Notice("打开学习工作区失败：" + String(error))); } });
+    this.addCommand({ id: "reader-tool-region", name: "切换阅读器区域框选",
+      checkCallback: checking => this.runReaderAction("region", checking) });
+    this.addCommand({ id: "reader-action-highlight", name: "高亮当前选中文字",
+      checkCallback: checking => this.runReaderAction("highlight", checking) });
+    this.addCommand({ id: "reader-action-underline", name: "给当前选中文字加下划线",
+      checkCallback: checking => this.runReaderAction("underline", checking) });
+    this.addCommand({ id: "reader-delete-selected-annotation", name: "删除当前选中的文档标注",
+      checkCallback: checking => this.runReaderAction("delete", checking) });
     this.addCommand({ id: "choose-excerpt-destination", name: "选择脑图摘录位置…", callback: () => {
       if (this.studyWorkspace) { this.studyWorkspace.chooseExcerptDestination(); return; }
       void this.openStudyWorkspace().then(view => view.chooseExcerptDestination())
@@ -463,6 +472,15 @@ export default class MarginStudyPlugin extends Plugin {
     this.localCli = service;
     await service.start();
     if (this.localCliUnloaded) { await service.stop(); throw new Error("插件已卸载。"); }
+  }
+
+  private runReaderAction(action: ReaderAction, checking: boolean): boolean {
+    const view = this.app.workspace.activeLeaf?.view;
+    if (view instanceof StudyWorkspaceView) return view.runReaderAction(action, checking);
+    if (view instanceof ReaderView || view instanceof DocumentReaderView || view instanceof WordReaderView) {
+      return view.getAnnotationController()?.runReaderAction(action, checking) ?? false;
+    }
+    return false;
   }
 
   private isReaderFile(file: TFile): boolean { return ["pdf", "msref", "docx", "epub", "html", "htm"].includes(file.extension.toLowerCase()); }

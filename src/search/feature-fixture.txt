@@ -29,6 +29,7 @@ const MAIN_COMMAND_IDS = [
   "review-wrong", "backup-data", "export-all-html", "export-mindmap-png", "dedup-cards",
   "export-pdf-outline", "toggle-recall", "save-now", "restore-backup", "local-sync-status", "resolve-save-conflict",
   "undo-library", "redo-library",
+  "reader-tool-region", "reader-action-highlight", "reader-action-underline", "reader-delete-selected-annotation",
 ];
 
 const calls: Record<string, number> = {};
@@ -102,7 +103,7 @@ check("every settings feature names an existing rendered setting", () => {
   tab.display();
   settingHost.append(tab.containerEl);
   const names = [...settingHost.querySelectorAll(".setting-item-name")].map((node) => (node as HTMLElement).textContent!.trim());
-  assert(names.length === 41, "expected 41 desktop settings, got " + names.length + ": " + names.join(","));
+  assert(names.length === 43, "expected 43 desktop settings, got " + names.length + ": " + names.join(","));
   const headings = [...settingHost.querySelectorAll("h3.ms-settings-heading")];
   assert(headings.length === 5 && headings[0] === tab.containerEl.firstElementChild
     && headings[0].textContent === "界面与页面菜单" && headings.every(node => (node as HTMLElement).offsetParent),

@@ -1,10 +1,11 @@
 /**
- * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
+ * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、快捷键与页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 提供学习集工作区、摘录落点选择及提示、跨画布定位与脑图节点尺寸。
- * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。文档焦点接收阅读器快捷键。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { addToolbarMenuControls, closeToolbarMenu, showToolbarMenu, togglePageMenuLayout } from "../annot/readerMenuGroups";
+import type { ReaderAction } from "../annot/readerInput";
 import { ItemView, Menu, Notice, Scope, TFile, WorkspaceLeaf, setIcon, Platform } from "obsidian";
 import { saveFeedback } from "../model/saveFeedback";
 import { setNativeIcon } from "./nativeIcons";
@@ -217,6 +218,15 @@ export class StudyWorkspaceView extends ItemView {
     return set ? set.name + " · MarginStudy" : "MarginStudy 学习工作区";
   }
   getReader(): ReaderLike | null { return this.reader; }
+  runReaderAction(action: ReaderAction, checking: boolean): boolean {
+    if (this.closed || !this.state.reader || !this.reader) return false;
+    const active = this.root.ownerDocument.activeElement;
+    if (this.mapPane.contains(active) || this.auxiliary.contains(active) || this.library.contains(active)) return false;
+    const focusedComparison = this.comparisons.find(({ reader }) => reader.containerEl.contains(active));
+    const reader = focusedComparison?.reader ?? this.reader;
+    return reader.getAnnotationController()?.runReaderAction(action, checking,
+      focusedComparison ? undefined : tool => this.useReaderTool(tool)) ?? false;
+  }
   async revealReviewCardContext(cardId: string, scopeId?: string, studySetId?: string): Promise<boolean> {
     const store = this.plugin.store;
     const setId = studySetId ?? store.activeStudySetId ?? (scopeId ? store.canvases.find(canvas => canvas.id === scopeId)?.studySetId : undefined);
@@ -455,6 +465,9 @@ export class StudyWorkspaceView extends ItemView {
     this.registerEvent(this.app.vault.on("create", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
     this.registerEvent(this.app.vault.on("delete", file => { if (file.path !== "_marginstudy-recovery" && !file.path.startsWith("_marginstudy-recovery/")) this.scheduleRefresh(); }));
     this.registerDomEvent(this.root, "keydown", event => {
+      const reader = this.reader;
+      if (reader && this.state.reader && event.target instanceof Node && reader.containerEl.contains(event.target) &&
+        reader.getAnnotationController()?.handleReaderShortcut(event, tool => this.useReaderTool(tool))) return;
       if(!event.defaultPrevented&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="f"&&!isEditableKeyTarget(event.target)){event.preventDefault();this.openReaderSearch();return;}
       if(handleWorkspaceHistoryKey(event, false))return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && this.state.activePath) {
