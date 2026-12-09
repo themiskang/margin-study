@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 按用途呈现插件设置。同步页面菜单和默认摘录落点，并通知已打开的视图。
+ * [POS]: 按用途呈现插件设置。同步页面菜单、默认摘录落点和脑图显示偏好，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -419,6 +419,23 @@ export class MarginStudySettingTab extends PluginSettingTab {
       .setDesc("新建、摘录或调整层级后，自动排列受影响的分支")
       .addToggle(tg => tg.setValue(s.mindmapAutoLayout !== false).onChange(value => {
         s.mindmapAutoLayout = value;
+        this.plugin.store.save("workspaceMeta");
+        this.plugin.refreshMindmap();
+      }));
+
+    new Setting(containerEl)
+      .setName("选中文档标注时自动居中并放大脑图节点")
+      .setDesc("脑图已打开时，定位标注对应节点。关闭此选项后仅居中。")
+      .addToggle(toggle => toggle.setValue(s.mindmapAutoFocusZoom !== false).onChange(value => {
+        s.mindmapAutoFocusZoom = value;
+        this.plugin.store.save("workspaceMeta");
+      }));
+
+    new Setting(containerEl)
+      .setName("脑图常规视图显示挖空原文与图片遮盖")
+      .setDesc("常规视图显示挖空答案与浅色遮盖。回忆与复习继续隐藏答案。")
+      .addToggle(toggle => toggle.setValue(s.mindmapShowClozeAnswers !== false).onChange(value => {
+        s.mindmapShowClozeAnswers = value;
         this.plugin.store.save("workspaceMeta");
         this.plugin.refreshMindmap();
       }));

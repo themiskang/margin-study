@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 168,
-  "source": "Including FB7-03 mindmap-follow-flag-and-tidy, scripts/verify.mjs registers 168 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 169,
+  "source": "Including FB7-04 mindmap-link-focus-and-visible-cloze, scripts/verify.mjs registers 169 public automated suites with zero private fixture dependencies."
 }

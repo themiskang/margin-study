@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖脑图数据与鼠标模式、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
+ * [INPUT]: 依赖脑图数据、显示偏好、分支与连线几何、摘录落点、卡片挖空与图片遮盖和手写控制器。studyControls 提供删除确认。
  * [OUTPUT]: 绘制共享主干、摘录父节点旗帜及落点菜单。提供事务化分支编辑、带避让的调序与自动排列、分支样式面板与节点选择器。
- * [POS]: 按鼠标模式分派画布手势。批量测量节点。图片加载后只调整显示坐标并重测连线。拖放摘录按学习集规则连线。
+ * [POS]: 按鼠标模式分派画布手势。联动定位按画布坐标居中。编辑视图显示挖空原文和图片遮盖位置。回忆与复习沿用揭晓行为。图片加载后按实测坐标重画连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -17,7 +17,7 @@ import { uid } from "../utils/id";
 import { excerptSourceButton, jumpToCardSource } from "../cards/cardView";
 import { addCardDeletionItem, cardDeletionBlockReason, confirmCardDeletion, confirmNodeDeletion, isDeleteShortcut } from "../cards/cardDeletion";
 import { displayedExcerptBlocks } from "../cards/excerptBlocks";
-import { renderMarkdown, hasCloze, clozeHint } from "../utils/markdown";
+import { renderMarkdown, parseCloze, hasCloze, clozeHint } from "../utils/markdown";
 import { exportMindmapNodes, exportMindmapPng } from "../export/mindmapExport";
 import { openStudySetExport, hasStudySetContent } from "../export/studySetExport";
 import { exportCanvas } from "../canvas/canvasIo";
@@ -1062,7 +1062,7 @@ export class MindmapRenderer {
   }
 
   /** Locate a card inside this canvas without echoing a user-selection event. */
-  revealCard(cardId: string, source: "direct" | "linked" = "direct"): boolean {
+  revealCard(cardId: string, source: "direct" | "linked" = "direct", options?: { autoZoom?: boolean }): boolean {
     if (!this.world) return false;
     const card = this.plugin.store.getCard(cardId);
     const targetId = card?.groupId ?? cardId;
@@ -1087,12 +1087,38 @@ export class MindmapRenderer {
     if (search) search.value = "";
     this.multiSelect = false;
     this.selectSingle(node.id, source);
+    const focus = source === "linked" || options?.autoZoom;
+    if (focus) this.flushWheelZoom();
     this.render();
     const element = this.nodeEls.get(node.id);
     if (!element) return false;
-    element.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
+    if (focus && this.scrollEl?.clientWidth && this.scrollEl.clientHeight) {
+      this.focusLinkedNode(element, this.scrollEl);
+    } else {
+      element.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
+    }
     this.nativePanelRenderer?.revealCard(cardId);
     return true;
+  }
+
+  private focusLinkedNode(element: HTMLElement, scroll: HTMLElement): void {
+    const zoom = this.plugin.store.settings.mindmapAutoFocusZoom !== false;
+    const { x, y, width, height } = nodeRect(element);
+    const { clientWidth, clientHeight } = scroll;
+    if (zoom && this.viewScale < 1.15) {
+      const readable = Math.min(1.3, clientWidth * 0.55 / Math.max(180, width), clientHeight * 0.5 / Math.max(100, height));
+      this.viewScale = Math.max(this.viewScale, 1.1, Math.min(1.35, readable));
+      this.applyView(true);
+    }
+    scroll.scrollLeft = this.viewGutterX + (x + width / 2) * this.viewScale - scroll.clientWidth / 2;
+    scroll.scrollTop = this.viewGutterY + (y + height / 2) * this.viewScale - scroll.clientHeight / 2;
+    this.positionNodeToolbar();
+    if (zoom) {
+      const strong = { outline: "4px solid var(--ms-accent, #5b6cff)", outlineOffset: "3px" };
+      const soft = { ...strong, outlineWidth: "2px" };
+      const reducedMotion = element.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      element.animate(reducedMotion ? [strong, strong] : [strong, soft, strong, soft], { duration: 1200 });
+    }
   }
 
   // ===== 工具栏 =====
@@ -2079,7 +2105,7 @@ export class MindmapRenderer {
     const workspace = this.root?.closest(".ms-study-workspace");
     return JSON.stringify([this.currentCanvasId(), store.activeStudySetId, store.cardsRevision, store.reviewRevision,
       this.focusId, this.viewDepth, this.showHidden, this.reviewMode, this.maxDepth, this.recallHierarchyDepth,
-      this.currentCanvas()?.display, store.settings.layout, store.settings.defaultBranchConnector,
+      this.currentCanvas()?.display, store.settings.layout, store.settings.defaultBranchConnector, store.settings.mindmapShowClozeAnswers,
       excerptStudySet(store, this.currentCanvasId())?.excerptDestination, store.settings.defaultExcerptDestination,
       store.settings.excerptAutoConnect, this.excerptDocumentPath(), this.currentCanvas()?.lastDocumentPath,
       this.isRecallHierarchyActive(), workspace?.hasAttribute("data-recall-layered"),
@@ -2279,6 +2305,8 @@ export class MindmapRenderer {
     destination?: ReturnType<typeof resolveEffectiveExcerptParentId>, rendering = false): HTMLElement {
     const content = nodeContent(this.plugin.store, n);
     const card = n.cardId ? this.plugin.store.getCard(n.cardId) : undefined;
+    const reviewing = this.reviewMode !== "";
+    const revealCloze = !recallActive && !reviewing && this.plugin.store.settings.mindmapShowClozeAnswers !== false;
     let cls = "ms-node" + (n.parentId === null ? " is-root" : "");
     if (this.selectedIds.has(n.id)) cls += " is-selected";
     const div = el("div", { class: cls, "data-id": n.id, tabindex: "0", role: "group", "aria-label": "脑图卡片" });
@@ -2333,7 +2361,9 @@ export class MindmapRenderer {
         img.title = "点击查看全景 / 放大";
         img.addEventListener("click", (event) => { event.stopPropagation(); openImageLightbox(source); });
         const firstImage = imageIndex++ === 0;
-        const masks = firstImage && card && !this.revealedIds.has(n.id) && recallActive && this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-emphasis-images") ? validOcclusions(card) : [];
+        const recallMasks = !this.revealedIds.has(n.id) && recallActive
+          && this.root?.closest(".ms-study-workspace")?.hasAttribute("data-recall-mask-emphasis-images");
+        const masks = firstImage && card && (revealCloze || recallMasks) ? validOcclusions(card) : [];
         {
           const frame = el("div", { class: "ms-node-image-frame", style: "position:relative;width:fit-content;max-width:100%" });
           const media = card && collapsibleCardComment(card, image);
@@ -2348,10 +2378,19 @@ export class MindmapRenderer {
           }
           frame.append(display);
           for (const mask of masks) {
+            const points = mask.points?.map(point => `${((point.x-mask.x)/mask.width)*100}% ${((point.y-mask.y)/mask.height)*100}%`).join(",");
+            const position = { position: "absolute", left: `${mask.x * 100}%`, top: `${mask.y * 100}%`,
+              width: `${mask.width * 100}%`, height: `${mask.height * 100}%`, clipPath: points ? `polygon(${points})` : "" };
+            if (revealCloze) {
+              const preview = el("span", { class: "ms-node-image-mask is-preview", "data-image-mask-preview": mask.id, "aria-hidden": "true" });
+              Object.assign(preview.style, position, { boxSizing: "border-box", background: "rgba(255, 213, 79, 0.24)",
+                border: "1.5px solid rgba(217, 119, 6, 0.8)", pointerEvents: "none" });
+              frame.append(preview);
+              continue;
+            }
             const key = `${n.id}:${mask.id}`, shown = this.revealedImageMasks.has(key);
             const button = el("button", { type: "button", class: "ms-node-image-mask", "data-image-mask": mask.id, "aria-pressed": String(shown), "aria-label": shown ? "重新遮回图片区域" : "揭开图片区域" });
-            const points = mask.points?.map(point => `${((point.x-mask.x)/mask.width)*100}% ${((point.y-mask.y)/mask.height)*100}%`).join(",");
-            Object.assign(button.style,{position:"absolute",left:`${mask.x*100}%`,top:`${mask.y*100}%`,width:`${mask.width*100}%`,height:`${mask.height*100}%`,padding:"0",background:shown?"transparent":"var(--interactive-accent, #5b6cff)",opacity:shown?"0":"1",clipPath:points?`polygon(${points})`:""});
+            Object.assign(button.style, position, { padding: "0", background: shown ? "transparent" : "var(--interactive-accent, #5b6cff)", opacity: shown ? "0" : "1" });
             button.addEventListener("click",event=>{event.stopPropagation();if(shown)this.revealedImageMasks.delete(key);else {this.clearOtherRecalls();this.revealedImageMasks.add(key);}this.render();});
             frame.append(button);
           }
@@ -2361,7 +2400,6 @@ export class MindmapRenderer {
       div.append(images);
     };
 
-    const reviewing = this.reviewMode !== "";
     const depth = this.depthOf(n);
     const maskBody = !!this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-body");
     const maskable = !!(n.occluded ?? card?.occluded) || (recallActive && maskBody && card?.type === "flashcard" && !!card.back?.trim()) || this.reviewMode === "mask" || (this.reviewMode === "title" && depth > 0);
@@ -2372,19 +2410,22 @@ export class MindmapRenderer {
     if (n.titleOnly) {
       const title = el("div", { class: "ms-node-title ms-node-heading", "data-field": "title" });
       applyCardTypography(title, this.plugin.store.settings, card, true);
-      this.renderNodeText(title, content.heading || n.title || content.title || "(空)", n, false); div.append(title);
+      this.renderNodeText(title, content.heading || n.title || content.title || "(空)", n, false, revealCloze); div.append(title);
     } else {
       let sectionIndex=0;
       const section = (field: string, text: string, classes: string) => {
         if (!text) return;
         const body = el("div", { class: classes, "data-field": field });
         body.dataset.recallSection=String(sectionIndex++);
-        applyCardTypography(body,this.plugin.store.settings,card,field==="title");this.renderNodeText(body, field==="excerpt" && hasCloze(text) ? clozeHint(text) : text, n, showQuestion && field === "excerpt"); div.append(body);
+        applyCardTypography(body, this.plugin.store.settings, card, field === "title");
+        this.renderNodeText(body, !revealCloze && field === "excerpt" && hasCloze(text) ? clozeHint(text) : text,
+          n, showQuestion && field === "excerpt", revealCloze);
+        div.append(body);
       };
       section("title", content.heading, "ms-node-title ms-node-heading");
       if(card && excerptBlocks?.length){
         if(!excerptBlocks.some(block=>block.text))section("excerpt",content.excerpt,"ms-node-excerpt" + (!content.heading ? " ms-node-title" : ""));
-        for(const block of displayedExcerptBlocks(card)){
+        for(const block of displayedExcerptBlocks(card, { revealCloze })){
           if(block.text)section("excerpt",block.text,"ms-node-excerpt" + (!content.heading ? " ms-node-title" : ""));
           if(block.image)appendImages([block.image],block.id);
           if(block.target && !display?.hideLinks)div.append(excerptSourceButton(this.plugin,card,block));
@@ -4219,9 +4260,38 @@ export class MindmapRenderer {
     if (!remaining) { remaining = el("span", { "data-card-remaining": "" }); Object.assign(remaining.style, { position: "absolute", right: "8px", bottom: "100%", zIndex: "2" }); div.append(remaining); }
     remaining.textContent = `还有 ${count} 处`;remaining.setAttribute("aria-label",`本卡还有 ${count} 处遮挡`);
   }
-  private renderNodeText(target: HTMLElement, text: string, node: MindNode, firstBlockOnly = false): void {
+  private renderNodeText(target: HTMLElement, text: string, node: MindNode, firstBlockOnly = false, revealCloze = false): void {
     bindInlineCardLinks(this.plugin, target);
-    void renderMarkdown(this.plugin.app, text, target, nodeContent(this.plugin.store, node).docPath).then(() => {
+    // 保留外层 Markdown。答案作为文本节点插入，避免被解释为 HTML。
+    const answers: string[] = [];
+    let marker = "\uE000";
+    while (text.includes(marker)) marker += "\uE000";
+    const markdown = revealCloze && text.includes("{{") ? parseCloze(text).map(token => {
+      if (token.type === "text") return token.text;
+      const index = answers.push(token.text) - 1;
+      return `${marker}${index}\uE001`;
+    }).join("") : text;
+    void renderMarkdown(this.plugin.app, markdown, target, nodeContent(this.plugin.store, node).docPath).then(() => {
+      if (answers.length) {
+        const pattern = new RegExp(`${marker}(\\d+)\uE001`, "g");
+        const walker = target.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        const matched: Text[] = [];
+        while (walker.nextNode()) if ((walker.currentNode as Text).data.includes(marker)) matched.push(walker.currentNode as Text);
+        for (const leaf of matched) {
+          const fragment = target.ownerDocument.createDocumentFragment();
+          let offset = 0;
+          for (const match of leaf.data.matchAll(pattern)) {
+            fragment.append(leaf.data.slice(offset, match.index));
+            const answer = el("span", { class: "ms-cloze", "data-mindmap-cloze": "visible", text: answers[Number(match[1])] });
+            Object.assign(answer.style, { color: "inherit", background: "rgba(255, 213, 79, 0.24)", cursor: "inherit",
+              textDecoration: "underline dashed", textUnderlineOffset: "0.18em", whiteSpace: "pre-wrap" });
+            fragment.append(answer);
+            offset = match.index + match[0].length;
+          }
+          fragment.append(leaf.data.slice(offset));
+          leaf.replaceWith(fragment);
+        }
+      }
       if (this.currentCanvas()?.display?.hideLinks) for (const link of target.querySelectorAll("a")) link.replaceWith(...link.childNodes);
       if (firstBlockOnly) for (const child of [...target.children].slice(1)) if (child instanceof HTMLElement) { child.style.visibility = "hidden"; child.setAttribute("aria-hidden", "true"); }
       const recall = this.isRecallHierarchyActive() && this.root?.closest<HTMLElement>(".ms-study-workspace")?.hasAttribute("data-recall-mask-emphasis-images");

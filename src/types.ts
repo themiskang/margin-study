@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、页面菜单设置、画布外观、全局与学习集摘录落点、文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、页面菜单与脑图偏好、画布外观、全局与学习集摘录落点、文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -479,6 +479,8 @@ export interface MarginStudySettings {
   layout: string; // 全局脑图分支样式
   defaultBranchConnector?: MindmapDisplaySettings["branchConnector"];
   mindmapAutoLayout?: boolean;
+  mindmapAutoFocusZoom?: boolean;
+  mindmapShowClozeAnswers?: boolean;
   immersive: boolean; // 沉浸模式
   mindmapMouseMode?: MindmapMouseMode;
   theme: ThemeMode; // 界面主题：亮/暗/跟随系统
@@ -524,6 +526,8 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   layout: "right",
   defaultBranchConnector: "auto",
   mindmapAutoLayout: true,
+  mindmapAutoFocusZoom: true,
+  mindmapShowClozeAnswers: true,
   immersive: false,
   mindmapMouseMode: "trackpad",
   theme: "light",

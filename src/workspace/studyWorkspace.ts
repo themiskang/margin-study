@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 提供学习集工作区、摘录落点选择及提示、跨画布定位与脑图节点尺寸。
- * [POS]: 协调导航、面板和专注态。工具栏订阅阅读器框选状态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { addToolbarMenuControls, closeToolbarMenu, showToolbarMenu, togglePageMenuLayout } from "../annot/readerMenuGroups";
@@ -191,9 +191,9 @@ export class StudyWorkspaceView extends ItemView {
   private lastDocumentPopupAnchor: HTMLElement | null = null;
   private inlineEditRestoreHandwritingMode: "pen" | "highlight" | "eraser" | "lasso" | null = null;
   private documentHook = (cardId: string) => {
-    if (this.state.linkMode === "both" || this.state.linkMode === "document") {
-      this.state.mindmap = true; this.applyLayout(); this.renderer?.revealCard(cardId, "linked");
-    }
+    if (this.state.linkMode !== "both" && this.state.linkMode !== "document") return;
+    if (this.state.mindmap) this.renderer?.revealCard(cardId, "linked");
+    else if (this.state.auxiliary === "cards") this.board?.revealCard(cardId);
   };
   private mindmapHook = (cardId: string) => {
     if (this.state.linkMode !== "both" && this.state.linkMode !== "mindmap") return;
@@ -227,7 +227,7 @@ export class StudyWorkspaceView extends ItemView {
     if (store.activeCanvasId !== node.canvasId) store.setActiveCanvas(node.canvasId);
     this.dismissPopup(); this.state.mindmap = true; this.applyLayout(); this.refresh(true);
     await this.app.workspace.revealLeaf(this.leaf); this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
-    return this.renderer?.revealCard(cardId) ?? false;
+    return this.renderer?.revealCard(cardId, "direct", { autoZoom: true }) ?? false;
   }
   getState(): Record<string, unknown> {
     if(!this.closed)this.captureReader();
@@ -1135,7 +1135,7 @@ export class StudyWorkspaceView extends ItemView {
     if (!node) return false;
     if (node.canvasId && node.canvasId !== store.activeCanvasId) store.setActiveCanvas(node.canvasId);
     this.state.reader = true; this.state.mindmap = true; this.applyLayout(); this.refresh(true);
-    const revealed = this.renderer?.revealCard(targetId) ?? false;
+    const revealed = this.renderer?.revealCard(targetId, "direct", { autoZoom: true }) ?? false;
     this.saveLayout();
     return revealed;
   }

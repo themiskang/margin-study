@@ -1441,7 +1441,7 @@ try{
     assert(rendered.querySelectorAll('img[data-excerpt-block]').length===2,'duplicate image display collapsed');
     p.store.updateCard(card.id,{front:card.front.replace('Before image.','Before {{c1::secret}} image.')});p.view.refresh(true);await frame();
     const updated=p.root.querySelector(`.ms-node[data-id="${node.id}"]`)!;
-    assert(updated.querySelectorAll('img[data-excerpt-block]').length===2&&!updated.textContent?.includes('secret')&&!updated.textContent?.includes('{{c1::'),'map lost images or exposed cloze');
+    assert(updated.querySelectorAll('img[data-excerpt-block]').length===2&&updated.querySelector('.ms-cloze[data-mindmap-cloze="visible"]')?.textContent==='secret'&&!updated.textContent?.includes('{{c1::'),'map lost images or visible cloze');
     const list=document.createElement('div');document.body.append(list);try{renderCardList(list,p.plugin);await wait();
     const item=list.querySelector(`[data-card-id="${card.id}"]`)!;
     assert(!item.textContent?.includes('secret')&&!item.textContent?.includes('{{c1::')&&item.querySelectorAll('img').length===2,'card list exposed cloze or lost images');
@@ -1455,8 +1455,9 @@ try{
     for(const marker of ['{{Before image.\nBetween images.}}','{{Before {{nested}} image.\nBetween images.}}']){
       p.store.updateCard(card.id,{front:marker+'\nAfter image.',excerptBlocks:[{...blocks[0],text:marker.split('\n')[0]},blocks[1],{...blocks[2],text:marker.split('\n')[1]},blocks[3],blocks[4]]});
       p.view.refresh(true);list.replaceChildren();renderCardList(list,p.plugin);await wait();await frame();
-      const mapText=p.root.querySelector(`.ms-node[data-id="${node.id}"]`)!.textContent||'',listText=list.querySelector(`[data-card-id="${card.id}"]`)!.textContent||'';
-      assert(!mapText.includes('Before')&&!mapText.includes('Between')&&!mapText.includes('nested')&&!listText.includes('Before')&&!listText.includes('Between')&&!listText.includes('nested'),'cross-block cloze exposed an answer');
+      const visible=p.root.querySelector(`.ms-node[data-id="${node.id}"] .ms-cloze[data-mindmap-cloze="visible"]`),listText=list.querySelector(`[data-card-id="${card.id}"]`)!.textContent||'';
+      assert(visible?.textContent===marker.slice(2,-2),'map lost cross-block cloze content');
+      assert(!listText.includes('Before')&&!listText.includes('Between')&&!listText.includes('nested'),'cross-block cloze exposed a list answer');
       assert(p.root.querySelectorAll(`.ms-node[data-id="${node.id}"] img[data-excerpt-block]`).length===2&&list.querySelectorAll(`[data-card-id="${card.id}"] .ms-card-img[data-excerpt-block] img`).length===2,'cross-block cloze lost images');
     }
     p.store.updateCard(card.id,{front:savedFront,excerptBlocks:savedBlocks});p.view.refresh(true);list.replaceChildren();renderCardList(list,p.plugin);await wait();await frame();

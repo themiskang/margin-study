@@ -97,6 +97,8 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   setting("settings.branch-style", "默认分支样式", "选择新建或打开脑图时的分支布局", ["分支样式", "布局", "branch"]),
   setting("settings.default-branch-connector", "默认连线形态", "选择父子连线的默认形态", ["圆角折线", "曲线", "直线", "defaultBranchConnector"]),
   setting("settings.mindmap-auto-layout", "自动整理脑图分支", "摘录或调整节点后自动排列分支", ["自动整理分支", "树形排布", "mindmapAutoLayout"]),
+  setting("settings.mindmap-auto-focus-zoom", "选中文档标注时自动居中并放大脑图节点", "为已打开的脑图启用标注联动放大", ["聚焦", "缩放", "标注联动", "mindmapAutoFocusZoom"]),
+  setting("settings.mindmap-show-cloze-answers", "脑图常规视图显示挖空原文与图片遮盖", "在常规脑图显示挖空答案与浅色遮盖", ["挖空答案", "图片遮盖", "常显", "mindmapShowClozeAnswers"]),
   setting("settings.immersive", "默认沉浸模式", "打开脑图时自动隐藏干扰元素", ["沉浸", "沉浸模式", "immersive"]),
   setting("settings.mindmap-mouse-mode", "脑图鼠标操作模式", "切换触控板优先与桌面鼠标模式，调整框选、平移和缩放手势", ["触控板", "鼠标", "框选", "中键", "滚轮", "mindmapMouseMode"]),
   setting("settings.theme", "界面主题", "切换亮色、暗色或跟随系统", ["主题", "亮色", "暗色", "theme"]),

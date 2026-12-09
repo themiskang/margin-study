@@ -1,15 +1,22 @@
+/**
+ * [INPUT]: 读取卡片正文、摘录块和共享挖空语法。
+ * [OUTPUT]: 提供显示用与编辑后的摘录块。
+ * [POS]: 将挖空边界映射到摘录块，保留块顺序。卡片列表使用提示，常规脑图使用原文标记。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type { Card, ExcerptBlock } from "../types";
 import { clozeHint, hasCloze, parseCloze } from "../utils/markdown";
 
-export function displayedExcerptBlocks(card: Card): ExcerptBlock[] {
+export function displayedExcerptBlocks(card: Card, { revealCloze = false }: { revealCloze?: boolean } = {}): ExcerptBlock[] {
   const blocks = card.excerptBlocks ?? [];
   if (!hasCloze(card.front)) return blocks;
-  const spans: { start: number; end: number; hint: string }[] = [];
+  const display = (text: string) => revealCloze ? text : clozeHint(text);
+  const spans: { start: number; end: number; text: string }[] = [];
   let offset = 0;
   for (const token of parseCloze(card.front)) {
     if (token.type === "text") { offset += token.text.length; continue; }
     const length = 4 + token.text.length + (token.index ? `c${token.index}::`.length : 0) + (token.hint === undefined ? 0 : 2 + token.hint.length);
-    spans.push({ start: offset, end: offset + length, hint: clozeHint(card.front.slice(offset, offset + length)) });
+    spans.push({ start: offset, end: offset + length, text: display(card.front.slice(offset, offset + length)) });
     offset += length;
   }
   let cursor = 0;
@@ -24,7 +31,7 @@ export function displayedExcerptBlocks(card: Card): ExcerptBlock[] {
     let placed = false;
     return blocks.map(block => {
       if (!block.text) return block;
-      const text = placed ? "" : clozeHint(card.front);
+      const text = placed ? "" : display(card.front);
       placed = true;
       return { ...block, text };
     });
@@ -37,7 +44,7 @@ export function displayedExcerptBlocks(card: Card): ExcerptBlock[] {
     for (const [spanIndex, span] of spans.entries()) {
       if (span.end <= range.start || span.start >= range.end) continue;
       text += card.front.slice(position, Math.max(position, span.start));
-      if (!inserted.has(spanIndex)) { text += span.hint; inserted.add(spanIndex); }
+      if (!inserted.has(spanIndex)) { text += span.text; inserted.add(spanIndex); }
       position = Math.min(range.end, span.end);
     }
     return { ...block, text: text + card.front.slice(position, range.end) };
