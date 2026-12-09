@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 175,
-  "source": "Including TEST-02 perf-benchmark and full-workflow-e2e, scripts/verify.mjs registers 175 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 176,
+  "source": "Including COMPAT-01 plugin-compat, scripts/verify.mjs registers 176 public automated suites with zero private fixture dependencies."
 }

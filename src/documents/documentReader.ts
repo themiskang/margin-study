@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 库与链接索引、静态内容解析、HTML 批注、阅读位置、共享字体缩放和页面菜单。
- * [OUTPUT]: 导出通用文档阅读器及视图类型。保存字体缩放。将框选状态和标注操作转发给工作区。
+ * [OUTPUT]: 导出通用文档阅读器及视图类型。保存字体缩放。视图状态同步非空 filePath 与宿主 file。将框选状态和标注操作转发给工作区。
  * [POS]: 挂载 HTML、EPUB 和 Markdown。验证库内图片并将调用期信任表交给批注控制器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -144,10 +144,12 @@ export class DocumentReaderView extends ItemView implements HtmlReader {
 
   getState(): Record<string, unknown> {
     this.textWheel?.flush();
-    return { filePath: this.filePath, position: this.reading.get(), fontScale: this.fontScale };
+    return { filePath: this.filePath, ...(this.filePath ? { file: this.filePath } : {}),
+      position: this.reading.get(), fontScale: this.fontScale };
   }
   async setState(state: any): Promise<void> {
-    const path = typeof state?.filePath === "string" ? state.filePath : typeof state?.file === "string" ? state.file : null;
+    const path = typeof state?.filePath === "string" && state.filePath.length ? state.filePath
+      : typeof state?.file === "string" && state.file.length ? state.file : null;
     if (!path) return;
     this.textWheel?.flush();
     if (Number.isFinite(state.fontScale)) this.fontScale = clampReaderFontScale(state.fontScale);

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 平台、插件命令、设置页和界面组件。
- * [OUTPUT]: 提供功能索引、搜索、执行、设置定位和搜索面板。
+ * [OUTPUT]: 提供功能索引、搜索、执行、设置定位、搜索面板和快捷键礼让判定。
  * [POS]: 连接本地功能搜索与插件命令及设置入口。页面菜单偏好通过设置原名定位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -212,8 +212,8 @@ export function revealSettingItem(scope: ParentNode, settingName: string): HTMLE
 }
 
 /** 功能搜索面板：显式索引的本地操作指引（无网络、无外发）。 */
-export function openFeatureSearch(plugin: MarginStudyPlugin): void {
-  const { modal, close } = createModal("MarginStudy 功能搜索");
+export function openFeatureSearch(plugin: MarginStudyPlugin, doc: Document = document): void {
+  const { modal, close } = createModal("MarginStudy 功能搜索", undefined, doc);
   modal.classList.add("ms-feature-search");
   const input = el("input", {
     class: "ms-search", type: "text",
@@ -278,14 +278,45 @@ export function openFeatureSearch(plugin: MarginStudyPlugin): void {
   setTimeout(() => input.focus(), 0);
 }
 
-/** 注册 Cmd/Ctrl+Shift+P 打开功能搜索；随插件卸载自动清理。 */
+const HOST_MODAL_SELECTOR = [
+  ".modal-container",
+  ".prompt",
+  "dialog[open]:not(.ms-modal-bg)",
+  '[role="dialog"][aria-modal="true"]:not(.ms-modal):not(.ms-modal-bg)',
+].join(",");
+const HOST_FOCUS_SELECTOR = HOST_MODAL_SELECTOR + ",.suggestion-container";
+
+function isVisibleHotkeyElement(node: Element): boolean {
+  const style = node.ownerDocument.defaultView?.getComputedStyle(node);
+  return !node.closest("[hidden]") && node.getClientRects().length > 0 &&
+    style?.display !== "none" && style?.visibility !== "hidden" && style?.visibility !== "collapse";
+}
+
+/** 保留已消费的事件、输入法按键与宿主模态窗的快捷键。 */
+export function shouldYieldFeatureSearchHotkey(e: KeyboardEvent, doc: Document = document): boolean {
+  if (e.defaultPrevented || e.isComposing || e.altKey) return true;
+  const target = e.target as Node | null;
+  const targetElement = target?.nodeType === Node.ELEMENT_NODE ? target as Element : target?.parentElement;
+  if ([targetElement, doc.activeElement].some(node =>
+    node?.closest(HOST_FOCUS_SELECTOR) && !node.closest(".ms-modal-bg"))) return true;
+  for (const node of doc.querySelectorAll(HOST_MODAL_SELECTOR)) {
+    if (!node.closest(".ms-modal-bg") && isVisibleHotkeyElement(node)) return true;
+  }
+  return false;
+}
+
+/** 注册 Cmd/Ctrl+Shift+P 打开或聚焦功能搜索。随插件卸载清理。 */
 export function installFeatureSearchHotkey(plugin: MarginStudyPlugin): void {
   const handler = (e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
     if (e.key?.toLowerCase() !== "p") return;
+    const doc = (e.target as Node | null)?.ownerDocument ?? e.view?.document ?? document;
+    if (shouldYieldFeatureSearchHotkey(e, doc)) return;
     e.preventDefault();
     e.stopPropagation();
-    openFeatureSearch(plugin);
+    const existing = doc.querySelector<HTMLInputElement>(".ms-feature-search input.ms-search");
+    if (existing && isVisibleHotkeyElement(existing)) existing.focus();
+    else openFeatureSearch(plugin, doc);
   };
   plugin.registerDomEvent(window, "keydown", handler, true);
 }

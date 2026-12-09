@@ -743,7 +743,7 @@ export default class MarginStudyPlugin extends Plugin {
     let leaf = options.leaf;
     if (!leaf && !options.newLeaf) leaf = workspace.getLeavesOfType(type).find(l => this.leafFilePath(l) === file.path);
     leaf ??= workspace.getLeaf(true);
-    await leaf.setViewState({ type, active: options.reveal !== false, state: { filePath: file.path } });
+    await leaf.setViewState({ type, active: options.reveal !== false, state: { filePath: file.path, file: file.path } });
     // Native file-open takeover can run while Obsidian is still replacing the
     // leaf's view. setViewState may resolve before the new view exposes its path;
     // fail only after giving that asynchronous handoff time to finish.

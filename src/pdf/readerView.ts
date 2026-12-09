@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、滚轮输入契约、批注与留白控制器。
- * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、可配置滚轮缩放、宽度适配、页坐标与导出入口。
+ * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、可配置滚轮缩放、宽度适配、页坐标与导出入口。视图状态同步非空 filePath 与宿主 file。
  * [POS]: 文档级队列限制页渲染并发，显式请求优先。双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -898,8 +898,9 @@ export class ReaderView extends ItemView {
   }
 
   async setState(state: any): Promise<void> {
-    if (state && (typeof state.filePath === "string" || typeof state.file === "string")) {
-      const p = (state.filePath ?? state.file) as string;
+    const p = typeof state?.filePath === "string" && state.filePath.length ? state.filePath
+      : typeof state?.file === "string" && state.file.length ? state.file : null;
+    if (p) {
       const position = state.position;
       this.restoredState = { path: p,
         scale: restoredScale(state.scale),
@@ -932,7 +933,8 @@ export class ReaderView extends ItemView {
 
   getState(): Record<string, unknown> {
     const fitMode = this.doc ? this.widthFit?.mode : this.restoredState?.fitMode;
-    return { filePath: this.filePath, scale: this.doc ? this.scale : this.restoredState?.scale ?? this.scale, pdfLayout: this.layout, pdfContinuous: this.continuous, pdfFitWidth: !!fitMode,
+    return { filePath: this.filePath, ...(this.filePath ? { file: this.filePath } : {}),
+      scale: this.doc ? this.scale : this.restoredState?.scale ?? this.scale, pdfLayout: this.layout, pdfContinuous: this.continuous, pdfFitWidth: !!fitMode,
       ...(fitMode === "initial" ? { pdfInitialFit: true } : {}),
       referenceId: this.getPageReference(this.currentPage)?.id,
       ...(this.doc instanceof EditedPdfDocument ? { pdfPageId: this.getPdfPageId(this.captureLocation().page) } : {}),

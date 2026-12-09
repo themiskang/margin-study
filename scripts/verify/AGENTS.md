@@ -99,5 +99,6 @@
 
 - `perf-benchmark-acceptance.mjs` 通过大库 Store 与 Chromium 合成宿主测量脑图、PDF、看板和手写工作区性能。看板数据查询以七轮完整运行的中位数判定，输出各轮样本及门槛。
 - `full-workflow-e2e-acceptance.mjs` 复用性能门禁的 Chromium 合成宿主。连续验收多格式文档、摘录与批注、脑图、看板、复习、学习集与 Canvas 导出、空库冷导入及多步撤重。
+- `plugin-compat-acceptance.mjs` 复用合成宿主和 Chromium，验证独立阅读器的标准文件状态、学习集重命名、插件标签匹配和功能搜索快捷键礼让。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

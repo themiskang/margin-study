@@ -283,7 +283,7 @@ export class StudyWorkspaceView extends ItemView {
       const file = this.app.vault.getAbstractFileByPath(next.activePath ?? next.tabs[0]?.path ?? "");
       if (file instanceof TFile && supported(file)) {
         if (this.reader?.getFilePath() === file.path) {
-          await this.reader.setState({ ...next.tabs.find(tab => tab.path === file.path)?.state, filePath: file.path });
+          await this.reader.setState({ ...next.tabs.find(tab => tab.path === file.path)?.state, filePath: file.path, file: file.path });
           this.saveLayout();
         } else {
           // Incoming host state owns all tab positions; do not capture the old view over it.
@@ -577,7 +577,7 @@ export class StudyWorkspaceView extends ItemView {
         // Reserve the saved navigation column before the reader measures its restored position.
         this.readerPane.classList.toggle("has-document-navigation", this.state.documentNavigation);
         reader.setWorkspaceChrome(true);
-        await reader.setState({ ...restoredTabState, filePath: file.path });
+        await reader.setState({ ...restoredTabState, filePath: file.path, file: file.path });
         // onOpen 在等待文档 I/O 前挂载批注控制器，工具可在加载期间接受切换。
         const opened = reader.onOpen();
         this.connectHandwriting(reader);
@@ -633,7 +633,7 @@ export class StudyWorkspaceView extends ItemView {
       this.reader.containerEl.style.flex = "0 0 " + ratio * 100 + "%"; panel.style.flex = "0 0 " + (1 - ratio) * 100 + "%";
     });
     try {
-      reader.setWorkspaceChrome(true); await reader.setState({ filePath: file.path }); await reader.onOpen();
+      reader.setWorkspaceChrome(true); await reader.setState({ filePath: file.path, file: file.path }); await reader.onOpen();
       if (reader.getFilePath() !== file.path) throw new Error("对照文档未加载");
       const a = primaryReader.getScrollContainer(), b = reader.getScrollContainer(); let busy = false;
       const move = (from: HTMLElement, to: HTMLElement) => { if (busy || !syncToggle.checked) return; busy = true; const range = from.scrollHeight - from.clientHeight; to.scrollTop = range > 0 ? from.scrollTop / range * Math.max(0, to.scrollHeight - to.clientHeight) : 0; requestAnimationFrame(() => busy = false); };
@@ -708,7 +708,14 @@ export class StudyWorkspaceView extends ItemView {
     await this.openChain.catch(()=>{}); if(this.closed)return;
     this.captureReader();
     for(const {oldPath,newPath} of renames){
-      for(const tab of this.state.tabs)if(tab.path===oldPath){tab.path=newPath;if(tab.state)tab.state.filePath=newPath;}
+      for (const tab of this.state.tabs) {
+        if (tab.path !== oldPath) continue;
+        tab.path = newPath;
+        if (tab.state) {
+          tab.state.filePath = newPath;
+          if (typeof tab.state.file === "string") tab.state.file = newPath;
+        }
+      }
       if(this.state.activePath===oldPath)this.state.activePath=newPath;
     }
     const path=this.state.activePath;

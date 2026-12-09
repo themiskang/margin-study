@@ -196,6 +196,7 @@ const automatedSuites=[
   ["css-containment","scripts/verify/css-containment-acceptance.mjs"],
   ["perf-benchmark","scripts/verify/perf-benchmark-acceptance.mjs"],
   ["full-workflow-e2e","scripts/verify/full-workflow-e2e-acceptance.mjs"],
+  ["plugin-compat","scripts/verify/plugin-compat-acceptance.mjs"],
 ];
 const replaySuites=[
   ["document-more","scripts/verify/compare-document-more-evidence.py"],
@@ -302,6 +303,7 @@ const BROWSER_SUITES=new Set([
   "css-containment",
   "perf-benchmark",
   "full-workflow-e2e",
+  "plugin-compat",
 ]);
 // Longest-processing-time-first priority for browser pool scheduling (output order stays strictly registry-ordered).
 const BROWSER_LPT_ORDER=[

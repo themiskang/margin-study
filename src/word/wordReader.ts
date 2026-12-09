@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 文件、Word 批注、阅读位置跟踪、共享字体缩放和页面菜单。打开 DOCX 时加载原生 OOXML 转换器。
- * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。保存字体缩放。将框选状态和标注操作转发给工作区。
+ * [OUTPUT]: 导出 WordReaderView 和 VIEW_TYPE_WORD。保存字体缩放。视图状态同步非空 filePath 与宿主 file。将框选状态和标注操作转发给工作区。
  * [POS]: 将 DOCX 转成 HTML。恢复阅读位置和批注。插件启用时无需加载转换器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -136,8 +136,9 @@ export class WordReaderView extends ItemView implements HtmlReader {
   subscribeEditHistory(listener: (state: ReaderEditHistoryState) => void): () => void { return this.ann.subscribeEditHistory(listener); }
 
   async setState(state: any): Promise<void> {
-    if (state && (typeof state.filePath === "string" || typeof state.file === "string")) {
-      const p = (state.filePath ?? state.file) as string;
+    const p = typeof state?.filePath === "string" && state.filePath.length ? state.filePath
+      : typeof state?.file === "string" && state.file.length ? state.file : null;
+    if (p) {
       this.textWheel?.flush();
       if (Number.isFinite(state.fontScale)) this.fontScale = clampReaderFontScale(state.fontScale);
       this.reading.set(state.position);
@@ -162,7 +163,8 @@ export class WordReaderView extends ItemView implements HtmlReader {
 
   getState(): Record<string, unknown> {
     this.textWheel?.flush();
-    return { filePath: this.filePath, position: this.reading.get(), fontScale: this.fontScale };
+    return { filePath: this.filePath, ...(this.filePath ? { file: this.filePath } : {}),
+      position: this.reading.get(), fontScale: this.fontScale };
   }
 
   async onOpen(): Promise<void> {
