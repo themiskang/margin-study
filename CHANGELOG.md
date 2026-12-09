@@ -1,5 +1,12 @@
 # 更新记录
 
+## [1.5.16] — 第三方插件兼容性修复（open-in-new-tab 与 Hover Editor）
+
+- **兼容 `open-in-new-tab` 与标准视图状态（COMPAT-01）**：`openDocument` 与独立阅读器三视图（`ReaderView`、`WordReaderView`、`DocumentReaderView`）在非空文档加载态下同步暴露标准 `state.file`（空状态不写入），`setState` 兼容仅传 `state.file` 的回退解析，`StudyWorkspaceView` 内部标签重命名同步更新 `tab.state.file` 且不在工作区顶层暴露 `state.file`（保护多文档学习工作区不被第三方插件覆写销毁）。
+- **兼容 `obsidian-hover-editor` 与宿主模态窗（COMPAT-01）**：`installFeatureSearchHotkey` 引入 `shouldYieldFeatureSearchHotkey`，在可见宿主/第三方模态窗（如 `QuickSwitcherModal` `.prompt`、设置/命令面板等）或 `Alt`/输入法组合态时自动放行 `Cmd/Ctrl+Shift+P`，并在功能搜索面板已打开时直接聚焦不重复叠开。
+
+公开自动检查增至 **176 项**（CSS 维持 **334,851 B**，零增重）。
+
 ## [1.5.15] — 19 项用户体验升级、大库全量性能优化与 175 项全绿终验
 
 - **Markdown 图片与套索/框选修复（FB7-01 ~ FB7-02）**：修复 Markdown 学习区本地图片（含 `app://`/`capacitor://`、中文/空格编码路径与 `![[img|尺寸]]`）被二次清洗剥离导致消失的问题；套索工具在无手写笔迹时可直接框选区域生成摘录；建立 `BaseAnnotationController` ↔ `StudyWorkspaceView` 框选状态双向强同步，杜绝框选按钮亮着却退化为文字高亮的问题。
