@@ -6,7 +6,7 @@
 - `nodeContent.ts` 将节点和卡片转换为显示内容。
 - `cardClipboard.ts` 在脑图之间复制卡片和分支。
 - `cardLink.ts` 构造和解析卡片链接。
-- `excerptNotice.ts` 显示摘录反馈和定位入口。跟着选中时，定位交给通知按钮，保留当前脑图选区。
+- `excerptNotice.ts` 显示摘录反馈和定位入口。跟着选中或跨画布时由通知按钮定位。落点写入新摘录所属学习集，并刷新旗帜。
 - `reveal.ts` 处理回忆模式的遮挡与揭晓。
 - `studyControls.ts` 渲染学习集与脑图选择器，确认删除学习集或脑图，编辑文档成员。
 - `acceptance.mjs` 验证学习集操作。

@@ -43,6 +43,7 @@
 - `mindmap-orderly-branch-acceptance.mjs` 验证共享主干、鱼骨端口、增量避让及 SVG 保真。摘录、快捷键、折叠与改挂逐项验证原子撤重。
 - `mindmap-parent-target-acceptance.mjs` 使用工作区宿主替身与共用浏览器后端运行公开 BILI-02 父节点套件。
 - `mindmap-parent-target-fixture.txt` 验证搜索防循环、单选与多选改挂、事务撤销和各摘录入口的固定父节点。
+- `mindmap-follow-flag-and-tidy-acceptance.mjs` 验证三种摘录入口、重开持久化和旗帜切换。延时加载图片验证视觉避让、主干几何与零写盘。
 - `excerpt-follow-last-acceptance.mjs` 在隔离 Chromium 运行公开 BILI2-02 摘录套件。
 - `excerpt-follow-last-fixture.txt` 验证摘录直选、正序跟随、拖拽改挂、游离落点、撤重、失效回退与零写盘。
 - `standalone-pdf-annot-toc-acceptance.mjs` 用生产 Worker 和合成 PDF 验证高亮批注重开、层级目录跳页和三种视口按钮几何。验证目录开关的双主题全配色逐帧对比度及关闭后的持续悬停对比度。验证独立 Word 与文档阅读器（HTML/EPUB/MD）的双主题工具栏几何和工作区工具栏隐藏。

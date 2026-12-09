@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取 Store 中的画布、卡片内容和字号。接收渲染器提供的实时尺寸。
- * [OUTPUT]: 估算节点矩形，计算单节点和整批节点的避让位置。
+ * [OUTPUT]: 提供图片限高、矩形碰撞判断、节点尺寸估算和避让坐标。
  * [POS]: 自动建卡在写入 Store 前调用。整批节点保持相对位置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,6 +10,7 @@ import type { MindNode } from "../types";
 
 export const NODE_HORIZONTAL_GAP = 60;
 export const NODE_VERTICAL_GAP = 24;
+export const NODE_IMAGE_MAX_HEIGHT = 240;
 type NodeSize = { width: number; height: number };
 export type NodeBounds = NodeSize & { x: number; y: number };
 
@@ -34,7 +35,7 @@ export function estimateNodeBounds(store: Store, node: MindNode): NodeBounds {
   const images = node.titleOnly || card?.textFirst ? 0 : Math.max(content.images.length, card?.excerptBlocks?.filter(block => block.image).length ?? 0);
   const sources = (card?.sources?.length ?? 0) > 1 ? card!.sources!.length : 0;
   const sourceButtons = card?.excerptBlocks?.filter(block => block.target).length ?? 0;
-  const height = Math.max(80, 54 + textHeight + tagHeight + images * 352 + (sources + sourceButtons) * 36);
+  const height = Math.max(80, 54 + textHeight + tagHeight + images * (NODE_IMAGE_MAX_HEIGHT + 12) + (sources + sourceButtons) * 36);
   return { x: node.x, y: node.y, width, height };
 }
 
@@ -51,6 +52,10 @@ function overlapsX(x: number, width: number, box: NodeBounds, gap: number): bool
 
 function overlapsY(y: number, height: number, box: NodeBounds, gap: number): boolean {
   return y < box.y + box.height + gap && y + height + gap > box.y;
+}
+
+export function nodeBoundsOverlap(a: NodeBounds, b: NodeBounds, gap = 0): boolean {
+  return overlapsX(a.x, a.width, b, gap) && overlapsY(a.y, a.height, b, gap);
 }
 
 export function findFreeNodePosition(x: number, y: number, child: NodeSize, occupied: readonly NodeBounds[], gap = NODE_VERTICAL_GAP): { x: number; y: number } {

@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 依赖脑图数据与鼠标模式、分支几何、连线几何与样式、摘录落点、卡片操作和手写控制器。studyControls 提供删除确认。
- * [OUTPUT]: 绘制共享主干。提供事务化分支编辑、带避让的调序与自动排列、分支样式面板与节点选择器。
- * [POS]: 按鼠标模式分派画布手势。批量测量节点。图片加载后重测连线和画布。拖放摘录按学习集规则连线。
+ * [OUTPUT]: 绘制共享主干、摘录父节点旗帜及落点菜单。提供事务化分支编辑、带避让的调序与自动排列、分支样式面板与节点选择器。
+ * [POS]: 按鼠标模式分派画布手势。批量测量节点。图片加载后只调整显示坐标并重测连线。拖放摘录按学习集规则连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
-import { advanceLastExcerptDestination, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
+import { advanceLastExcerptDestination, connectedExcerptPlacement, excerptStudySet, insertExcerptNode, placeConnectedExcerptNode, resolveEffectiveExcerptParentId } from "../annot/baseController";
 import { Menu, Notice, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import { MindNode, Edge, BRANCH_STYLES } from "../types";
@@ -44,7 +44,7 @@ import { CARD_COLORS } from "../model/cardColors";
 import { handwritingSource } from "../documents/readingPosition";
 import { enrollCardsForReview } from "../review/decks";
 import { bindInlineCardLinks, cardUrl } from "../study/cardLink";
-import { estimateNodeBounds, findChildNodePosition, findFreeNodePosition, placeNode, type NodeBounds } from "./nodePlacement";
+import { estimateNodeBounds, findChildNodePosition, findFreeNodePosition, nodeBoundsOverlap, NODE_IMAGE_MAX_HEIGHT, placeNode, type NodeBounds } from "./nodePlacement";
 import { branchDensityScale, branchTreeRootId, findBranchChildPosition, layoutBranches, layoutTreeSubtreeGuarded } from "./branchLayout";
 import {
   applyEdgeArrowMarkers, BRANCH_APPEARANCE, EDGE_ARROW_OPTIONS, EDGE_COLORS, EDGE_LINE_STYLE_OPTIONS,
@@ -167,9 +167,10 @@ function collectNodeBranches(nodes: readonly MindNode[], roots: readonly MindNod
 
 export function openExcerptNodePicker(
   store: MarginStudyPlugin["store"], title: string, choose: (parent: MindNode | null, canvasId: string, setId: string) => void,
-  options: { rootLabel?: string; movingNodeId?: string } = {},
+  options: { rootLabel?: string; movingNodeId?: string; canvasId?: string } = {},
 ): void {
-  const { activeStudySetId: setId, activeCanvasId: canvasId } = store;
+  const canvasId = options.canvasId ?? store.activeCanvasId;
+  const setId = excerptStudySet(store, canvasId)?.id;
   if (!setId || !canvasId) { new Notice("请先选择学习集与脑图"); return; }
   const candidates = () => {
     const nodes = store.nodes.filter(node => node.canvasId === canvasId);
@@ -179,7 +180,10 @@ export function openExcerptNodePicker(
   };
   openMindmapNodePicker(store, title, candidates(), id => {
     const parent = id === null ? null : candidates().find(node => node.id === id);
-    if (store.activeCanvasId !== canvasId || store.activeStudySetId !== setId || parent === undefined) {
+    const canvasChanged = options.canvasId
+      ? !store.canvases.some(canvas => canvas.id === canvasId && canvas.studySetId === setId)
+      : store.activeCanvasId !== canvasId || store.activeStudySetId !== setId;
+    if (canvasChanged || parent === undefined) {
       new Notice("脑图或节点已变化，请重新选择落点");
       return;
     }
@@ -318,6 +322,7 @@ export interface MindmapRendererOptions {
   subtreeRoot?: string;
   /** Workspace chrome based on the native app's right-hand floating controls. */
   nativeChrome?: boolean;
+  activeDocumentPath?: () => string | undefined;
   onOpenOutline?: () => void;
   onOpenBoard?: () => void;
   onCloseMindmap?: () => void;
@@ -390,6 +395,8 @@ export class MindmapRenderer {
   private handwritingListeners = new Set<(mode: HandwritingMode) => void>();
   private stopStore: (() => void) | null = null;
   private renderFrame = 0;
+  private imageLayoutFrame = 0;
+  private loadedImageNodes = new Set<string>();
   private renderedViewKey = "";
   private renderedSelectionKey = "";
   private renderedNodesRevision = -1;
@@ -643,6 +650,7 @@ export class MindmapRenderer {
     this.closeBranchStyle?.();
     this.stopStore?.(); this.stopStore = null;
     if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
+    this.resetImageLayout();
     if (this.wheelFrame) cancelAnimationFrame(this.wheelFrame);
     this.renderFrame = this.wheelFrame = 0;
     this.wheelBatch = null;
@@ -2072,6 +2080,8 @@ export class MindmapRenderer {
     return JSON.stringify([this.currentCanvasId(), store.activeStudySetId, store.cardsRevision, store.reviewRevision,
       this.focusId, this.viewDepth, this.showHidden, this.reviewMode, this.maxDepth, this.recallHierarchyDepth,
       this.currentCanvas()?.display, store.settings.layout, store.settings.defaultBranchConnector,
+      excerptStudySet(store, this.currentCanvasId())?.excerptDestination, store.settings.defaultExcerptDestination,
+      store.settings.excerptAutoConnect, this.excerptDocumentPath(), this.currentCanvas()?.lastDocumentPath,
       this.isRecallHierarchyActive(), workspace?.hasAttribute("data-recall-layered"),
       workspace?.hasAttribute("data-recall-mask-body"), workspace?.hasAttribute("data-recall-mask-emphasis-images")]);
   }
@@ -2100,30 +2110,24 @@ export class MindmapRenderer {
     if (this.focusId && !scope.has(this.focusId)) this.focusId = null;
     if (this.pendingFrom && !scope.has(this.pendingFrom)) this.pendingFrom = null;
     const nodes = this.visibleNodes();
+    const destination = this.effectiveExcerptParent();
     const parents = new Set(this.plugin.store.nodes.map(node => node.parentId));
+    this.resetImageLayout();
     for (const div of this.nodeEls.values()) div.remove();
     this.nodeEls.clear();
 
     const fragment = this.world.ownerDocument.createDocumentFragment();
     for (const n of nodes) {
-      const div = this.makeNodeDiv(n, recallActive, parents.has(n.id));
+      const div = this.makeNodeDiv(n, recallActive, parents.has(n.id), destination, true);
       div.style.left = `${n.x}px`;
       div.style.top = `${n.y}px`;
       fragment.append(div);
       this.nodeEls.set(n.id, div);
     }
     this.world.append(fragment);
-    let maxX = 200;
-    let maxY = 200;
-    for (const n of nodes) {
-      const div = this.nodeEls.get(n.id)!;
-      // 按节点真实尺寸扩展画布，避免大卡片/图片被截断
-      maxX = Math.max(maxX, n.x + div.offsetWidth + 80);
-      maxY = Math.max(maxY, n.y + div.offsetHeight + 80);
-    }
-    const inkExtent = this.handwriting?.getExtent();
-    this.baseW = Math.max(maxX + 200, (inkExtent?.right ?? 0) + 120);
-    this.baseH = Math.max(maxY + 200, (inkExtent?.bottom ?? 0) + 120);
+    this.tidyLoadedImageBranches(nodes, this.loadedImageNodes);
+    this.loadedImageNodes.clear();
+    this.measureCanvasExtent();
     this.drawEdges(nodes);
     if (this.selectedEdge && !this.getRenderedEdge(this.selectedEdge)) this.selectedEdge = null;
     this.applyEdgeSelectionVisuals();
@@ -2141,8 +2145,138 @@ export class MindmapRenderer {
     this.renderedSelectionKey = this.selectionKey();
   }
 
+  private measureCanvasExtent(): void {
+    let maxX = 200;
+    let maxY = 200;
+    for (const div of this.nodeEls.values()) {
+      const { x, y, width, height } = nodeRect(div);
+      maxX = Math.max(maxX, x + width + 80);
+      maxY = Math.max(maxY, y + height + 80);
+    }
+    const inkExtent = this.handwriting?.getExtent();
+    this.baseW = Math.max(maxX + 200, (inkExtent?.right ?? 0) + 120);
+    this.baseH = Math.max(maxY + 200, (inkExtent?.bottom ?? 0) + 120);
+  }
+
+  private resetImageLayout(): void {
+    if (this.imageLayoutFrame) cancelAnimationFrame(this.imageLayoutFrame);
+    this.imageLayoutFrame = 0;
+    this.loadedImageNodes.clear();
+  }
+
+  private queueImageLayout(id: string, element: HTMLElement): void {
+    if (this.nodeEls.get(id) !== element || !element.isConnected) return;
+    this.loadedImageNodes.add(id);
+    if (this.imageLayoutFrame) return;
+    this.imageLayoutFrame = requestAnimationFrame(() => {
+      this.imageLayoutFrame = 0;
+      if (this.finishNodeDrag || this.pinchGeom) { this.renderAfterDrag = true; return; }
+      const nodes = this.visibleNodes();
+      this.tidyLoadedImageBranches(nodes, this.loadedImageNodes);
+      for (const touched of this.loadedImageNodes) this.drawEdgesFor(touched);
+      this.loadedImageNodes.clear();
+      this.measureCanvasExtent();
+      this.applyView();
+      this.handwriting?.render();
+    });
+  }
+
+  private tidyLoadedImageBranches(nodes: readonly MindNode[], loaded: Set<string>): void {
+    if (!loaded.size) return;
+    const measured = nodes.flatMap(node => {
+      const element = this.nodeEls.get(node.id);
+      return element ? [{ ...node, ...nodeRect(element) }] : [];
+    });
+    const byId = new Map(measured.map(node => [node.id, node]));
+    const roots = new Set<string>();
+    for (const id of loaded) {
+      const node = byId.get(id);
+      if (!node?.parentId || !measured.some(sibling => sibling.id !== id &&
+          sibling.parentId === node.parentId && nodeBoundsOverlap(node, sibling))) continue;
+      const rootId = branchTreeRootId(byId, id);
+      if (rootId) roots.add(rootId);
+    }
+    for (const rootId of roots) {
+      const positions = layoutTreeSubtreeGuarded(measured, rootId, this.plugin.store.settings.layout,
+        branchDensityScale(this.currentCanvas()?.display?.branchDensity));
+      if (!positions) continue;
+      for (const [id, point] of positions) {
+        const node = byId.get(id)!;
+        const element = this.nodeEls.get(id)!;
+        if (node.x === point.x && node.y === point.y) continue;
+        Object.assign(node, point);
+        element.style.left = `${point.x}px`;
+        element.style.top = `${point.y}px`;
+        loaded.add(id);
+      }
+    }
+  }
+
+  private excerptDocumentPath(): string | undefined {
+    return this.options.activeDocumentPath?.() ?? this.currentScope() ?? undefined;
+  }
+
+  private effectiveExcerptParent(): ReturnType<typeof resolveEffectiveExcerptParentId> {
+    const selected = this.selectedIds.size === 1 ? this.selectedIds.values().next().value : undefined;
+    return resolveEffectiveExcerptParentId(this.plugin.store, this.currentCanvasId(), selected, this.excerptDocumentPath());
+  }
+
+  private syncExcerptIndicator(element: HTMLElement, id: string, destination: ReturnType<typeof resolveEffectiveExcerptParentId>,
+    header = element.querySelector<HTMLElement>(".ms-node-header")): void {
+    if (!header) return;
+    element.toggleAttribute("data-excerpt-last-anchor", id === destination?.anchorNodeId);
+    if (id === destination?.anchorNodeId) element.dataset.excerptLastAnchor = "true";
+    const existing = header.querySelector(".ms-node-anchor-flag");
+    if (id !== destination?.nodeId) { existing?.remove(); return; }
+    if (existing) return;
+    const flag = el("button", {
+      type: "button", class: "ms-node-anchor-flag", "data-excerpt-parent-flag": "true",
+      "aria-label": "当前摘录父节点", "aria-haspopup": "menu", title: "当前摘录父节点",
+      style: "display:inline-grid;place-items:center;width:22px;background:#e9edff;color:#343fb0",
+    });
+    setIcon(flag, "flag");
+    const icon = flag.querySelector("svg");
+    if (icon) {
+      icon.setAttribute("aria-hidden", "true");
+      icon.style.width = icon.style.height = "14px";
+    }
+    flag.addEventListener("click", event => {
+      event.stopPropagation();
+      this.openExcerptFlagMenu(flag, id);
+    });
+    header.append(flag);
+  }
+
+  private openExcerptFlagMenu(flag: HTMLElement, nodeId: string): void {
+    const store = this.plugin.store, canvasId = this.currentCanvasId();
+    const set = excerptStudySet(store, canvasId);
+    if (!canvasId || !set) return;
+    const setDestination = (destination: typeof set.excerptDestination) => {
+      if (this.currentCanvasId() !== canvasId) return;
+      store.updateStudySet(set.id, { excerptDestination: destination });
+      this.requestRender(false);
+      this.plugin.refreshMindmap();
+    };
+    const menu = new Menu();
+    menu.addItem(item => item.setTitle("恢复默认").onClick(() => setDestination(undefined)));
+    menu.addItem(item => item.setTitle("选择其他父节点…").onClick(() => {
+      openExcerptNodePicker(store, "选择其他父节点", parent => {
+        if (parent) setDestination({ mode: "parent", canvasId, nodeId: parent.id });
+      }, { canvasId });
+    }));
+    menu.addItem(item => item.setTitle("切换跟随上次摘录").onClick(() => {
+      const node = store.getNode(nodeId);
+      if (node && !node.hidden && node.canvasId === canvasId) {
+        setDestination({ mode: "last", canvasId, nodeId, asChild: true });
+      }
+    }));
+    const box = flag.getBoundingClientRect();
+    menu.showAtPosition({ x: box.left, y: box.bottom });
+  }
+
   private makeNodeDiv(n: MindNode, recallActive = this.isRecallHierarchyActive(),
-    hasChildren = this.plugin.store.nodes.some(child => child.parentId === n.id)): HTMLElement {
+    hasChildren = this.plugin.store.nodes.some(child => child.parentId === n.id),
+    destination?: ReturnType<typeof resolveEffectiveExcerptParentId>, rendering = false): HTMLElement {
     const content = nodeContent(this.plugin.store, n);
     const card = n.cardId ? this.plugin.store.getCard(n.cardId) : undefined;
     let cls = "ms-node" + (n.parentId === null ? " is-root" : "");
@@ -2168,6 +2302,7 @@ export class MindmapRenderer {
       showNodeActions(this.plugin, [...this.selectedIds], event, () => { this.revealedIds.clear(); this.render(); });
     });
     header.append(more);
+    this.syncExcerptIndicator(div, n.id, destination, header);
     if (n.reference) header.append(el("span", { class: "ms-node-reference", text: "↔", title: "共享引用：内容与其他引用同步", "aria-label": "共享引用" }));
     if (!display?.hideLinks && card && (card.docPath || card.sources?.some((source) => source.docPath))) {
       const jump = el("button", { class: "ms-node-source", text: "›", type: "button", "aria-label": "跳转到原文", title: "跳转到原文" });
@@ -2205,18 +2340,11 @@ export class MindmapRenderer {
           const display = media ? cardCommentImage(this.plugin, media, { className: "ms-node-img", alt: "卡片图片" }) : img;
           const renderedImage = display instanceof HTMLImageElement ? display : display.querySelector("img");
           if (media) renderedImage?.addEventListener("click", event => { event.stopPropagation(); openImageLightbox(source); });
-          if (renderedImage && !renderedImage.complete) {
-            renderedImage.addEventListener("load", () => {
-              if (this.nodeEls.get(n.id) !== div || !div.isConnected) return;
-              this.drawEdgesFor(n.id);
-              const { x, y, width, height } = nodeRect(div);
-              const right = x + width + 80, bottom = y + height + 80;
-              if (right > this.baseW || bottom > this.baseH) {
-                this.baseW = Math.max(this.baseW, right);
-                this.baseH = Math.max(this.baseH, bottom);
-                this.applyView(false);
-              }
-            }, { once: true });
+          if (renderedImage) {
+            renderedImage.style.maxHeight = `${NODE_IMAGE_MAX_HEIGHT}px`;
+            if (renderedImage.complete && renderedImage.naturalHeight) {
+              if (n.parentId && rendering) this.loadedImageNodes.add(n.id);
+            } else renderedImage.addEventListener("load", () => this.queueImageLayout(n.id, div), { once: true });
           }
           frame.append(display);
           for (const mask of masks) {
@@ -2424,8 +2552,8 @@ export class MindmapRenderer {
     e.preventDefault(); e.stopPropagation();
     this.dragged = false;
     const pointerId = e.pointerId, startX = e.clientX, startY = e.clientY;
-    const dragScale = this.viewScale, ox = n.x, oy = n.y;
     const dragRect = nodeRect(div);
+    const dragScale = this.viewScale, ox = dragRect.x, oy = dragRect.y;
     let nextX = ox, nextY = oy;
     let branch: MindNode[] = [];
     const branchIds = new Set<string>();
@@ -3005,9 +3133,11 @@ export class MindmapRenderer {
   }
 
   private applySelectionClasses(): void {
+    const destination = this.effectiveExcerptParent();
     this.nodeEls.forEach((d, id) => {
       d.classList.toggle("is-selected", this.selectedIds.has(id));
       d.setAttribute("data-selected", String(this.selectedIds.has(id)));
+      this.syncExcerptIndicator(d, id, destination);
     });
     this.renderedSelectionKey = this.selectionKey();
     this.updateNodeToolbar();
@@ -3639,7 +3769,9 @@ export class MindmapRenderer {
     const routes = [...this.edgeEls].flatMap(([id, entry]) => {
       const { from, to } = entry.ref;
       const structural = entry.path.hasAttribute("data-branch-node");
-      if (from !== nodeId && to !== nodeId && !(structural && from === parentId)) return [];
+      const siblingRoute = structural && from === parentId;
+      const reverseSiblingRoute = entry.routing.reverseStructural && to === parentId;
+      if (from !== nodeId && to !== nodeId && !siblingRoute && !reverseSiblingRoute) return [];
       const a = rect(from), b = rect(to);
       if (!a || !b) return [];
       const input: EdgeGeometryInput = { ...entry.routing, from: a, to: b };
@@ -3889,7 +4021,7 @@ export class MindmapRenderer {
     store.libraryTransaction("摘录拖入脑图", () => {
       const placement = store.isFreeExcerptMode?.(studySetId)
         ? { parentId: null }
-        : connectedExcerptPlacement(store, destination, canvasId, excerpt, this.selectedViewNode()?.id,
+        : connectedExcerptPlacement(store, canvasId, excerpt, this.selectedViewNode()?.id,
           () => this.ensureRoot(docPath), chapter => this.addPlacedNode({ ...chapter, color: this.branchColor(1) }));
       const node: MindNode = {
         id: uid("node"),
@@ -4144,8 +4276,10 @@ export class MindmapRenderer {
     const isTarget = destination?.mode === "parent" && destination.canvasId === canvasId && destination.nodeId === id;
     menu.addItem(item => item.setTitle(isTarget ? "取消摘录父节点" : "设为摘录父节点").onClick(() => {
       const node = store.getNode(id);
-      if (!node || node.canvasId !== canvasId) return;
+      if (!node || node.hidden || node.canvasId !== canvasId) return;
       store.updateStudySet(set.id, { excerptDestination: isTarget ? undefined : { mode: "parent", canvasId, nodeId: id } });
+      this.requestRender(false);
+      this.plugin.refreshMindmap();
       new Notice(isTarget ? "已恢复默认摘录落点" : `固定父节点 · 连到「${nodeContent(store, node).title || "未命名节点"}」下`);
     }));
     const isLast = destination?.mode === "last" && destination.nodeId === id &&
@@ -4154,6 +4288,8 @@ export class MindmapRenderer {
       const node = store.getNode(id);
       if (!node || node.hidden || node.canvasId !== canvasId) return;
       store.updateStudySet(set.id, { excerptDestination: isLast ? undefined : { mode: "last", canvasId, nodeId: id, asChild: true } });
+      this.requestRender(false);
+      this.plugin.refreshMindmap();
       new Notice(isLast ? "已恢复默认摘录落点" : "下一条摘录将放在此节点下");
     }));
   }

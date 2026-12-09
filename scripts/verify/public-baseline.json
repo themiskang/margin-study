@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 167,
-  "source": "Including FB7-02 reader-tool-sync-and-lasso-excerpt, scripts/verify.mjs registers 167 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 168,
+  "source": "Including FB7-03 mindmap-follow-flag-and-tidy, scripts/verify.mjs registers 168 public automated suites with zero private fixture dependencies."
 }

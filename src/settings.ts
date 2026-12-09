@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储与手写控制器。
  * [OUTPUT]: 提供插件设置面板。
- * [POS]: 按用途呈现插件设置。同步页面菜单设置，并通知已打开的视图。
+ * [POS]: 按用途呈现插件设置。同步页面菜单和默认摘录落点，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { App, PluginSettingTab, Setting, Notice, Platform } from "obsidian";
@@ -349,6 +349,18 @@ export class MarginStudySettingTab extends PluginSettingTab {
           this.plugin.store.save();
         });
       });
+
+    new Setting(containerEl)
+      .setName("默认摘录落点")
+      .setDesc("指定学习集未选定落点时，新摘录连接到哪里。")
+      .addDropdown(dd => dd
+        .addOption("default", "连到文档根节点")
+        .addOption("last", "跟随上次摘录节点")
+        .setValue(s.defaultExcerptDestination ?? "default")
+        .onChange(value => {
+          s.defaultExcerptDestination = value === "last" ? "last" : "default";
+          this.plugin.store.save("workspaceMeta");
+        }));
 
     new Setting(containerEl)
       .setName("标签配色")

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 编辑器、学习库事务、脑图落点和阅读器菜单分组。
- * [OUTPUT]: 提供 Markdown 选区摘录和独立阅读器的工作区、脑图与复习按钮。入图时推进锚点并整理分支。
+ * [OUTPUT]: 提供 Markdown 选区摘录和独立阅读器的工作区、脑图与复习按钮。沿文档所属画布推进锚点。保存落点并整理分支。
  * [POS]: 原生笔记保留编辑器。显式摘录把选区文字及来源路径写入当前脑图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { markReaderMenuGroup } from "../annot/readerMenuGroups";
 import { Notice, TFile } from "obsidian";
 import type { MarkdownView, View } from "obsidian";
 import type MarginStudyPlugin from "../main";
-import { advanceLastExcerptDestination, arrangeExcerptBranch, connectedExcerptPlacement, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
+import { advanceLastExcerptDestination, arrangeExcerptBranch, connectedExcerptPlacement, effectiveExcerptMode, excerptDocumentCanvasId, excerptStudySet, insertExcerptNode, placeConnectedExcerptNode } from "../annot/baseController";
 import { placeNode } from "../mindmap/nodePlacement";
 import { showExcerptNotice } from "../study/excerptNotice";
 import { todayStr } from "../srs";
@@ -94,12 +94,13 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
   const text = selection.trim();
   if (!text || file.extension.toLowerCase() !== "md") return;
   const { store, studyWorkspace } = plugin;
-  const { activeCanvasId: canvasId, activeStudySetId } = store;
+  const canvasId = excerptDocumentCanvasId(store, file.path);
+  const set = excerptStudySet(store, canvasId);
   const card: Card = {
     id: uid("card"), docPath: file.path, type: "excerpt", front: text,
     color: store.settings.defaultColor, tags: [], links: [], createdAt: todayStr(),
   };
-  const destination = store.studySets.find(set => set.id === activeStudySetId)?.excerptDestination;
+  const mode = effectiveExcerptMode(store, set);
   const place = (node: MindNode) => placeNode(store, node, studyWorkspace?.getMindmapNodeBounds(canvasId));
   const ensureRoot = () => {
     const root = store.nodes.find(node => node.canvasId === canvasId && node.docPath === file.path &&
@@ -110,13 +111,14 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
       x: 40, y: 40, collapsed: false }));
     return id;
   };
+  const beforeDestination = set?.excerptDestination;
   try {
     store.libraryTransaction("摘录 Markdown 选区", () => {
       store.addCard(card);
-      const free = store.isFreeExcerptMode() || destination?.mode === "document";
-      const selected = destination?.mode === "selection" || destination?.mode === "last" ? studyWorkspace?.excerptPlacement() : undefined;
+      const free = mode === "free" || mode === "document";
+      const selected = mode === "selection" || mode === "last" ? studyWorkspace?.excerptPlacement() : undefined;
       const placement = free ? null : connectedExcerptPlacement(
-        store, destination, canvasId, card, selected?.parentId, ensureRoot, node => store.addNode(place(node)),
+        store, canvasId, card, selected?.parentId, ensureRoot, node => store.addNode(place(node)),
       );
       const position = free ? studyWorkspace?.freeExcerptAnchor() : placement?.pinned ?? selected;
       const node: MindNode = {
@@ -128,8 +130,9 @@ export function excerptMarkdownSelection(plugin: MarginStudyPlugin, file: TFile,
       const positioned = placeConnectedExcerptNode(store, node, placement, bounds);
       insertExcerptNode(store, positioned, placement?.pinned);
       arrangeExcerptBranch(store, positioned, bounds);
-      if (placement?.advanceLast) advanceLastExcerptDestination(store, activeStudySetId, canvasId, node.id);
+      if (placement?.advanceLast) advanceLastExcerptDestination(store, set?.id, canvasId, node.id);
     });
+    if (set?.excerptDestination !== beforeDestination) store.save("workspaceMeta");
   } catch (error) {
     new Notice("摘录失败：" + String(error));
     return;

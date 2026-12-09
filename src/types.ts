@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、页面菜单设置、画布外观、摘录落点和文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、页面菜单设置、画布外观、全局与学习集摘录落点、文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -493,6 +493,7 @@ export interface MarginStudySettings {
   autoNodeOnCard: boolean; // 生成卡片时自动在脑图创建对应节点（仿 MN 实时联动）
   /** 缺省时自动连到文档中心。关闭时，默认摘录落点不建立连线。 */
   excerptAutoConnect?: boolean;
+  defaultExcerptDestination?: "default" | "last";
   tagColors: Record<string, string>; // 标签 → 颜色 hex
   backupEnabled: boolean; // 每日自动备份 data.json
   lastBackup?: string; // 上次自动备份日期 YYYY-MM-DD（按天去重）
@@ -546,6 +547,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   autoCardOnRegion: true,
   autoReview: false,
   autoNodeOnCard: true,
+  defaultExcerptDestination: "default",
   tagColors: {},
   backupEnabled: true,
   replaceNativeReader: true, // 默认替代原生查看器（原生查看器会被本插件注入的 pdf worker 干扰而空白，故默认开）

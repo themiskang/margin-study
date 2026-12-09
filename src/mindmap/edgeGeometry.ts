@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 接收节点矩形、连线端口、分支样式与连线形态。
  * [OUTPUT]: 提供端口定位、兄弟主干坐标、连线路径与导出边界。
- * [POS]: 为脑图渲染、图像导出和 Canvas 交换统一端口规则。
+ * [POS]: 为脑图和导出统一端口规则。自动右向同列结构线共享折线主干。双向关联保留对称曲线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { EdgePort, MindmapDisplaySettings } from "../types";
@@ -164,7 +164,32 @@ export function computeSiblingBusCoords(edges: readonly SiblingBusEdge[]): Map<s
 export function computeRoutedEdgeGeometries(
   edges: readonly { id: string; fromId: string; structural: boolean; input: EdgeGeometryInput }[],
 ): Map<string, ComputedEdgeGeometry> {
-  const resolved = edges.map(edge => ({ ...edge, route: resolveRouting(edge.input) }));
+  const routeKey = (from: RectBox, to: RectBox) =>
+    JSON.stringify([from.x, from.y, from.width, from.height, to.x, to.y, to.width, to.height]);
+  // 双向已有连线共用一条对称曲线，避免折线和反向曲线围成回环。
+  const reverseRoutes = new Set(edges.filter(edge => !edge.structural && edge.input.reverseStructural)
+    .map(({ input }) => routeKey(input.to, input.from)));
+  const rightColumns = new Map<string, { x: number; count: number; aligned: boolean }>();
+  const usesRightColumn = ({ structural, input }: (typeof edges)[number]) => {
+    const { from, to, fromPort, toPort, branchStyle, connector } = input;
+    return structural && branchStyle === "right" && connector === "auto"
+      && from.x + from.width + 4 < to.x && !edgePortToCanvasSide(fromPort) && !edgePortToCanvasSide(toPort)
+      && (!reverseRoutes.size || !reverseRoutes.has(routeKey(from, to)));
+  };
+  for (const edge of edges) {
+    if (!usesRightColumn(edge)) continue;
+    const x = edge.input.to.x;
+    const column = rightColumns.get(edge.fromId) ?? { x, count: 0, aligned: true };
+    column.count++;
+    column.aligned &&= Math.abs(x - column.x) <= 1;
+    rightColumns.set(edge.fromId, column);
+  }
+  const resolved = edges.map(edge => {
+    const column = rightColumns.get(edge.fromId);
+    const routing = column?.aligned && column.count > 1 && usesRightColumn(edge)
+      ? { ...edge.input, connector: "elbow" as const } : edge.input;
+    return { ...edge, route: resolveRouting(routing) };
+  });
   const buses = computeSiblingBusCoords(resolved.filter(edge => edge.structural).map(({ id, fromId, input, route }) => ({
     id, fromId, fromRect: input.from, toRect: input.to, branchStyle: input.branchStyle, ...route,
   })));

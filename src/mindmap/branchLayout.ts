@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 接收节点层级、可见状态、实测矩形、分支样式与间距倍率。
  * [OUTPUT]: 计算整图、避让邻树的增量排布和新增子节点的位置。
- * [POS]: 阅读器与脑图共用计算，调用方在原事务中提交坐标。
+ * [POS]: 下方根树阻挡时尝试纵向避让。调用方决定坐标仅用于显示或随编辑提交。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { MindmapDisplaySettings } from "../types";
-import type { NodeBounds } from "./nodePlacement";
+import { nodeBoundsOverlap, type NodeBounds } from "./nodePlacement";
 
 type Point = Pick<NodeBounds, "x" | "y">;
 type Size = Pick<NodeBounds, "width" | "height">;
@@ -197,14 +197,29 @@ export function layoutTreeSubtreeGuarded(
   nodes: readonly LayoutNode[], rootId: string, style: string, density = 1,
 ): Map<string, Point> | null {
   const byId = new Map(nodes.map(node => [node.id, node]));
-  const visible = nodes.filter(node => branchTreeRootId(byId, node.id) !== undefined);
+  const roots = new Map(nodes.map(node => [node.id, branchTreeRootId(byId, node.id)]));
+  const visible = nodes.filter(node => roots.get(node.id) !== undefined);
   const positions = layoutBranches(visible, [rootId], style, true, density);
   const blockers = visible.filter(node => !positions.has(node.id));
+  const branch = visible.filter(node => positions.has(node.id)).map(node => ({ ...node, ...positions.get(node.id)! }));
   const clearance = 4;
-  for (const [id, { x, y }] of positions) {
-    const { width, height } = byId.get(id)!;
-    if (blockers.some(box => x < box.x + box.width + clearance && x + width + clearance > box.x
-      && y < box.y + box.height + clearance && y + height + clearance > box.y)) return null;
+  const root = byId.get(rootId);
+  let shiftUp = 0;
+  for (const node of branch) {
+    for (const blocker of blockers) {
+      if (!nodeBoundsOverlap(node, blocker, clearance)) continue;
+      const otherRoot = byId.get(roots.get(blocker.id)!);
+      if (!root || !otherRoot || otherRoot.y < root.y + root.height) return null;
+      shiftUp = Math.max(shiftUp, node.y + node.height + clearance - blocker.y);
+    }
+  }
+  // 只有下方根树阻挡时才上移。保留整棵树的列坐标和层级间距。
+  if (shiftUp) {
+    for (const node of branch) {
+      const shifted = { ...node, y: node.y - shiftUp };
+      if (shifted.y < 0 || blockers.some(blocker => nodeBoundsOverlap(shifted, blocker, clearance))) return null;
+      positions.set(node.id, { x: shifted.x, y: shifted.y });
+    }
   }
   return positions;
 }

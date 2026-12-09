@@ -1,19 +1,22 @@
 /**
- * [INPUT]: 读取摘录落点、脑图可见状态和新摘录节点。使用脑图选择器改挂摘录。
+ * [INPUT]: 读取摘录落点、脑图可见状态和文档所属画布。使用脑图选择器改挂摘录。
  * [OUTPUT]: 提供脑图定位、撤回、摘录去向、复习和卡片详情。
- * [POS]: 跟着选中时保留脑图选区，由用户点击通知定位新节点。
+ * [POS]: 跟着选中或跨画布时，由用户点击通知定位新节点。变更落点后刷新旗帜。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Menu, Notice } from "obsidian";
-import { advanceLastExcerptDestination } from "../annot/baseController";
+import { advanceLastExcerptDestination, excerptDocumentCanvasId, excerptStudySet } from "../annot/baseController";
 import type MarginStudyPlugin from "../main";
 
 export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, options: { timeout?: number } = {}): Notice {
   const notice = new Notice("已加入脑图", options.timeout ?? 6000);
   const host = notice.noticeEl;
   if (!host) return notice;
-  const workspace = plugin.studyWorkspace;
-  const node = plugin.store.nodes.find(item => item.cardId === cardId && item.canvasId === plugin.store.activeCanvasId);
+  const { store, studyWorkspace: workspace } = plugin;
+  const docPath = store.getCard(cardId)?.docPath;
+  const canvasId = docPath ? excerptDocumentCanvasId(store, docPath) : store.activeCanvasId;
+  const node = store.nodes.find(item => item.cardId === cardId && item.canvasId === store.activeCanvasId)
+    ?? store.nodes.find(item => item.cardId === cardId && item.canvasId === canvasId);
   const addButton = (label: string, action: (button: HTMLButtonElement) => void) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -26,7 +29,7 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
   if (workspace && node) {
     const visible = workspace.isMindmapVisible();
     const studySet = plugin.store.studySets.find(set => set.id === plugin.store.activeStudySetId);
-    if (!visible || studySet?.excerptDestination?.mode === "selection") {
+    if (!visible || node.canvasId !== store.activeCanvasId || studySet?.excerptDestination?.mode === "selection") {
       addButton(visible ? "定位" : "打开脑图", () => {
         notice.hide();
         const locate = plugin.locateCard;
@@ -60,15 +63,16 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
       const text = plugin.store.getCard(cardId)?.front ?? "";
       void navigator.clipboard.writeText(text).catch(() => new Notice("复制失败"));
     }));
-    const store = plugin.store;
     const liveNode = () => {
       const current = node && store.getNode(node.id);
-      return current && !current.hidden && current.canvasId === store.activeCanvasId ? current : undefined;
+      return current && !current.hidden && current.canvasId === node.canvasId ? current : undefined;
     };
     menu.addItem(item => item.setTitle("后续摘录跟随此位置").setDisabled(!liveNode()).onClick(() => {
-      const current = liveNode(), setId = store.activeStudySetId;
+      const current = liveNode();
+      const setId = current && excerptStudySet(store, current.canvasId)?.id;
       if (!current || !setId) return;
       store.updateStudySet(setId, { excerptDestination: { mode: "last", canvasId: current.canvasId, nodeId: current.id } });
+      plugin.refreshMindmap();
       new Notice("后续摘录将跟随此位置");
     }));
     menu.addItem(item => item.setTitle("移动到其他节点…").setDisabled(!liveNode()).onClick(() => {
@@ -85,7 +89,7 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
             advanceLastExcerptDestination(store, setId, canvasId, current.id);
           });
           plugin.refreshMindmap();
-        }, { movingNodeId: moving.id });
+        }, { movingNodeId: moving.id, canvasId: moving.canvasId });
       }).catch(error => new Notice("无法打开摘录位置：" + String(error)));
     }));
     menu.addItem(item => item.setTitle("打开复习卡").onClick(() => {
@@ -105,7 +109,7 @@ export function showExcerptNotice(plugin: MarginStudyPlugin, cardId: string, opt
     menu.showAtPosition({ x: box.left, y: box.bottom });
   });
   addButton("摘录去向", () => {
-    if (workspace) {
+    if (workspace && (!node || node.canvasId === store.activeCanvasId)) {
       const target = workspace.containerEl.querySelector<HTMLButtonElement>('[aria-label="跟着选中"]');
       if (target) target.click();
       else workspace.chooseExcerptDestination();
@@ -120,11 +124,12 @@ async function openStandaloneExcerptDestination(plugin: MarginStudyPlugin, cardI
   const { store } = plugin;
   const card = store.getCard(cardId);
   if (!card) { new Notice("找不到摘录卡片"); return; }
-  if (!store.activeCanvasId) await plugin.openCardInMindmap(cardId, card.docPath, { ensureNode: true });
+  if (!excerptDocumentCanvasId(store, card.docPath)) await plugin.openCardInMindmap(cardId, card.docPath, { ensureNode: true });
   const { openExcerptNodePicker } = await import("../mindmap/mindmapRenderer");
   openExcerptNodePicker(store, "选择脑图摘录位置", (parent, canvasId, setId) => {
     if (!parent) return;
     store.updateStudySet(setId, { excerptDestination: { mode: "last", canvasId, nodeId: parent.id, asChild: true } });
+    plugin.refreshMindmap();
     new Notice("后续摘录将跟随此位置");
-  });
+  }, { canvasId: excerptDocumentCanvasId(store, card.docPath) });
 }
