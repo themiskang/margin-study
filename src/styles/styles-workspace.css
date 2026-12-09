@@ -1028,7 +1028,7 @@ body:not(.theme-dark):not(.ms-theme-dark) .ms-study-workspace[data-reading-theme
 /* A30: reference sidebar and responsive study-set card grid. */
 @media (min-width: 701px) {
   .ms-native-popover.ms-study-home.ms-study-home-screen { grid-template-columns: 272.5px minmax(0, 1fr); }
-  .ms-study-home-screen > .ms-native-popover-head strong { transform:translateY(21px); }
+  .ms-study-home-screen > .ms-native-popover-head strong { transform:translateY(24px); }
   .ms-study-home-screen .ms-study-home-navigation { position:absolute;left:0;top:0;bottom:0;grid-row:auto;width:265px;height:auto;min-height:0;margin-left:7.5px;padding:29px 6.5px 9px;background:var(--background-secondary);gap:0; }
   .ms-study-home-screen .ms-study-home-header-action { position:absolute;top:24px;box-sizing:border-box;width:30px;height:30px;min-height:30px;padding:5px;border:0;border-radius:15px;background:transparent;box-shadow:none;color:var(--text-muted); }
   .ms-study-home-screen .ms-study-home-navigation>button.ms-study-home-header-action { flex:none;width:30px!important;min-width:30px!important;max-width:30px!important;height:30px!important;min-height:30px!important;max-height:30px!important;margin:0!important;padding:5px!important; }

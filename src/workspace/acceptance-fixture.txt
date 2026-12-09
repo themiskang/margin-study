@@ -177,7 +177,9 @@ try{
     button(menu,second.name).click();await frame();button(p.root,'场景模板：'+second.name).click();menu=document.querySelector<HTMLElement>('#test-menu')!;
     assert(button(menu,second.name).getAttribute('aria-checked')==='true','template selection did not update check');menu.remove();
     button(p.root,'脑图：第二脑图').click();menu=document.querySelector<HTMLElement>('#test-menu')!;rows=[...menu.querySelectorAll<HTMLButtonElement>('button')];
-    assert(rows.length===9&&rows[1].textContent==='第二脑图'&&rows[1].getAttribute('aria-checked')==='true'&&!rows.some(row=>row.textContent==='主脑图'),'active map was split or omitted');
+    const expected=['关闭脑图','第二脑图','管理脑图','分支样式与外观…','一键排列整理','自动整理分支','大纲','卡片分组看板','导出思维导图','导出学习集','朗读卡片','在场景模板里设置…'];
+    const checkedMaps=rows.filter(row=>row.getAttribute('aria-checked')==='true'&&row.textContent!=='自动整理分支');
+    assert(rows.length===12&&rows.every((row,index)=>row.textContent===expected[index])&&checkedMaps.length===1&&checkedMaps[0]===rows[1]&&!rows.some(row=>row.textContent==='主脑图'),'active map was split or omitted');
     button(menu,'管理脑图').click();const dialog=document.querySelector<HTMLElement>('.ms-modal')!;button(dialog,'主脑图').click();await frame();
     assert(p.store.activeCanvasId===p.canvasId&&JSON.stringify(p.store.sceneTemplates)===templates&&JSON.stringify(p.store.cards)===cards,'switching maps or templates changed existing template or card data');
   });
@@ -188,7 +190,7 @@ try{
     p.app.vault.create=async(path:string,content:string)=>{exports.set(path,content);return new TFile(path);};
     const open=()=>{button(p.root,'脑图：主脑图').click();return document.querySelector<HTMLElement>('#test-menu')!;};
     let menu=open(),rows=[...menu.querySelectorAll<HTMLButtonElement>('button')];
-    assert(rows.length===9&&rows.every(row=>!row.disabled),'workspace menu availability incorrect');
+    assert(rows.length===12&&rows.every(row=>!row.disabled),'workspace menu availability incorrect');
     button(menu,'大纲').click();assert(p.root.querySelector('.ms-map-floating-panel .ms-outline-renderer'),'outline did not open');button(p.root,'关闭面板').click();
     button(open(),'卡片分组看板').click();assert(p.root.querySelector('.ms-map-floating-panel .ms-card-board'),'board did not open');button(p.root,'关闭面板').click();
     button(open(),'导出思维导图').click();await until(()=>exports.size===1,'Canvas export did not write');
@@ -797,34 +799,52 @@ try{
     const {p,scroll,world,point}=await freshPinchScene();
     await wait(200);
     const node=mapCard(p,'beta-node');node.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    const initialScrollTop=scroll.scrollTop,initialScale=mindmapScale(world);
+    const initialViewportTop=scroll.getBoundingClientRect().top;
+    const worldTop=world.getBoundingClientRect().top-initialViewportTop+initialScrollTop;
+    const anchorY=point.y-initialViewportTop;
+    const fingerHalfDistance=40,initialFingerDistance=2*fingerHalfDistance;
+    const fingerTravel=Array.from({length:120},(_,index)=>({x:(index+1)*.3,y:(index+1)*.02}));
     const rect=Element.prototype.getBoundingClientRect, width=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetWidth')!,height=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetHeight')!;
     const reads={rect:0,width:0,height:0},writes={width:0,height:0,left:0,top:0,transform:0},properties=['width','height','left','top','transform'] as const;
     const nativeRaf=window.requestAnimationFrame,frames:{reads:number;sizeWrites:number;transformWrites:number}[]=[];let measuring=false;
     const send=(target:EventTarget,type:string,id:number,x:number,y:number)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:id,clientX:x,clientY:y}));
-    send(scroll,'pointerdown',301,point.x-40,point.y);send(scroll,'pointerdown',302,point.x+40,point.y);
+    send(scroll,'pointerdown',301,point.x-fingerHalfDistance,point.y);
+    send(scroll,'pointerdown',302,point.x+fingerHalfDistance,point.y);
     Element.prototype.getBoundingClientRect=function(){if(measuring)reads.rect++;return rect.call(this);};
     Object.defineProperty(HTMLElement.prototype,'offsetWidth',{...width,get(){if(measuring)reads.width++;return width.get!.call(this);}});
     Object.defineProperty(HTMLElement.prototype,'offsetHeight',{...height,get(){if(measuring)reads.height++;return height.get!.call(this);}});
     for(const name of properties)Object.defineProperty(world.style,name,{configurable:true,get(){return this.getPropertyValue(name);},set(value){if(measuring)writes[name]++;this.setProperty(name,value);}});
     try{
-      for(let index=0;index<120;index++){
+      for(const travel of fingerTravel){
         window.requestAnimationFrame=((callback:FrameRequestCallback)=>nativeRaf.call(window,time=>{
           const beforeReads=reads.rect+reads.width+reads.height,beforeSizes=writes.width+writes.height+writes.left+writes.top,beforeTransforms=writes.transform;
           measuring=true;
           try{callback(time);}finally{measuring=false;frames.push({reads:reads.rect+reads.width+reads.height-beforeReads,sizeWrites:writes.width+writes.height+writes.left+writes.top-beforeSizes,transformWrites:writes.transform-beforeTransforms});}
         })) as typeof window.requestAnimationFrame;
-        try{send(window,'pointermove',302,point.x+40+(index+1)*.3,point.y+(index+1)*.02);}finally{window.requestAnimationFrame=nativeRaf;}
+        try{send(window,'pointermove',302,point.x+fingerHalfDistance+travel.x,point.y+travel.y);}finally{window.requestAnimationFrame=nativeRaf;}
         await frame();
       }
     }finally{
       window.requestAnimationFrame=nativeRaf;
       Element.prototype.getBoundingClientRect=rect;Object.defineProperty(HTMLElement.prototype,'offsetWidth',width);Object.defineProperty(HTMLElement.prototype,'offsetHeight',height);
       for(const name of properties)delete (world.style as any)[name];
-      send(window,'pointerup',302,point.x+76,point.y+2.4);send(window,'pointerup',301,point.x-40,point.y);
+      const lastTravel=fingerTravel[fingerTravel.length-1];
+      send(window,'pointerup',302,point.x+fingerHalfDistance+lastTravel.x,point.y+lastTravel.y);
+      send(window,'pointerup',301,point.x-fingerHalfDistance,point.y);
     }
     const output={reads,writes,frames:frames.length,scale:mindmapScale(world),scrollLeft:scroll.scrollLeft,scrollTop:scroll.scrollTop};
-    console.log('PINCH_120_RESULT '+JSON.stringify(output));
-    assert(frames.length===120&&frames.every(frame=>frame.reads===0&&frame.sizeWrites===0&&frame.transformWrites===1)&&reads.rect+reads.width+reads.height<=2&&output.scale===1.45031&&output.scrollLeft===695&&output.scrollTop===633,`Pinch callbacks only; excludes reading position tracking and document-load mind map refresh: ${JSON.stringify({output,frames})}`);
+    // Chromium 将每帧的 scrollTop 写入取整。下一帧从取整后的位置保持双指中点的世界坐标。
+    let expectedScrollTop=initialScrollTop,previousScale=initialScale;
+    for(const [index,travel] of fingerTravel.entries()){
+      const scale=index===fingerTravel.length-1?output.scale:initialScale*Math.hypot(initialFingerDistance+travel.x,travel.y)/initialFingerDistance;
+      const midpointY=anchorY+travel.y/2;
+      const anchorWorldY=(expectedScrollTop+midpointY-worldTop)/previousScale;
+      expectedScrollTop=Math.round(worldTop+anchorWorldY*scale-midpointY);
+      previousScale=scale;
+    }
+    console.log('PINCH_120_RESULT '+JSON.stringify({...output,expectedScrollTop}));
+    assert(frames.length===120&&frames.every(frame=>frame.reads===0&&frame.sizeWrites===0&&frame.transformWrites===1)&&reads.rect+reads.width+reads.height<=2&&output.scale===1.45031&&output.scrollLeft===695&&Math.abs(output.scrollTop-expectedScrollTop)<=1,`Pinch callbacks only; excludes reading position tracking and document-load mind map refresh: ${JSON.stringify({output,expectedScrollTop,frames})}`);
   });
   await test('Mind map node text and controls meet contrast requirements across themes',async()=>{
     const p=await fresh(),surface=p.root,settings=p.store.settings;

@@ -1,4 +1,9 @@
 /**
+ * [INPUT]: A01–A04 工具映射、合成 Obsidian 宿主及工作区夹具。
+ * [OUTPUT]: 场景工具顺序和状态、共用工作区验收与原版差距报告。
+ * [POS]: 与 acceptance.mjs 共用工作区夹具、界面文案映射和本地媒体响应。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ *
  * Candidate acceptance for A04: frozen A01 ordered controls -> product stable ID/action.
  * Real Store + real StudyWorkspaceView + synthetic in-memory host; no native-app claim.
  * Expectations come from A01-A04-id-action-map.json (candidate map), which is derived
@@ -25,9 +30,25 @@ const mapPath = resolve(process.argv[2] ?? publicFixture("alignment/A01-A04-id-a
 const map = JSON.parse(await readFile(mapPath, "utf8"));
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "marginstudy-scene-tools-")));
 
-for (const name of ["acceptance-fixture", "obsidian-fixture"])
-  await writeFile(join(temporary, name + ".ts"),
-    (await readFile(join(here, name + ".txt"), "utf8")).replaceAll("__PROJECT__", project));
+for (const name of ["acceptance-fixture", "obsidian-fixture"]) {
+  let source = (await readFile(join(here, name + ".txt"), "utf8")).replaceAll("__PROJECT__", project);
+  if (name === "acceptance-fixture") {
+    source = source.replaceAll('aria-label="StudySet"', 'aria-label="学习集"')
+      .replaceAll('aria-label="AI TOC"', 'aria-label="AI 目录"')
+      .replaceAll("button(nav,'AI TOC')", "button(nav,'AI 目录')")
+      .replaceAll("button(nav,'Indent')", "button(nav,'增加缩进')")
+      .replaceAll("button(nav,'Outdent')", "button(nav,'减少缩进')")
+      .replaceAll("button(nav,'Delete')", "button(nav,'删除')")
+      .replaceAll("button(settings,'Close')", "button(settings,'关闭')")
+      .replaceAll("button(prefs,'Close')", "button(prefs,'关闭')")
+      .replaceAll("textContent==='Extend'", "textContent==='留白'")
+      .replaceAll("node=>node.textContent==='留白'", "node=>node.dataset.actionId==='extend'")
+      .replaceAll("button(modal,'Cancel')", "button(modal,'取消')")
+      .replaceAll("button(document.querySelector('[aria-label=\"AI 目录\"]')!,'Cancel')", "button(document.querySelector('[aria-label=\"AI 目录\"]')!,'取消')")
+      .replaceAll("input.value='Renamed';button(dialog,'OK')", "input.value='Renamed';button(dialog,'确定')");
+  }
+  await writeFile(join(temporary, name + ".ts"), source);
+}
 for (const name of ["fakePdf", "fakeMammoth"])
   await writeFile(join(temporary, name + ".ts"),
     await readFile(join(project, "src/documents/acceptance-fixtures", name + ".txt"), "utf8"));
@@ -55,6 +76,11 @@ await build({ entryPoints: [join(temporary, "acceptance-fixture.ts")], bundle: t
 const allowed = new Set(["index.html", "fixture.js", "styles.css"]);
 const server = createServer(async (request, response) => {
   const name = new URL(request.url, "http://127.0.0.1").pathname.slice(1) || "index.html";
+  if (name === "_capacitor_file_/_marginstudy-media/test.png") {
+    response.setHeader("Content-Type", "image/png");
+    response.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aN0AAAAASUVORK5CYII=", "base64"));
+    return;
+  }
   if (!allowed.has(name)) { response.statusCode = 404; response.end(); return; }
   response.setHeader("Content-Type", name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html; charset=utf-8");
   response.end(await readFile(join(temporary, name)));

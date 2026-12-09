@@ -12,7 +12,12 @@
   },
   "productSource": {
     "path": "src/workspace/studyWorkspace.ts",
-    "sha256": "f10465087307af7c36e04cc99c8d49188cee00c3cb523f190bae1a9116b1f4e0"
+    "sha256": "f01d5b1b136531104683a34e0fe97b3f0b2ba9b78db5e340352c376bb805f9e4",
+    "templates": {
+      "path": "src/workspace/scenes.ts",
+      "sha256": "bfa1fdee0221945eefce70da689b571127b4d86dcfcb7f14fcfefe35a384e28c"
+    },
+    "note": "Rendered labels and data-ms-tool keys come from the built-in toolbar renderer. Totals and native comparison statuses refer to the frozen A01 controls. Entries without an A01 order describe product tools only."
   },
   "stableIdPolicy": "Product stable key = the semantic tool key already used by src/workspace/scenes.ts (excerpt.hand, pen.1, ...). Proposed DOM hook: data-ms-tool=\"<key>\" on the scene tool button. The key space is local to MarginStudy; it does not claim MN internal IDs.",
   "tabs": {
@@ -59,7 +64,10 @@
       "productExpectedTools": [
         "主题",
         "标题链接",
-        "块选择"
+        "块选择",
+        "撤销",
+        "重做",
+        "更多"
       ],
       "controls": [
         {
@@ -159,6 +167,48 @@
           "sourceLine": null,
           "status": "different-behavior",
           "note": "native AXPopUpButton vs product toggle button with aria-expanded; same last position"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "撤销",
+          "productKey": "undo",
+          "action": "history:undo",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"reading\"] [data-ms-tool=\"undo\"]",
+          "sourceLine": 4,
+          "status": "mapped",
+          "note": "applyHistory(false)"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "重做",
+          "productKey": "redo",
+          "action": "history:redo",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"reading\"] [data-ms-tool=\"redo\"]",
+          "sourceLine": 5,
+          "status": "mapped",
+          "note": "applyHistory(true)"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "更多",
+          "productKey": "scene.more",
+          "action": "menu:document-more",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"reading\"] [data-ms-tool=\"scene.more\"]",
+          "sourceLine": 6,
+          "status": "mapped",
+          "note": "openLayoutMenu(button)"
         }
       ]
     },
@@ -173,12 +223,16 @@
         "手型（摘录笔盒）",
         "文本",
         "矩形",
-        "更多",
+        "留白",
+        "套索",
+        "连续摘录",
+        "铅笔笔尖",
         "撤销",
         "重做",
         "标题链接",
         "块选择",
-        "文档笔记本"
+        "文档笔记本",
+        "更多"
       ],
       "controls": [
         {
@@ -289,7 +343,7 @@
           "action": "menu:document-more",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"excerpt.more\"]",
-          "sourceLine": 4,
+          "sourceLine": 13,
           "status": "mapped",
           "note": "openLayoutMenu() opens the document-more popover"
         },
@@ -298,14 +352,14 @@
           "nativeLabel": "铅笔笔尖",
           "nativeId": "pencil.tip",
           "contractKey": "pencil.tip",
-          "productLabel": null,
+          "productLabel": "铅笔笔尖",
           "productKey": "ink",
           "action": "reader-tool:pen",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"ink\"]",
+          "sourceLine": 7,
           "status": "missing",
-          "note": "no excerpt-scene entry; only the legacy bar exposes an ink pen"
+          "note": "Frozen A04 status: missing. Current product control calls setReaderHandwritingMode(\"pen\"). Native behavior is unverified."
         },
         {
           "order": 10,
@@ -317,7 +371,7 @@
           "action": "history:undo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"undo\"]",
-          "sourceLine": 5,
+          "sourceLine": 8,
           "status": "mapped",
           "note": "applyHistory(false)"
         },
@@ -331,7 +385,7 @@
           "action": "history:redo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"redo\"]",
-          "sourceLine": 6,
+          "sourceLine": 9,
           "status": "mapped",
           "note": "applyHistory(true)"
         },
@@ -345,7 +399,7 @@
           "action": "toggle:title-links",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"title-links\"]",
-          "sourceLine": 7,
+          "sourceLine": 10,
           "status": "mapped",
           "note": "reader.setTitleLinksEnabled(!current)"
         },
@@ -359,7 +413,7 @@
           "action": "toggle:block-selection",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"block-selection\"]",
-          "sourceLine": 8,
+          "sourceLine": 11,
           "status": "mapped",
           "note": "toggleBlockSelection()"
         },
@@ -373,7 +427,7 @@
           "action": "open:document-navigation",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"document-notebook\"]",
-          "sourceLine": 9,
+          "sourceLine": 12,
           "status": "mapped",
           "note": "toggleDocumentNavigation()"
         },
@@ -390,6 +444,48 @@
           "sourceLine": null,
           "status": "different-behavior",
           "note": "native AXPopUpButton vs product toggle button with aria-expanded; same last position"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "留白",
+          "productKey": "excerpt.extend",
+          "action": "reader-tool:extend",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"excerpt.extend\"]",
+          "sourceLine": 4,
+          "status": "mapped",
+          "note": "useReaderTool(\"extend\")"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "套索",
+          "productKey": "lasso",
+          "action": "mode:lasso",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"lasso\"]",
+          "sourceLine": 5,
+          "status": "mapped",
+          "note": "setReaderHandwritingMode(\"lasso\")"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "连续摘录",
+          "productKey": "continuous-excerpt",
+          "action": "toggle:continuous-excerpt",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"excerpt\"] [data-ms-tool=\"continuous-excerpt\"]",
+          "sourceLine": 6,
+          "status": "mapped",
+          "note": "toggleContinuousExcerpt()"
         }
       ]
     },
@@ -404,11 +500,16 @@
         "普通笔 1",
         "普通笔 2",
         "荧光笔",
+        "铅笔",
         "套索",
         "橡皮擦",
         "手形工具",
+        "文本框",
+        "图片框",
         "撤销",
-        "重做"
+        "重做",
+        "手写层",
+        "更多"
       ],
       "controls": [
         {
@@ -477,7 +578,7 @@
           "action": "preset:pen-one",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"pen.1\"]",
-          "sourceLine": 2,
+          "sourceLine": 1,
           "status": "mapped",
           "note": "setReaderHandwritingPreset(normalPens[0])"
         },
@@ -491,7 +592,7 @@
           "action": "preset:pen-two",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"pen.2\"]",
-          "sourceLine": 3,
+          "sourceLine": 2,
           "status": "mapped",
           "note": "setReaderHandwritingPreset(normalPens[1])"
         },
@@ -505,7 +606,7 @@
           "action": "preset:highlighter",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"highlighter\"]",
-          "sourceLine": 4,
+          "sourceLine": 3,
           "status": "mapped",
           "note": "setReaderHandwritingPreset(marker)"
         },
@@ -514,14 +615,14 @@
           "nativeLabel": "铅笔",
           "nativeId": "immersive.tool.sketch.3",
           "contractKey": "immersive.tool.sketch.3",
-          "productLabel": null,
+          "productLabel": "铅笔",
           "productKey": "pencil",
           "action": "preset:pencil",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"pencil\"]",
+          "sourceLine": 4,
           "status": "missing",
-          "note": "no handwriting-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls setReaderHandwritingPreset(pencil.id). Native behavior is unverified."
         },
         {
           "order": 9,
@@ -570,28 +671,28 @@
           "nativeLabel": "文本框",
           "nativeId": "immersive.tool.sketch.7",
           "contractKey": "immersive.tool.sketch.7",
-          "productLabel": null,
+          "productLabel": "文本框",
           "productKey": "text-box",
           "action": "insert:text-box",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"text-box\"]",
+          "sourceLine": 8,
           "status": "missing",
-          "note": "no handwriting-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls readerAction(\"文字批注\"). Native behavior is unverified."
         },
         {
           "order": 13,
           "nativeLabel": "图片框",
           "nativeId": "immersive.tool.sketch.8",
           "contractKey": "immersive.tool.sketch.8",
-          "productLabel": null,
+          "productLabel": "图片框",
           "productKey": "image-box",
           "action": "insert:image-box",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"image-box\"]",
+          "sourceLine": 9,
           "status": "missing",
-          "note": "no handwriting-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls readerAction(\"插入图片批注\"). Native behavior is unverified."
         },
         {
           "order": 14,
@@ -603,7 +704,7 @@
           "action": "history:undo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"undo\"]",
-          "sourceLine": 8,
+          "sourceLine": 10,
           "status": "mapped",
           "note": "applyHistory(false)"
         },
@@ -617,7 +718,7 @@
           "action": "history:redo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"redo\"]",
-          "sourceLine": 9,
+          "sourceLine": 11,
           "status": "mapped",
           "note": "applyHistory(true)"
         },
@@ -626,14 +727,14 @@
           "nativeLabel": "手写层",
           "nativeId": null,
           "contractKey": "mn5.semantic.15.手写层",
-          "productLabel": null,
+          "productLabel": "手写层",
           "productKey": "ink-layers",
-          "action": "toggle:ink-layers",
+          "action": "open:handwriting-settings",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"ink-layers\"]",
+          "sourceLine": 12,
           "status": "missing",
-          "note": "no handwriting-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls reader.openHandwritingSettings(button). Native behavior is unverified."
         },
         {
           "order": 17,
@@ -648,6 +749,20 @@
           "sourceLine": null,
           "status": "different-behavior",
           "note": "native AXPopUpButton vs product toggle button with aria-expanded; same last position"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "更多",
+          "productKey": "scene.more",
+          "action": "menu:document-more",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"handwriting\"] [data-ms-tool=\"scene.more\"]",
+          "sourceLine": 13,
+          "status": "mapped",
+          "note": "openLayoutMenu(button)"
         }
       ]
     },
@@ -663,10 +778,10 @@
         "层级",
         "复制移动",
         "链接",
-        "选择",
         "铅笔笔尖",
         "撤销",
-        "重做"
+        "重做",
+        "更多"
       ],
       "controls": [
         {
@@ -737,7 +852,7 @@
           "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"board\"]",
           "sourceLine": 1,
           "status": "mapped",
-          "note": "clicks the legacy root button 卡片分组看板"
+          "note": "renderer.openBoard()"
         },
         {
           "order": 6,
@@ -760,12 +875,12 @@
           "contractKey": "mn5.semantic.6.复制移动",
           "productLabel": "复制移动",
           "productKey": "copy-move",
-          "action": "legacy:复制与粘贴",
+          "action": "menu:copy-move",
           "container": "scene-tools",
-          "selector": null,
+          "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"copy-move\"]",
           "sourceLine": 3,
           "status": "wrong-container",
-          "note": "delegates rootTool(\"复制与粘贴\") — legacy bar, not scene-native"
+          "note": "Frozen A04 status: wrong-container. Current product control calls renderer.openSceneCopyMoveMenu(button). Native behavior is unverified."
         },
         {
           "order": 8,
@@ -774,26 +889,26 @@
           "contractKey": "mn5.semantic.7.链接",
           "productLabel": "链接",
           "productKey": "links",
-          "action": "legacy:连接卡片",
+          "action": "toggle:connect-mode",
           "container": "scene-tools",
-          "selector": null,
+          "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"links\"]",
           "sourceLine": 4,
           "status": "wrong-container",
-          "note": "delegates rootTool(\"连接卡片\") — legacy bar"
+          "note": "Frozen A04 status: wrong-container. Current product control calls renderer.toggleSceneConnectMode(). Native behavior is unverified."
         },
         {
           "order": 9,
           "nativeLabel": "选择",
           "nativeId": null,
           "contractKey": "mn5.semantic.8.选择",
-          "productLabel": "选择",
+          "productLabel": null,
           "productKey": "selection",
           "action": "legacy:多选",
           "container": "scene-tools",
           "selector": null,
-          "sourceLine": 5,
+          "sourceLine": null,
           "status": "wrong-container",
-          "note": "delegates rootTool(\"多选\") — legacy bar"
+          "note": "Selection has no standalone button in the current organize scene. The frozen container gap remains."
         },
         {
           "order": 10,
@@ -805,7 +920,7 @@
           "action": "mode:pen",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"ink\"]",
-          "sourceLine": 6,
+          "sourceLine": 5,
           "status": "mapped",
           "note": "setReaderHandwritingMode(\"pen\")"
         },
@@ -819,7 +934,7 @@
           "action": "history:undo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"undo\"]",
-          "sourceLine": 7,
+          "sourceLine": 6,
           "status": "mapped",
           "note": "applyHistory(false)"
         },
@@ -833,7 +948,7 @@
           "action": "history:redo",
           "container": "scene-tools",
           "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"redo\"]",
-          "sourceLine": 8,
+          "sourceLine": 7,
           "status": "mapped",
           "note": "applyHistory(true)"
         },
@@ -850,6 +965,20 @@
           "sourceLine": null,
           "status": "different-behavior",
           "note": "native AXPopUpButton vs product toggle button with aria-expanded; same last position"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "更多",
+          "productKey": "scene.more",
+          "action": "menu:document-more",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"organize\"] [data-ms-tool=\"scene.more\"]",
+          "sourceLine": 8,
+          "status": "mapped",
+          "note": "openLayoutMenu(button)"
         }
       ]
     },
@@ -865,7 +994,12 @@
         "重置",
         "AI提示",
         "回忆设置",
-        "手写"
+        "手写",
+        "自动加入复习",
+        "复习",
+        "撤销",
+        "重做",
+        "更多"
       ],
       "controls": [
         {
@@ -999,28 +1133,28 @@
           "nativeLabel": "带加号标记的叠放矩形",
           "nativeId": null,
           "contractKey": "mn5.semantic.9.带加号标记的叠放矩形",
-          "productLabel": null,
+          "productLabel": "自动加入复习",
           "productKey": "auto-review",
-          "action": "recall:auto-review",
+          "action": "toggle:auto-review",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"recall\"] [data-ms-tool=\"auto-review\"]",
+          "sourceLine": 6,
           "status": "missing",
-          "note": "no recall-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls toggle store.settings.autoReview and open the review deck picker when needed. Native behavior is unverified."
         },
         {
           "order": 11,
           "nativeLabel": "复习",
           "nativeId": null,
           "contractKey": "mn5.semantic.10.复习",
-          "productLabel": null,
+          "productLabel": "复习",
           "productKey": "review",
-          "action": "review:start",
+          "action": "open:review",
           "container": "scene-tools",
-          "selector": null,
-          "sourceLine": null,
+          "selector": "[data-scene-id=\"recall\"] [data-ms-tool=\"review\"]",
+          "sourceLine": 7,
           "status": "missing",
-          "note": "no recall-scene entry"
+          "note": "Frozen A04 status: missing. Current product control calls selectAuxiliary(\"review\"). Native behavior is unverified."
         },
         {
           "order": 12,
@@ -1035,6 +1169,48 @@
           "sourceLine": null,
           "status": "different-behavior",
           "note": "native AXPopUpButton vs product toggle button with aria-expanded; same last position"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "撤销",
+          "productKey": "undo",
+          "action": "history:undo",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"recall\"] [data-ms-tool=\"undo\"]",
+          "sourceLine": 8,
+          "status": "mapped",
+          "note": "applyHistory(false)"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "重做",
+          "productKey": "redo",
+          "action": "history:redo",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"recall\"] [data-ms-tool=\"redo\"]",
+          "sourceLine": 9,
+          "status": "mapped",
+          "note": "applyHistory(true)"
+        },
+        {
+          "order": null,
+          "nativeLabel": null,
+          "nativeId": null,
+          "contractKey": null,
+          "productLabel": "更多",
+          "productKey": "scene.more",
+          "action": "menu:document-more",
+          "container": "scene-tools",
+          "selector": "[data-scene-id=\"recall\"] [data-ms-tool=\"scene.more\"]",
+          "sourceLine": 10,
+          "status": "mapped",
+          "note": "openLayoutMenu(button)"
         }
       ]
     }
