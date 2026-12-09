@@ -281,21 +281,22 @@ async function runSuite() {
   const imageCardFrontCount = imageCardEl.querySelectorAll(".ms-card-front").length;
 
   const listSearch = listHost.querySelector<HTMLInputElement>("input.ms-search")!;
+  const waitForListSearch = () => new Promise<void>(resolve => setTimeout(resolve, 120));
   listSearch.value = "第一章";
   listSearch.dispatchEvent(new Event("input"));
-  await frame();
+  await waitForListSearch();
   const matchedCardIds = [...listHost.querySelectorAll<HTMLElement>(".ms-card[data-card-id]")].map(
     (el) => el.dataset.cardId ?? "",
   );
 
   listSearch.value = "不存在的词XYZ999";
   listSearch.dispatchEvent(new Event("input"));
-  await frame();
+  await waitForListSearch();
   const unmatchedCount = listHost.querySelectorAll(".ms-card[data-card-id]").length;
 
   listSearch.value = "";
   listSearch.dispatchEvent(new Event("input"));
-  await frame();
+  await waitForListSearch();
 
   const assertion2 = {
     name: "2: 卡片列表 .ms-card-front 含「第一章 总则」且搜索「第一章」命中 1、不匹配词命中 0",

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 PDF.js、PDF 大纲、Store 偏好、共享页面菜单、滚轮输入契约、批注与留白控制器。
  * [OUTPUT]: PDF 阅读器、框选状态订阅、独立目录、可配置滚轮缩放、宽度适配、页坐标与导出入口。
- * [POS]: 双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
+ * [POS]: 文档级队列限制页渲染并发，显式请求优先。双缓冲提交前保持底图与叠加层同步。文本层末尾屏障约束原生拖选。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readerWheelIntent, readerWheelPixels, scrollReaderVertically } from "../annot/readerInput";
@@ -65,12 +65,20 @@ interface PageRecord {
   renderedHeight?: number;
   renderTask: any | null;
   textTask: any | null;
+  cancelPendingRenderIO?: () => void;
   renderPromise: Promise<void> | null;
   renderingScale: number | null;
   revision: number;
   lastUsed: number;
   viewport: PdfViewport | null;
   baseViewport: any | null;
+}
+
+interface PageRenderRequest {
+  loadRevision: number;
+  explicit: boolean;
+  promise: Promise<void>;
+  resolve: () => void;
 }
 
 interface PdfReadingLocation { page: number; pageOffset: number; left: number; }
@@ -85,6 +93,7 @@ const PDF_MIN_FIT_VIEWPORT_WIDTH = 32;
 const PDF_MIN_SCALE = 0.3;
 const PDF_MAX_SCALE = 4;
 const WHEEL_ZOOM_SETTLE_MS = 130;
+const MAX_CONCURRENT_PAGE_RENDERS = 2;
 const FOLDED_PAGE_HEIGHT = 34; // styles-base.css 的折叠页高度
 const EXTEND_MARGIN_WIDTH_RATIO = .4;
 const PAGE_SCALE_CONTAINERS = ":scope > .ms-extend-layer, :scope > .ms-ink-masks";
@@ -144,6 +153,9 @@ export class ReaderView extends ItemView {
   private filePath: string | null = null;
   private loadedPath: string | null = null;
   private loadRevision = 0;
+  private renderLoadRevision = 0;
+  private queuedPageRenders = new Map<number, PageRenderRequest>();
+  private activePageRenders = new Map<number, PageRenderRequest>();
   private loadAbort: AbortController | null = null;
   private pendingLoad: { path: string; promise: Promise<void> } | null = null;
   private searchRevision = 0;
@@ -1102,13 +1114,15 @@ export class ReaderView extends ItemView {
           if (e.isIntersecting) {
             this.visiblePages.add(num);
             const pageScale = rec.renderingScale ?? rec.renderedScale;
-            if (pageScale !== this.scale) void this.renderPage(num);
+            if (pageScale !== this.scale) void this.queuePageRender(num, false);
           } else {
             this.visiblePages.delete(num);
+            this.cancelOffscreenRender(num, rec);
           }
         }
         if (this.wheelZoomState) return;
         if (this.continuous) this.queueScrollSync();
+        this.drainPageRenders();
         this.evictOffscreenPages();
         this.enqueueEligibleVisibleUpgrades(80, false);
       },
@@ -1207,6 +1221,7 @@ export class ReaderView extends ItemView {
     this.destroyed = true;
     this.positionObserver?.disconnect(); this.positionObserver = null;
     this.loadRevision++;
+    this.resetPageRenders();
     this.ocrRequest++;this.recognizedPages.clear();
     this.searchRevision++;
     this.loadAbort?.abort();
@@ -1678,7 +1693,7 @@ export class ReaderView extends ItemView {
     for (const row of new Set(this.pageRows.values())) row.hidden = !this.continuous && row !== active;
     for (const [number, rec] of this.pages) if (!this.isPageShown(number)) {
       this.visiblePages.delete(number);
-      if (rec.canvas.width || rec.renderPromise) this.releasePage(number, rec);
+      if (rec.canvas.width || rec.renderPromise || this.queuedPageRenders.has(number)) this.releasePage(number, rec);
     }
     if (!this.continuous) {
       this.visiblePages.clear();
@@ -1892,7 +1907,7 @@ export class ReaderView extends ItemView {
         if (rec.renderedScale !== this.scale || (rec.renderPromise && rec.renderingScale !== this.scale)) {
           void this.renderPage(num);
         }
-      } else if (rec.canvas.width || rec.renderPromise || rec.viewport) {
+      } else if (rec.canvas.width || rec.renderPromise || rec.viewport || this.queuedPageRenders.has(num)) {
         this.releasePage(num, rec);
       }
     }
@@ -2131,6 +2146,7 @@ export class ReaderView extends ItemView {
       this.observer?.unobserve(target);
       this.observer?.observe(target);
     }
+    if (this.queuedPageRenders.size) queueMicrotask(() => this.drainPageRenders());
   };
 
   private commitWheelZoom = (): void => {
@@ -2196,6 +2212,7 @@ export class ReaderView extends ItemView {
     }
     this.pinchState = null;
     this.pinchSettling = false;
+    if (this.queuedPageRenders.size) queueMicrotask(() => this.drainPageRenders());
     this.pinchPointers.clear();
     window.removeEventListener("pointermove", this.onPinchPointerMove, true);
     window.removeEventListener("pointerup", this.onPinchPointerEnd, true);
@@ -2714,6 +2731,7 @@ export class ReaderView extends ItemView {
     this.clearWheelZoom();
     if (this.extendNotes.hasEditor()) await this.finishExtendEditing();
     const revision = ++this.loadRevision;
+    this.resetPageRenders();
     this.setTocOpen(false);
     this.ocrRequest++;this.recognizedPages.clear();
     this.speech?.stop();
@@ -2764,6 +2782,7 @@ export class ReaderView extends ItemView {
       await this.annController.loadForDoc(file.path, preserveEditHistory);
       if (!current()) return;
       this.doc = candidate;
+      this.renderLoadRevision = revision;
       if (this.doc instanceof PageCollectionDocument) { const document=this.doc; document.onReferencesChanged=()=>{if(this.doc===document&&!this.destroyed)this.annController.refreshAll();}; }
       candidate = null;
       this.loadedPath = file.path;
@@ -2958,24 +2977,106 @@ export class ReaderView extends ItemView {
     finally{canvas.width=canvas.height=0;}
   }
   renderPage(pageNum: number): Promise<void> {
+    const promise = this.queuePageRender(pageNum, true);
+    this.drainPageRenders();
+    return promise;
+  }
+
+  private queuePageRender(pageNum: number, explicit: boolean): Promise<void> {
     if (this.pinchState || this.wheelZoomState) return Promise.resolve();
     const rec = this.pages.get(pageNum);
-    const doc = this.doc;
-    if (!rec || !doc || this.destroyed || this.folded.has(pageNum) || !this.isPageShown(pageNum)) return Promise.resolve();
+    if (!rec || !this.doc || this.destroyed || this.renderLoadRevision !== this.loadRevision ||
+        this.folded.has(pageNum) || !this.isPageShown(pageNum)) return Promise.resolve();
     rec.lastUsed = Date.now();
+    const active = this.activePageRenders.get(pageNum);
+    if (active && rec.renderingScale === this.scale) {
+      active.explicit ||= explicit;
+      return active.promise;
+    }
+    if (active && rec.renderingScale !== null) this.cancelPage(rec);
+    const queued = this.queuedPageRenders.get(pageNum);
+    if (queued) {
+      queued.explicit ||= explicit;
+      return queued.promise;
+    }
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    this.queuedPageRenders.set(pageNum, { loadRevision: this.loadRevision, explicit, promise, resolve });
+    return promise;
+  }
+
+  private drainPageRenders(): void {
+    if (this.pinchState || this.wheelZoomState || this.destroyed || this.renderLoadRevision !== this.loadRevision) return;
+    while (this.activePageRenders.size < MAX_CONCURRENT_PAGE_RENDERS) {
+      let next: [number, PageRenderRequest] | undefined;
+      for (const entry of this.queuedPageRenders) {
+        const [page, request] = entry;
+        if (this.activePageRenders.has(page)) continue;
+        if (request.explicit) { next = entry; break; }
+        if (!next || Math.abs(page - this.currentPage) < Math.abs(next[0] - this.currentPage)) next = entry;
+      }
+      if (!next) return;
+      const [page, request] = next;
+      this.queuedPageRenders.delete(page);
+      const rec = this.pages.get(page);
+      if (!rec || !this.doc || request.loadRevision !== this.loadRevision || this.folded.has(page) || !this.isPageShown(page) ||
+          (!request.explicit && page !== this.navigationPage && !this.visiblePages.has(page))) {
+        request.resolve();
+        continue;
+      }
+      this.activePageRenders.set(page, request);
+      const rendering = this.renderPageNow(page, rec);
+      void rendering.finally(() => {
+        if (rec.renderPromise === rendering) rec.renderPromise = null;
+        if (this.activePageRenders.get(page) === request) {
+          this.activePageRenders.delete(page);
+          request.resolve();
+          this.drainPageRenders();
+        }
+      });
+    }
+  }
+
+  private dropQueuedRender(page: number): void {
+    const request = this.queuedPageRenders.get(page);
+    this.queuedPageRenders.delete(page);
+    request?.resolve();
+  }
+
+  private cancelOffscreenRender(page: number, rec: PageRecord): void {
+    if (page === this.navigationPage) return;
+    if (!this.queuedPageRenders.get(page)?.explicit) this.dropQueuedRender(page);
+    if (this.activePageRenders.get(page)?.explicit === false && rec.renderingScale !== null) {
+      this.cancelPage(rec);
+      this.releaseAllOffscreenCanvases(page);
+    }
+  }
+
+  private resetPageRenders(): void {
+    for (const page of this.queuedPageRenders.keys()) this.dropQueuedRender(page);
+    for (const [page, request] of this.activePageRenders) {
+      const rec = this.pages.get(page);
+      if (rec) this.cancelPage(rec);
+      this.releaseAllOffscreenCanvases(page);
+      request.resolve();
+    }
+    this.activePageRenders.clear();
+  }
+
+  private renderPageNow(pageNum: number, rec: PageRecord): Promise<void> {
+    const doc = this.doc;
     const scale = this.scale;
     const budgetSnap = this.getMemoryBudget();
     const curShare = Math.min(budgetSnap.maxPagePixels, Math.floor(budgetSnap.hardTotalPixels / Math.max(2, this.getRenderableVisiblePageCount() * 2)));
     const curNativeDpr = Math.min(window.devicePixelRatio || 1, budgetSnap.mobileLowRes ? 1.25 : Infinity);
     const canUpgradeResolution = this.canPageUpgrade(pageNum, rec, curShare, curNativeDpr);
     const needsUpgrade = this.pendingUpgradePages.has(pageNum) || canUpgradeResolution;
-    if (rec.renderPromise && rec.renderingScale === scale) return rec.renderPromise;
-    if (rec.renderedScale === scale && !rec.renderPromise && !needsUpgrade) return Promise.resolve();
-    const previous = rec.renderPromise;
-    this.cancelPage(rec);
+    if (rec.renderedScale === scale && !needsUpgrade) return Promise.resolve();
     const revision = rec.revision;
     const loadRevision = this.loadRevision;
     rec.renderingScale = scale;
+    // getPage、文本和图片元数据请求没有 cancel()。取消时结束当前渲染对它们的等待。
+    const cancelled = new Promise<undefined>(resolve => { rec.cancelPendingRenderIO = () => resolve(undefined); });
     const current = () => !this.destroyed && !this.wheelZoomState && this.doc === doc && this.loadRevision === loadRevision &&
       this.pages.get(pageNum) === rec && rec.revision === revision;
     const promise = (async () => {
@@ -2983,11 +3084,9 @@ export class ReaderView extends ItemView {
       let composedCanvas: HTMLCanvasElement | null = null;
       let bufferCommitted = false;
       try {
-        // 同一页串行渲染，确保双缓冲峰值严格控制在「1 在屏 + 1 离屏」。
-        if (previous) await previous;
         if (!current()) return;
-        const page = await doc.getPage(pageNum);
-        if (!current()) return;
+        const page = await Promise.race([doc.getPage(pageNum), cancelled]);
+        if (!current() || !page) return;
         const original = (page.marginStudySourcePage ?? page).getViewport({ scale: 1 });
         this.originalPageSizes.set(pageNum, { w: original.width, h: original.height });
         const baseViewport = this.getPageViewport(page, scale);
@@ -3118,8 +3217,8 @@ export class ReaderView extends ItemView {
           try {
             let text = this.getCachedTextContent(pageNum);
             if (text === undefined) {
-              text = await page.getTextContent({ includeMarkedContent: true });
-              if (!current()) return;
+              text = await Promise.race([page.getTextContent({ includeMarkedContent: true }), cancelled]);
+              if (!current() || text === undefined) return;
               this.setCachedTextContent(pageNum, text);
             }
             // PDF.js 3 的流式入口在标记容器内落地字形。复用同一份缓存。
@@ -3157,8 +3256,9 @@ export class ReaderView extends ItemView {
           imageRects = rec.imageRects;
         } else {
           try {
-            imageRects = await pdfImageRegions(page);
-            if (!current()) return;
+            const regions = await Promise.race([pdfImageRegions(page), cancelled]);
+            if (!current() || !regions) return;
+            imageRects = regions;
             rec.imageRects = imageRects;
           } catch {
             imageRects = [];
@@ -3280,6 +3380,7 @@ export class ReaderView extends ItemView {
           if (composedCanvas && composedCanvas !== bufferCanvas) this.releaseSingleOffscreenCanvas(pageNum, composedCanvas);
         }
         if (rec.revision === revision) {
+          rec.cancelPendingRenderIO = undefined;
           rec.renderTask = null;
           rec.textTask = null;
           rec.renderPromise = null;
@@ -3638,13 +3739,17 @@ export class ReaderView extends ItemView {
 
   private cancelPage(rec: PageRecord): void {
     rec.revision++;
+    rec.cancelPendingRenderIO?.();
+    rec.cancelPendingRenderIO = undefined;
     try { rec.renderTask?.cancel(); } catch { /* noop */ }
     try { rec.textTask?.cancel(); } catch { /* noop */ }
     rec.renderTask = null;
     rec.textTask = null;
+    rec.renderingScale = null;
   }
 
   private releasePage(pageNum: number, rec: PageRecord): void {
+    this.dropQueuedRender(pageNum);
     const pending = rec.renderPromise;
     this.cancelPage(rec);
     this.clearPageLayerScaleSync(rec);
@@ -3676,7 +3781,8 @@ export class ReaderView extends ItemView {
       (rec.canvas.width > 0 && rec.canvas.height > 0) || this.activeOffscreenCanvases.has(num),
     );
     let count = cached.filter(([, rec]) => rec.canvas.width > 0 && rec.canvas.height > 0).length;
-    const candidates = cached.filter(([num]) => !this.visiblePages.has(num) && num !== this.navigationPage && num !== keepPage)
+    const candidates = cached.filter(([num]) => !this.visiblePages.has(num) && num !== this.navigationPage && num !== keepPage
+      && !this.activePageRenders.get(num)?.explicit && !this.queuedPageRenders.get(num)?.explicit)
       .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     for (const [num, rec] of candidates) {
       if (count <= budget.maxCachedPages && this.getTotalActivePixels() + reservePixels <= budget.hardTotalPixels) break;

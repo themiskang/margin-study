@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 PDF 阅读器、标注基类、Store 和复习遮盖样式。
  * [OUTPUT]: 提供选区重选、双击穿透、字符中线和挖空投影。支持归一化遮盖移动与缩放。
- * [POS]: 将标注、手写和回忆遮罩投影到页面。区域摘录和空套索共用截图链路。
+ * [POS]: 同帧合并批注通知，按页投影标注和手写。整篇回忆遮罩、辅助摘录与标题链接各同步一次。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -36,7 +36,9 @@ import type { HandwritingSource } from "../documents/readingPosition";
 type PenCommit = (strokes: Stroke[][]) => void;
 type RegionMaskState = { cardId: string; signature: string };
 type RegionMaskEditor = { annId: string; page: number; refresh: () => void; select: (id: string) => void; preview: (mask: ImageOcclusion) => void };
-type PageAnnotation = { annId: string; els: HTMLElement[]; scale: number; page: number; fingerprint: string; strokes?: Stroke[][]; regionMasks?: RegionMaskState };
+type PageAnnotation = { els: HTMLElement[]; scale: number; fingerprint: string; strokes?: Stroke[][]; regionMasks?: RegionMaskState };
+type MarginAnnotation = { ann: Annotation; number: number; rect: PdfRect };
+type MarginNotes = { layer: HTMLElement; signature: string };
 type PageInkEntry = { ann: Annotation; strokes: Stroke[][]; projected: Stroke[][]; fingerprint: string; reference: boolean; masks: HTMLElement[] };
 type PageInkRaster = { canvas: HTMLCanvasElement; maskLayer: HTMLElement; layer: HTMLElement; wrapper: HTMLElement; width: number; height: number; ratio: number; scale: number; projection: string; recall: boolean; entries: PageInkEntry[]; observer: ResizeObserver | null; click: (event: MouseEvent) => void };
 type TextBox = CssRect & { page: number };
@@ -201,7 +203,10 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   // 标注 id → 渲染元素映射（性能优化 D：增量增删，避免整页重建）
-  private elMap = new Map<string, PageAnnotation>();
+  private elMap = new Map<number, Map<string, PageAnnotation>>();
+  private marginNotes = new Map<number, MarginNotes>();
+  private annotationFrame: number | null = null;
+  private annotationUpdatesSuspended = false;
   private unsubscribeRegionMasks: (() => void) | undefined;
   private regionMaskCardsRevision = -1;
   private textMarkDrag: TextMarkDrag | null = null;
@@ -247,24 +252,46 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   protected onLoadDoc(): void {
+    this.cancelAnnotationFrame();
+    this.annotationUpdatesSuspended = false;
+    // 已挂载的同一 PDF 也能重新载入 sidecar。保留页索引供下一帧移除旧标注。
+    if (this.reader.getDoc() && this.reader.getFilePath() === this.docPath) {
+      this.onAnnotationsChanged();
+      return;
+    }
     this.elMap.clear();
+    this.marginNotes.clear();
     for (const page of this.inkRasters.keys()) this.releaseInkRaster(page);
   }
 
-  protected onAnnotationsChanged(): void { this.refreshAll(); }
+  private cancelAnnotationFrame(): void {
+    if (this.annotationFrame !== null) cancelAnimationFrame(this.annotationFrame);
+    this.annotationFrame = null;
+  }
+
+  protected onAnnotationsChanged(): void {
+    if (this.annotationFrame !== null || this.annotationUpdatesSuspended) return;
+    this.annotationFrame = requestAnimationFrame(() => {
+      this.annotationFrame = null;
+      this.refreshAll();
+    });
+  }
   protected renderSelectionEdit(before: Annotation, after: Annotation): void {
     const pages = new Set([before, after].flatMap(ann => annotationGeometry(this.mapAnnotationForDisplay(ann)).map(part => part.page)));
     for (const page of pages) this.renderPage(page);
     this.onReadingPreferencesChanged();
   }
   protected onTextReselectModeChange(active: boolean): void {
-    for (const entry of this.elMap.values()) {
+    for (const page of this.elMap.values()) for (const entry of page.values()) {
       for (const mark of entry.els) {
         if (mark.matches(textReselectMarks)) mark.style.pointerEvents = active ? "none" : "";
       }
     }
   }
-  protected onTitleLinksChanged(): void { this.refreshAll(); this.renderTitleLinks(); }
+  protected onTitleLinksChanged(): void {
+    if (this.docPath) this.refreshAll();
+    else this.renderTitleLinks();
+  }
   protected onDocumentNotebookChanged(): void { this.reader.applyDocumentNotebookView(); }
   protected prepareAnnotation(ann: Annotation, geometryChanged = true): void {
     if (!geometryChanged && ann.pdfReferencePages?.length) return;
@@ -318,9 +345,16 @@ export class AnnotationController extends BaseAnnotationController {
     this.resetPenGestureWatch();
     for (const pen of this.penControllers.values()) pen.abortActiveGesture();
   }
-  protected onReleaseDocument(): void { this.cancelTextMarkDrag(); this.cancelRegionGesture(); for (const page of this.inkRasters.keys()) this.releaseInkRaster(page); }
+  protected onReleaseDocument(): void {
+    this.annotationUpdatesSuspended = true;
+    this.cancelAnnotationFrame();
+    this.cancelTextMarkDrag(); this.cancelRegionGesture();
+    for (const page of this.inkRasters.keys()) this.releaseInkRaster(page);
+  }
 
   async destroy(): Promise<void> {
+    this.annotationUpdatesSuspended = true;
+    this.cancelAnnotationFrame();
     this.unsubscribeRegionMasks?.();
     this.getScrollContainer().removeEventListener("pointerdown", this.onLassoPointerDown);
     this.getScrollContainer().removeEventListener("click", this.onHighlightLayerClick);
@@ -331,6 +365,7 @@ export class AnnotationController extends BaseAnnotationController {
     await super.destroy();
     for (const page of this.inkRasters.keys()) this.releaseInkRaster(page);
     this.elMap.clear();
+    this.marginNotes.clear();
   }
 
   /** 页面回收时同时清掉覆盖层引用，保留 sidecar 中的批注。 */
@@ -341,11 +376,12 @@ export class AnnotationController extends BaseAnnotationController {
     pen?.destroy();
     this.penControllers.delete(pageNum);
     this.releaseInkRaster(pageNum);
-    for (const [id, entry] of this.elMap) {
-      if (entry.page !== pageNum) continue;
+    this.marginNotes.get(pageNum)?.layer.remove();
+    this.marginNotes.delete(pageNum);
+    for (const entry of this.elMap.get(pageNum)?.values() ?? []) {
       entry.els.forEach((element) => this.detachAnnotationElement(element));
-      this.elMap.delete(id);
     }
+    this.elMap.delete(pageNum);
   }
 
   protected onColorChanged(): void {
@@ -1414,7 +1450,7 @@ export class AnnotationController extends BaseAnnotationController {
     const rec = first && this.reader.getPageRecord(first.page);
     if (!owner || !first || !rec || this.isRecallActive()) return;
     page = first.page;
-    const region = () => this.elMap.get(this.pageKey(owner.id, page))?.els
+    const region = () => this.elMap.get(page)?.get(owner.id)?.els
       .find(node => node.matches(".ms-ann-region") && node.isConnected);
     if (!region()) return;
     this.prepareSelectionEdit();
@@ -1581,9 +1617,9 @@ export class AnnotationController extends BaseAnnotationController {
     if (!this.docPath || revision === this.regionMaskCardsRevision) return;
     this.regionMaskCardsRevision = revision;
     const changedPages = new Set<number>();
-    for (const entry of this.elMap.values()) {
+    for (const [page, entries] of this.elMap) for (const entry of entries.values()) {
       if (entry.regionMasks && this.regionMaskSignature(entry.regionMasks.cardId) !== entry.regionMasks.signature) {
-        changedPages.add(entry.page);
+        changedPages.add(page);
       }
     }
     for (const page of changedPages) this.renderPage(page);
@@ -1649,23 +1685,98 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   // ===== 渲染（增量，带 elMap） =====
-  protected onReadingPreferencesChanged():void { for(const page of this.reader.getPageNumbers?.() ?? [])this.renderMarginNotes(page); }
-  private renderMarginNotes(pageNum:number):void {
-    const rec=this.reader.getPageRecord(pageNum);
+  private groupDisplayAnnotations(onlyPage?: number): { pages: Map<number, Annotation[]>; margins: Map<number, MarginAnnotation[]> } {
+    const pages = new Map<number, Annotation[]>(), margins = new Map<number, MarginAnnotation[]>();
+    let number = 0;
+    for (const ann of this.getAnnotationsForDisplay()) {
+      const margin = ann.type !== "pen" && ann.type !== "voice" && !ann.overlay;
+      if (margin) number++;
+      if (ann.type === "pen" && !this.isInkVisible(ann)) continue;
+      for (const { page, rects } of annotationGeometry(ann)) {
+        if (onlyPage !== undefined && onlyPage !== page) continue;
+        const annotations = pages.get(page);
+        if (annotations) annotations.push(ann);
+        else pages.set(page, [ann]);
+        if (margin && rects[0]) {
+          const entry = { ann, number, rect: rects[0] };
+          const notes = margins.get(page);
+          if (notes) notes.push(entry);
+          else margins.set(page, [entry]);
+        }
+      }
+    }
+    return { pages, margins };
+  }
+
+  protected onReadingPreferencesChanged(): void {
+    const { margins } = this.groupDisplayAnnotations();
+    for (const page of new Set([...margins.keys(), ...this.marginNotes.keys()])) this.renderMarginNotes(page, margins.get(page) ?? []);
+  }
+
+  private renderMarginNotes(pageNum: number, pageAnns: MarginAnnotation[]): void {
+    const rec = this.reader.getPageRecord(pageNum);
     // 保存阅读状态会同步通知此处。旧位图仍在屏时保留已对齐的页边批注。
-    if(!rec||rec.renderedScale!==this.reader.getScale())return;
-    rec.wrapper.querySelector(':scope > .ms-margin-notes')?.remove();
-    const settings=this.plugin.store.settings,layer=el('div',{class:'ms-margin-notes'}),all=this.getAnnotationsForDisplay().filter(ann=>ann.type!=='pen'&&ann.type!=='voice'&&!ann.overlay);
-    let bottom=0;
-    for(const [index,ann] of all.entries()){
-      const part=annotationGeometry(ann).find(part=>part.page===pageNum),r=part?.rects[0],box=r&&this.reader.projectRect(pageNum,r,ann.pdfCoordinateSpace);if(!box)continue;
-      if(!settings.hideMarginNumbers){const number=el('button',{class:'ms-margin-number','aria-label':`页边编号 ${index+1}`,text:String(index+1)});number.style.top=`${box.top}px`;number.addEventListener('click',event=>this.onAnnClick(ann,event));layer.append(number);}
-      if(!settings.showFootnotesLinksOnMargin||!this.reader.getMarginCommentArea())continue;
-      const card=ann.cardId?this.plugin.store.getCard(ann.cardId):undefined,note=[ann.noteText,card?.back].filter(Boolean).join('\n'),links=card?.links??[];
-      if(!note&&!links.length)continue;const foot=el('div',{class:'ms-margin-footnote','aria-label':`页边脚注 ${index+1}`});foot.style.top=`${Math.max(box.top,bottom)}px`;foot.append(el('span',{text:`${index+1}. ${note}`}));
-      for(const id of links){const linked=this.plugin.store.getCard(id);if(!linked)continue;const link=el('button',{text:linked.title||linked.front.slice(0,60),'aria-label':`页边链接 ${id}`});link.addEventListener('click',()=>{this.plugin.viewEvents?.onDocumentCardSelect?.(id);void(async()=>{const file=this.plugin.app.vault.getAbstractFileByPath(linked.docPath);if(file instanceof TFile){const reader=await this.plugin.openDocument(file);await(reader as any).selectDocumentNotebook?.(linked.documentNotebookId??'default');if(linked.anchorAnnId)reader.flashAnnotation(linked.anchorAnnId);}})().catch(error=>new Notice(String(error)));});foot.append(link);}
-      layer.append(foot);bottom=Math.max(box.top,bottom)+Math.max(36,Math.ceil(note.length/24)*18+links.length*24)+8;
-    }rec.wrapper.append(layer);
+    if (!rec || rec.renderedScale !== this.reader.getScale()) return;
+    const store = this.plugin.store, settings = store.settings;
+    const numbers = !settings.hideMarginNumbers;
+    const footnotes = settings.showFootnotesLinksOnMargin && this.reader.getMarginCommentArea();
+    const entries = (numbers || footnotes ? pageAnns : []).flatMap(({ ann, number, rect }) => {
+      const box = this.reader.projectRect(pageNum, rect, ann.pdfCoordinateSpace);
+      if (!box) return [];
+      const card = footnotes && ann.cardId ? store.getCard(ann.cardId) : undefined;
+      const note = footnotes ? [ann.noteText, card?.back].filter(Boolean).join("\n") : "";
+      const linkIds = card?.links ?? [];
+      const links = linkIds.flatMap(id => {
+        const target = store.getCard(id);
+        return target ? [{ id, label: target.title || target.front.slice(0, 60) }] : [];
+      });
+      return [{ id: ann.id, number, top: box.top, note, linkCount: linkIds.length, links }];
+    });
+    const signature = JSON.stringify([numbers, footnotes, entries]);
+    const previous = this.marginNotes.get(pageNum);
+    if (previous?.signature === signature && previous.layer.parentElement === rec.wrapper) return;
+    const layer = el("div", { class: "ms-margin-notes" });
+    let bottom = 0;
+    for (const { id, number, top, note, links, linkCount } of entries) {
+      if (numbers) {
+        const button = el("button", { class: "ms-margin-number", "aria-label": `页边编号 ${number}`, text: String(number) });
+        button.style.top = `${top}px`;
+        button.addEventListener("click", event => {
+          const ann = this.getAnnotationsForDisplay().find(candidate => candidate.id === id);
+          if (ann) this.onAnnClick(ann, event);
+        });
+        layer.append(button);
+      }
+      if (!note && !linkCount) continue;
+      const foot = el("div", { class: "ms-margin-footnote", "aria-label": `页边脚注 ${number}` });
+      const position = Math.max(top, bottom);
+      foot.style.top = `${position}px`;
+      foot.append(el("span", { text: `${number}. ${note}` }));
+      for (const { id: linkId, label } of links) {
+        const link = el("button", { text: label, "aria-label": `页边链接 ${linkId}` });
+        link.addEventListener("click", () => {
+          const linked = store.getCard(linkId);
+          if (!linked) return;
+          this.plugin.viewEvents?.onDocumentCardSelect?.(linkId);
+          void (async () => {
+            const file = this.plugin.app.vault.getAbstractFileByPath(linked.docPath);
+            if (file instanceof TFile) {
+              const reader = await this.plugin.openDocument(file);
+              if ("selectDocumentNotebook" in reader && typeof reader.selectDocumentNotebook === "function") {
+                await reader.selectDocumentNotebook(linked.documentNotebookId ?? "default");
+              }
+              if (linked.anchorAnnId) reader.flashAnnotation(linked.anchorAnnId);
+            }
+          })().catch(error => new Notice(String(error)));
+        });
+        foot.append(link);
+      }
+      layer.append(foot);
+      bottom = position + Math.max(36, Math.ceil(note.length / 24) * 18 + linkCount * 24) + 8;
+    }
+    previous?.layer.remove();
+    rec.wrapper.append(layer);
+    this.marginNotes.set(pageNum, { layer, signature });
   }
   protected assistiveCandidates(): import('../annot/baseController').AssistiveCandidate[] {
     const result:import('../annot/baseController').AssistiveCandidate[]=[];
@@ -1805,11 +1916,11 @@ export class AnnotationController extends BaseAnnotationController {
     }
   }
 
-  protected syncOcclusionElements(): void {
+  protected syncOcclusionElements(pages?: Map<number, Annotation[]>): void {
     const recall = !!this.getScrollContainer().closest(".ms-reader-root")?.classList.contains("ms-recall");
     if (recall !== this.inkRecall) {
       this.inkRecall = recall;
-      for (const page of this.inkRasters.keys()) this.syncInkRaster(page);
+      for (const page of this.inkRasters.keys()) this.syncInkRaster(page, pages && (pages.get(page) ?? []));
     }
     super.syncOcclusionElements();
     for (const shape of this.getScrollContainer().querySelectorAll<HTMLElement>(".ms-region-occlusion")) {
@@ -1822,23 +1933,36 @@ export class AnnotationController extends BaseAnnotationController {
   renderPage(pageNum: number): void {
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec || rec.renderedScale !== this.reader.getScale()) return;
+    const { pages, margins } = this.groupDisplayAnnotations(pageNum);
+    this.renderPageCore(pageNum, pages.get(pageNum) ?? []);
+    this.renderMarginNotes(pageNum, margins.get(pageNum) ?? []);
+    this.syncOcclusionElements();
+    this.refreshAssistiveExcerpt();
+    this.renderTitleLinks();
+    if (this.regionMaskEditor?.page === pageNum) this.regionMaskEditor.refresh();
+  }
+
+  private renderPageCore(pageNum: number, inCache: Annotation[]): void {
+    const rec = this.reader.getPageRecord(pageNum);
+    if (!rec || rec.renderedScale !== this.reader.getScale()) return;
     if (this.penMode) this.setupPenForPage(pageNum);
     const scale = this.reader.getScale();
-    const inCache = this.getAnnotationsForDisplay().filter((a) => (a.type !== "pen" || this.isInkVisible(a)) && annotationGeometry(a).some((geometry) => geometry.page === pageNum));
     this.syncInkRaster(pageNum, inCache);
     this.refreshPenSelection(pageNum);
     const inCacheIds = new Set(inCache.map((a) => a.id));
     // 1. 移除本页已不存在的标注元素（增量删除，不再整页 clear——性能优化 D）
-    for (const [id, entry] of this.elMap) {
-      if (entry.page === pageNum && !inCacheIds.has(entry.annId)) {
+    const entries = this.elMap.get(pageNum);
+    for (const [id, entry] of entries ?? []) {
+      if (!inCacheIds.has(id)) {
         entry.els.forEach((e) => this.detachAnnotationElement(e));
-        this.elMap.delete(id);
+        entries?.delete(id);
       }
     }
+    if (entries?.size === 0) this.elMap.delete(pageNum);
     // 2. 新增 / scale 变化需重建的标注：仅处理缺失或过期项，已是最新的跳过
     for (const a of inCache) {
       if (a.type === "pen" && !a.overlay) continue;
-      const entry = this.elMap.get(this.pageKey(a.id, pageNum));
+      const entry = this.elMap.get(pageNum)?.get(a.id);
       const live =
         entry &&
         entry.scale === scale &&
@@ -1847,11 +1971,8 @@ export class AnnotationController extends BaseAnnotationController {
         entry.els.length > 0 &&
         entry.els.every((e) => e.parentElement === rec.annLayer);
       if (live) continue;
-      if (entry) entry.els.forEach((e) => this.detachAnnotationElement(e));
       this.renderOnPage(a, pageNum, annotationGeometry(a).find((geometry) => geometry.page === pageNum)?.rects ?? []);
     }
-    this.syncOcclusionElements();this.refreshAssistiveExcerpt();this.renderTitleLinks();this.renderMarginNotes(pageNum);
-    if (this.regionMaskEditor?.page === pageNum) this.regionMaskEditor.refresh();
   }
 
   protected renderOne(ann: Annotation): void {
@@ -1865,8 +1986,6 @@ export class AnnotationController extends BaseAnnotationController {
     if (ann.type !== "pen") this.onReadingPreferencesChanged();
     this.syncOcclusionElements();
   }
-
-  private pageKey(annId: string, page: number): string { return `${page}\u0000${annId}`; }
 
   private caretThroughTextMarks(page: number, x: number, y: number): TextCaret | undefined {
     const record = this.reader.getPageRecord(page);
@@ -1965,9 +2084,8 @@ export class AnnotationController extends BaseAnnotationController {
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec || rec.renderedScale !== this.reader.getScale()) return;
     const scale = this.reader.getScale();
-    const key = this.pageKey(ann.id, pageNum);
     // 幂等：先清理该标注可能残留的旧元素（便于缩放重建/重复渲染）
-    const old = this.elMap.get(key);
+    const old = this.elMap.get(pageNum)?.get(ann.id);
     if (old) old.els.forEach((e) => this.detachAnnotationElement(e));
 
     const regionMasks = ann.type === "region" && !ann.overlay && ann.cardId
@@ -1989,7 +2107,9 @@ export class AnnotationController extends BaseAnnotationController {
         this.markReferenceElement(element, isRef, this.referenceKindFor(ann, element));
       });
       made.forEach((element) => element.classList.toggle("ms-reference-source", !!(ann as LinkedPageAnnotation).referenceSource));
-      this.elMap.set(key, { annId: ann.id, els: made, scale, page: pageNum, fingerprint: this.annotationFingerprint(ann, regionMasks?.signature), strokes: ann.strokes, regionMasks });
+      let entries = this.elMap.get(pageNum);
+      if (!entries) this.elMap.set(pageNum, entries = new Map());
+      entries.set(ann.id, { els: made, scale, fingerprint: this.annotationFingerprint(ann, regionMasks?.signature), strokes: ann.strokes, regionMasks });
     };
 
     if (ann.overlay && !ann.overlay.deleted) {
@@ -2131,10 +2251,12 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   protected removeAnnotationEl(ann: Annotation): void {
-    for (const [key, entry] of this.elMap) {
-      if (entry.annId !== ann.id) continue;
+    for (const [page, entries] of this.elMap) {
+      const entry = entries.get(ann.id);
+      if (!entry) continue;
       entry.els.forEach((e) => this.detachAnnotationElement(e));
-      this.elMap.delete(key);
+      entries.delete(ann.id);
+      if (!entries.size) this.elMap.delete(page);
     }
     if (ann.type === "pen" && !ann.overlay) for (const page of this.inkRasters.keys()) this.syncInkRaster(page);
     this.onReadingPreferencesChanged();
@@ -2147,9 +2269,18 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   refreshAll(): void {
+    this.cancelAnnotationFrame();
     if (!this.docPath) return;
-    const pages = new Set([...this.getAnnotationsForDisplay().flatMap((a) => annotationGeometry(a).map((geometry) => geometry.page)), ...[...this.elMap.values()].map((entry) => entry.page), ...this.inkRasters.keys()]);
-    for (const p of pages) this.renderPage(p);
+    const { pages, margins } = this.groupDisplayAnnotations();
+    const affected = new Set([...pages.keys(), ...this.elMap.keys(), ...this.inkRasters.keys(), ...this.marginNotes.keys()]);
+    for (const page of affected) {
+      this.renderPageCore(page, pages.get(page) ?? []);
+      this.renderMarginNotes(page, margins.get(page) ?? []);
+    }
+    this.syncOcclusionElements(pages);
+    this.refreshAssistiveExcerpt();
+    this.renderTitleLinks();
+    if (this.regionMaskEditor && affected.has(this.regionMaskEditor.page)) this.regionMaskEditor.refresh();
   }
 
   /** 跳转到某标注并高亮闪烁 */
@@ -2166,8 +2297,9 @@ export class AnnotationController extends BaseAnnotationController {
     void this.reader.navigateToReference(first.page, first.rects, ann.pdfCoordinateSpace).then((navigated) => {
       if (!navigated || revision !== this.documentRevision) return;
       this.renderPage(first.page);
-      for (const entry of this.elMap.values()) {
-        if (entry.annId !== annId) continue;
+      for (const entries of this.elMap.values()) {
+        const entry = entries.get(annId);
+        if (!entry) continue;
         entry.els.forEach((element) => element.classList.add("ms-ann-flash"));
         setTimeout(() => entry.els.forEach((element) => element.classList.remove("ms-ann-flash")), 1600);
       }

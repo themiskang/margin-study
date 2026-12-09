@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Store、保存反馈、卡片编辑、填空语法、删除确认和 Obsidian 宿主。
  * [OUTPUT]: 提供卡片列表、共享行内批注编辑器、详情、单卡复习、删除和来源跳转。
- * [POS]: 行内编辑器隔离卡片操作。列表与看板各自提交 Store 更新。
+ * [POS]: 行内编辑器隔离卡片操作。列表按帧追加卡片，以单次 Store 事务提交批量修改。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "./typography";
@@ -303,13 +303,16 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
 
   const filtered = (): Card[] => {
     const q = search.value.trim().toLowerCase();
-    let cards = plugin.store.cardsForStudySet().filter((c) => {
+    const store = plugin.store;
+    const deck = dueOnly || wrongOnly ? store.reviewDeckForStudySet() : undefined;
+    const dueIds = dueOnly ? new Set((deck ? store.pendingQuestionsForDeck(deck.id) : store.pendingQuestions(store.activeCanvasId))
+      .filter(question => isDue(store.getReviewState(question.cardId, question.id))).map(question => question.cardId)) : undefined;
+    const cards = store.cardsForStudySet().filter((c) => {
       if (q && !(c.title ?? "").toLowerCase().includes(q) && !c.front.toLowerCase().includes(q) && !(c.back ?? "").toLowerCase().includes(q)) return false;
       if (activeTags.size && !c.tags.some((t) => activeTags.has(t))) return false;
       if (activeColors.size && !(c.color && activeColors.has(c.color))) return false;
-      if (dueOnly && !isDueCard(plugin, c)) return false;
-      const deck = plugin.store.reviewDeckForStudySet();
-      if (wrongOnly && !(deck ? plugin.store.deckQuestionsForCard(c.id, deck.id) : questionsForCard(c, plugin.store.activeCanvasId)).some((question) => questionWasWrong(c, question, plugin.store.reviewLogs))) return false;
+      if (dueIds && !dueIds.has(c.id)) return false;
+      if (wrongOnly && !(deck ? store.deckQuestionsForCard(c.id, deck.id) : questionsForCard(c, store.activeCanvasId)).some((question) => questionWasWrong(c, question, store.reviewLogs))) return false;
       return true;
     });
     cards.sort((a, b) => (sortBy === "new" ? b.createdAt.localeCompare(a.createdAt) : a.createdAt.localeCompare(b.createdAt)));
@@ -410,7 +413,17 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     return item;
   };
 
+  let searchTimer: number | undefined, renderFrame = 0, renderToken = 0;
+  const cancelCardBatches = () => {
+    renderToken++;
+    if (renderFrame) cancelAnimationFrame(renderFrame);
+    renderFrame = 0;
+  };
   const draw = () => {
+    window.clearTimeout(searchTimer);
+    cancelCardBatches();
+    if (listEl.parentElement !== container) return;
+    const token = renderToken;
     clear(listEl);
     const cards = filtered();
     if (!cards.length) {
@@ -422,10 +435,9 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       );
       return;
     }
-    if (groupBy === "none") {
-      for (const c of cards) listEl.append(makeItem(c));
-    } else {
-      const groups = new Map<string, Card[]>();
+    const groups = new Map<string, Card[]>();
+    if (groupBy === "none") groups.set("", cards);
+    else {
       for (const c of cards) {
         const keys =
           groupBy === "tag"
@@ -438,11 +450,29 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
           groups.get(k)!.push(c);
         }
       }
-      for (const [k, cs] of groups) {
-        listEl.append(el("div", { class: "ms-group-head", text: `${k} · ${cs.length}` }));
-        for (const c of cs) listEl.append(makeItem(c));
-      }
     }
+    const batches = [...groups];
+    let batch = 0, offset = 0;
+    const appendCards = (limit: number) => {
+      const fragment = document.createDocumentFragment();
+      while (batch < batches.length && limit > 0) {
+        const [label, groupCards] = batches[batch];
+        if (label && offset === 0) fragment.append(el("div", { class: "ms-group-head", text: `${label} · ${groupCards.length}` }));
+        const end = Math.min(offset + limit, groupCards.length);
+        limit -= end - offset;
+        while (offset < end) fragment.append(makeItem(groupCards[offset++]));
+        if (offset === groupCards.length) { batch++; offset = 0; }
+      }
+      listEl.append(fragment);
+    };
+    const appendFrame = () => {
+      renderFrame = 0;
+      if (token !== renderToken || !listEl.isConnected || listEl.parentElement !== container) return;
+      appendCards(60);
+      if (batch < batches.length) renderFrame = requestAnimationFrame(appendFrame);
+    };
+    appendCards(80);
+    if (batch < batches.length) renderFrame = requestAnimationFrame(appendFrame);
   };
 
   // 批量工具条
@@ -459,10 +489,12 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
         placeholder: "标签，逗号分隔",
         onOk: (v) => {
           const tags = v.split(",").map((s) => s.trim()).filter(Boolean);
-          for (const id of selected) {
-            const c = plugin.store.getCard(id);
-            if (c) plugin.store.updateCard(id, { tags: Array.from(new Set([...c.tags, ...tags])) });
-          }
+          plugin.store.libraryTransaction("卡片列表批量打标签", () => {
+            for (const id of selected) {
+              const c = plugin.store.getCard(id);
+              if (c) plugin.store.updateCard(id, { tags: Array.from(new Set([...c.tags, ...tags])) });
+            }
+          });
           batchMode = false;
           draw();
         },
@@ -476,7 +508,9 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       for (const [index, col] of CARD_COLORS.entries()) {
         const b = el("button", { "aria-label": `卡片颜色 ${index + 1}`, style: `width:28px;height:28px;border-radius:50%;background:${col};border:1px solid var(--divider-color)` });
         b.addEventListener("click", () => {
-          for (const id of selected) plugin.store.updateCard(id, { color: col, colorIndex: index });
+          plugin.store.libraryTransaction("卡片列表批量设颜色", () => {
+            for (const id of selected) plugin.store.updateCard(id, { color: col, colorIndex: index });
+          });
           modal.close();
           batchMode = false;
           draw();
@@ -488,7 +522,9 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     const delB = el("button", { class: "ms-btn", text: "删除" });
     delB.addEventListener("click", () => {
       if (!selected.size) return;
-      for (const id of selected) plugin.store.removeCard(id);
+      plugin.store.libraryTransaction("卡片列表批量删除", () => {
+        for (const id of selected) plugin.store.removeCard(id);
+      });
       selected.clear();
       batchMode = false;
       draw();
@@ -504,7 +540,11 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     draw();
   });
 
-  search.addEventListener("input", draw);
+  search.addEventListener("input", () => {
+    cancelCardBatches();
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => { if (listEl.isConnected) draw(); }, 120);
+  });
   const row = el("div", { class: "ms-row" });
   row.append(el("span", { class: "ms-muted", text: "分组" }), groupSel, el("span", { class: "ms-muted", text: "排序" }), sortSel);
   container.append(header, search, tagBar, colorChips, row, batchBar, listEl);

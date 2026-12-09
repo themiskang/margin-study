@@ -1,9 +1,43 @@
+/**
+ * [INPUT]: 依赖 Store 画布索引、阅读器文档和功能索引。
+ * [OUTPUT]: 提供全局搜索与结果定位。
+ * [POS]: 在同一 PDF 实例内复用页文本与在途提取。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type MarginStudyPlugin from "../main";
 import { TFile, Notice } from "obsidian";
 import { el, clear } from "../utils/dom";
 import { createModal } from "../utils/modal";
 import { jumpToCardSource } from "../cards/cardView";
 import { openSettingAndReveal, queryFeatures, runFeature } from "./featureSearch";
+
+interface SearchPdf {
+  numPages: number;
+  getPage(page: number): Promise<{ getTextContent(): Promise<{ items: { str?: string }[] }> }>;
+}
+
+const pdfPageText = new WeakMap<object, Map<number, string>>();
+const pendingPdfPageText = new WeakMap<object, Map<number, Promise<string>>>();
+
+function searchPageText(doc: SearchPdf, page: number): string | Promise<string> {
+  let cached = pdfPageText.get(doc);
+  if (!cached) pdfPageText.set(doc, cached = new Map());
+  const text = cached.get(page);
+  if (text !== undefined) return text;
+  let pending = pendingPdfPageText.get(doc);
+  if (!pending) pendingPdfPageText.set(doc, pending = new Map());
+  let request = pending.get(page);
+  if (!request) {
+    const cache = cached, requests = pending;
+    request = doc.getPage(page).then(source => source.getTextContent()).then(content => {
+      const result = content.items.map(item => item.str ?? "").join(" ");
+      cache.set(page, result);
+      return result;
+    }).finally(() => requests.delete(page));
+    requests.set(page, request);
+  }
+  return request;
+}
 
 interface SearchHit {
   kind: "card" | "ann";
@@ -73,7 +107,7 @@ export function openGlobalSearch(plugin: MarginStudyPlugin, getReader: () => imp
       for (const node of plugin.store.nodes) {
         const card = node.cardId ? plugin.store.getCard(node.cardId) : undefined;
         if (!match([node.title, card?.title, card?.front, card?.back].filter(Boolean).join(" ").toLowerCase())) continue;
-        const canvas = plugin.store.canvases.find(item => item.id === node.canvasId);
+        const canvas = node.canvasId ? plugin.store.getCanvas(node.canvasId) : undefined;
         row(node.title || card?.title || card?.front || "无标题", canvas?.name ?? "脑图", () => {
           close();
           if (canvas && plugin.store.activeStudySetId !== canvas.studySetId) plugin.store.setActiveStudySet(canvas.studySetId);
@@ -93,12 +127,17 @@ export function openGlobalSearch(plugin: MarginStudyPlugin, getReader: () => imp
           for (const item of reader.getNavigationOutline?.() ?? []) if (match(item.title.toLowerCase())) row(item.title, path, () => { close(); item.select(); });
         }
       } else {
-        const doc = reader.getDoc?.();
+        const doc: SearchPdf | undefined = reader.getDoc?.();
         if (doc) {
           for (let page = 1; page <= doc.numPages; page++) {
-            const content = await (await doc.getPage(page)).getTextContent();
-            if (closed || revision !== current) return;
-            const text = content.items.map((item: { str?: string }) => item.str ?? "").join(" ");
+            const result = searchPageText(doc, page);
+            let text: string;
+            try { text = typeof result === "string" ? result : await result; }
+            catch (error) {
+              if (closed || revision !== current || reader.getDoc?.() !== doc) return;
+              throw error;
+            }
+            if (closed || revision !== current || reader.getDoc?.() !== doc) return;
             if (match(text.toLowerCase())) row(text.slice(0, 160), `${path} · 第 ${page} 页`, () => { close(); reader.gotoPage?.(page); });
           }
         } else {

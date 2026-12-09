@@ -187,7 +187,13 @@ try {
     assert(host.querySelectorAll('.ms-board-group:not(.is-secondary)').length===2&&host.querySelectorAll('.ms-board-group.is-secondary').length===3,'not two-level document/color groups');
     change(host.querySelector('[aria-label="卡片来源"]') as HTMLSelectElement,'doc:Alpha.pdf');assert(boardCard(host,'a')&&boardCard(host,'b')&&!boardCard(host,'c'),'source document leaked');
     button(host,'筛选二级分组组别').click();const yellow=host.querySelector('[data-group-key="#ffd54f"]') as HTMLInputElement;change(yellow,false);assert(!boardCard(host,'a')&&boardCard(host,'b'),'color group filter ignored');
-    button(host,'重置组别筛选').click();const search=host.querySelector('[aria-label="搜索看板卡片"]') as HTMLInputElement;search.value='note:"Important note"';search.dispatchEvent(new Event('input'));assert(boardCard(host,'a')&&!boardCard(host,'b'),'note query not applied');search.value='"Private comment needle"';search.dispatchEvent(new Event('input'));assert(boardCard(host,'a'),'local comments not searchable');
+    button(host,'重置组别筛选').click();const search=host.querySelector('[aria-label="搜索看板卡片"]') as HTMLInputElement;
+    const searchBoard = async (query: string) => {
+      search.value = query; search.dispatchEvent(new Event('input'));
+      await new Promise<void>(resolve => setTimeout(resolve, 120));
+    };
+    await searchBoard('note:"Important note"');assert(boardCard(host,'a')&&!boardCard(host,'b'),'note query not applied');
+    await searchBoard('"Private comment needle"');assert(boardCard(host,'a'),'local comments not searchable');
     assert(boardMatchesQuery(p.store,p.store.getCard('a')!,'tag:focus -title:Missing | doc:Beta.pdf'),'AND/OR/exclusion matcher failed');
   });
   await test('Board tag overlaps do not duplicate selection; batch colors/tags affect only selected cards and undo atomically', async () => {

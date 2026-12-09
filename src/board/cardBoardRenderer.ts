@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Store、看板分组、卡片编辑及 Markdown 渲染。
  * [OUTPUT]: 提供卡片看板、选择、拖放和批量操作。
- * [POS]: 行内批注与局部节点物化共用一个 Store 撤销事务。
+ * [POS]: 同步挂载看板首批卡片，按帧追加其余卡片。行内批注与局部节点物化共用一个 Store 撤销事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -26,6 +26,8 @@ export interface CardBoardRendererOptions {
   onCreateMindmap?: (canvasId: string, nodeIds: string[]) => void;
   context?: BoardContext;
 }
+
+type BoardCardBatch = { host: HTMLElement; cards: Card[] };
 
 /** Two-level card grouping with local view state and no global sidebar ownership. */
 export class CardBoardRenderer {
@@ -56,6 +58,10 @@ export class CardBoardRenderer {
   private generation = 0;
   private markdown: Component | null = null;
   private stopStore: (() => void) | null = null;
+  private sourcesSignature = "";
+  private searchTimer: number | undefined;
+  private renderFrame = 0;
+  private renderToken = 0;
 
   constructor(private plugin: MarginStudyPlugin, private options: CardBoardRendererOptions = {}) {
     this.context = { queries: options.context?.queries ?? [], outlines: options.context?.outlines ?? new Map() };
@@ -63,7 +69,13 @@ export class CardBoardRenderer {
   }
 
   mount(parent: HTMLElement): void { if (!this.root) { this.build(); this.stopStore = this.plugin.store.subscribe(change => { if (!change) this.render(); }); } parent.append(this.root!); this.render(); }
-  dispose(): void { this.stopStore?.(); this.stopStore = null; this.generation++; this.markdown?.unload(); this.markdown = null; this.root?.remove(); this.root = null; }
+  dispose(): void {
+    this.stopStore?.(); this.stopStore = null; this.generation++;
+    window.clearTimeout(this.searchTimer);
+    this.cancelCardBatches();
+    this.sourcesSignature = "";
+    this.markdown?.unload(); this.markdown = null; this.root?.remove(); this.root = null;
+  }
   destroy(): void { this.dispose(); }
 
   private build(): void {
@@ -93,7 +105,11 @@ export class CardBoardRenderer {
     const first = grouping("first", "一级分组"), second = grouping("second", "二级分组");
     this.firstSelect = first.select; this.secondSelect = second.select;
     this.search = el("input", { type: "search", class: "ms-search", placeholder: "搜索标题、摘录、评论、标签…", "aria-label": "搜索看板卡片" });
-    this.search.addEventListener("input", () => this.render());
+    this.search.addEventListener("input", () => {
+      this.cancelCardBatches();
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => this.render(), 120);
+    });
     const searchGroups = this.button("搜索组", "设置复合搜索组", () => this.editQueries());
     if (this.options.nativeChrome) {
       const nativeSearch = el("div", { class: "ms-organize-native-search" });
@@ -153,21 +169,73 @@ export class CardBoardRenderer {
   }
 
   render(): void {
-    if (!this.root) return;
+    this.renderBoard();
+  }
+
+  private cancelCardBatches(): void {
+    this.renderToken++;
+    if (this.renderFrame) cancelAnimationFrame(this.renderFrame);
+    this.renderFrame = 0;
+  }
+
+  private renderBoard(revealId?: string): boolean {
+    if (!this.root) return false;
+    window.clearTimeout(this.searchTimer);
+    this.cancelCardBatches();
+    const token = this.renderToken;
     this.markdown?.unload(); this.markdown = new Component(); this.markdown.load();
+    this.drawSources();
     const scope = `${this.sourceValue}:${this.plugin.store.activeCanvasId ?? ""}`;
     if (scope !== this.renderedScope) { this.revealedIds.clear(); this.renderedScope = scope; }
-    this.drawSources(); this.drawGrouping(this.firstSelect, this.first); this.drawGrouping(this.secondSelect, this.second);
+    this.drawGrouping(this.firstSelect, this.first); this.drawGrouping(this.secondSelect, this.second);
     const sourceCards = cardsFromBoardSource(this.plugin.store, this.source());
     const matches = sourceCards.filter((card) => boardMatchesQuery(this.plugin.store, card, this.search.value));
     this.requestCurrentOutline(); this.drawFilters(matches);
     const groups = groupBoardCards(this.plugin.store, matches, this.first, this.second, this.context, { first: this.firstFilter, second: this.secondFilter });
     this.visibleCards = [...new Map(groups.flatMap((group) => group.cards).map((card) => [card.id, card])).values()];
     const visible = new Set(this.visibleCards.map((card) => card.id)); this.selected = new Set([...this.selected].filter((id) => visible.has(id)));
+    const body = document.createDocumentFragment();
+    const batches: BoardCardBatch[] = [];
+    for (const group of groups) body.append(this.renderGroup(group, 0, batches));
+    if (!groups.length) body.append(el("p", { class: "ms-muted ms-board-empty", text: sourceCards.length ? "没有符合来源、搜索和组别筛选的卡片。" : "这个来源中还没有卡片。" }));
+    const found = !!revealId && batches.some(({ cards }) => cards.some((card) => card.id === revealId));
+    if (found) this.selected = new Set([revealId]);
+    let batch = 0, offset = 0;
+    let reveal: HTMLElement | undefined;
+    const appendCards = (limit: number) => {
+      while (batch < batches.length && limit > 0) {
+        const { host, cards } = batches[batch];
+        const fragment = document.createDocumentFragment();
+        const end = Math.min(offset + limit, cards.length);
+        limit -= end - offset;
+        while (offset < end) {
+          const card = cards[offset++];
+          const item = this.renderCard(card);
+          if (card.id === revealId && !reveal) reveal = item;
+          fragment.append(item);
+        }
+        host.append(fragment);
+        if (offset === cards.length) { batch++; offset = 0; }
+      }
+    };
+    const scrollToCard = () => {
+      if (reveal && revealId && this.selected.has(revealId)) reveal.scrollIntoView({ block: "nearest" });
+    };
+    const appendFrame = () => {
+      if (token !== this.renderToken) return;
+      this.renderFrame = 0;
+      const alreadyMounted = reveal;
+      appendCards(60);
+      if (!alreadyMounted) scrollToCard();
+      if (batch < batches.length) this.renderFrame = requestAnimationFrame(appendFrame);
+    };
     clear(this.body);
-    for (const group of groups) this.body.append(this.renderGroup(group, 0));
-    if (!groups.length) this.body.append(el("p", { class: "ms-muted ms-board-empty", text: sourceCards.length ? "没有符合来源、搜索和组别筛选的卡片。" : "这个来源中还没有卡片。" }));
+    appendCards(80);
+    this.body.append(body);
     this.updateSelection();
+    scrollToCard();
+    if (batch < batches.length) this.renderFrame = requestAnimationFrame(appendFrame);
+    return found;
   }
 
   private drawSources(): void {
@@ -177,6 +245,9 @@ export class CardBoardRenderer {
     const paths = new Set([...this.plugin.store.cards.flatMap((card) => [card.docPath, ...(card.sources ?? []).map((source) => source.docPath)]), ...this.plugin.store.nodes.map((node) => node.docPath ?? "")].filter(Boolean));
     for (const doc of this.plugin.store.documents) paths.add(doc.path);
     for (const path of paths) values.push([`doc:${path}`, `文档 · ${path.split("/").pop()}`]);
+    const signature = JSON.stringify(values);
+    if (signature === this.sourcesSignature) return;
+    this.sourcesSignature = signature;
     if (!values.some(([value]) => value === this.sourceValue)) this.sourceValue = "current";
     clear(this.sourceSelect);
     for (const [value, text] of values) this.sourceSelect.append(el("option", { value, text, title: value.startsWith("doc:") ? value.slice(4) : text }));
@@ -207,7 +278,7 @@ export class CardBoardRenderer {
     }
   }
 
-  private renderGroup(group: BoardBucket, depth: number): HTMLElement {
+  private renderGroup(group: BoardBucket, depth: number, batches: BoardCardBatch[]): HTMLElement {
     const section = el("section", { class: "ms-board-group" + (depth ? " is-secondary" : ""), "data-group-path": group.path });
     const header = el("header", { class: "ms-board-group-header" });
     const heading = this.button(`${this.collapsed.has(group.path) ? "▸" : "▾"} ${group.label}`, `展开或折叠分组 ${group.label}`, () => { this.collapsed.has(group.path) ? this.collapsed.delete(group.path) : this.collapsed.add(group.path); this.render(); });
@@ -221,16 +292,17 @@ export class CardBoardRenderer {
       const directCards = group.cards.filter((card) => !nestedIds.has(card.id));
       if (directCards.length) {
         const cards = el("div", { class: "ms-board-group-cards" });
-        for (const card of directCards) cards.append(this.renderCard(card));
         section.append(cards);
+        batches.push({ host: cards, cards: directCards });
       }
-      for (const child of group.children) section.append(this.renderGroup(child, depth + 1));
+      for (const child of group.children) section.append(this.renderGroup(child, depth + 1, batches));
     }
     return section;
   }
 
   private renderCard(card: Card): HTMLElement {
     const item = el("article", { class: "ms-board-card", tabindex: "0", "data-card-id": card.id, role: "group", "aria-label": card.title || card.front || "空白卡片" });
+    this.applyCardSelection(item);
     if (card.color) item.style.setProperty("--ms-board-card-color", card.color);
     const header = el("div", { class: "ms-board-card-header" });
     if (card.docPath || card.sources?.some((source) => source.docPath)) header.append(this.button("›", "跳转到原文", () => jumpToCardSource(this.plugin, card)));
@@ -244,7 +316,8 @@ export class CardBoardRenderer {
         .catch(() => { body.textContent = value; });
     };
     if (masked) item.append(this.button("••• 揭晓", "揭晓整卡内容", () => {
-      const canvas = this.plugin.store.canvases.find((candidate) => candidate.id === this.plugin.store.activeCanvasId);
+      const id = this.plugin.store.activeCanvasId;
+      const canvas = id ? this.plugin.store.getCanvas(id) : undefined;
       revealAt(this.revealedIds, card.id, !!canvas?.singlePeek); this.render();
     }));
     else {
@@ -254,7 +327,7 @@ export class CardBoardRenderer {
         item.append(body);
         renderText(body, value);
       };
-      const linkedNodes = this.plugin.store.nodes.filter((node) => node.cardId === card.id);
+      const linkedNodes = this.plugin.store.getNodesByCard(card.id);
       const skipDuplicateTocExcerpt = linkedNodes.length > 0 && linkedNodes.every((node) => node.kind === "toc") && !!card.title?.trim() && card.front?.trim() === card.title.trim();
       text(card.title, "ms-board-card-title");
       if (!skipDuplicateTocExcerpt) text(card.front, "ms-board-card-excerpt");
@@ -306,9 +379,15 @@ export class CardBoardRenderer {
     this.updateSelection();
   }
 
+  private applyCardSelection(element: HTMLElement): void {
+    const selected = this.selected.has(element.dataset.cardId!);
+    element.classList.toggle("is-selected", selected);
+    element.setAttribute("aria-selected", String(selected));
+  }
+
   private updateSelection(): void {
     if (!this.root) return;
-    this.root.querySelectorAll<HTMLElement>(".ms-board-card").forEach((element) => { const selected = this.selected.has(element.dataset.cardId!); element.classList.toggle("is-selected", selected); element.setAttribute("aria-selected", String(selected)); });
+    this.root.querySelectorAll<HTMLElement>(".ms-board-card").forEach((element) => this.applyCardSelection(element));
     const multi = this.root.querySelector<HTMLElement>('[data-action="board-multiselect"]')!;
     multi.setAttribute("aria-pressed", String(this.multiSelect)); multi.classList.toggle("is-active", this.multiSelect);
     this.root.dataset.selectionMode = this.multiSelect ? "multiple" : "single";
@@ -392,7 +471,6 @@ export class CardBoardRenderer {
   revealCard(cardId: string): boolean {
     if (!this.root) return false;
     const canonical = this.plugin.store.getCard(cardId)?.groupId ?? cardId;
-    this.render(); const element = [...this.root.querySelectorAll<HTMLElement>(".ms-board-card")].find((card) => card.dataset.cardId === canonical);
-    if (!element) return false; this.selected = new Set([canonical]); this.updateSelection(); element.scrollIntoView({ block: "nearest" }); return true;
+    return this.renderBoard(canonical);
   }
 }

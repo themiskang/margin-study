@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、快捷键与页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
  * [OUTPUT]: 提供学习集工作区、摘录落点选择及提示、跨画布定位与脑图节点尺寸。
- * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。文档焦点接收阅读器快捷键。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
+ * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。文档焦点接收阅读器快捷键。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。资料库按 Store 版本刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { addToolbarMenuControls, closeToolbarMenu, showToolbarMenu, togglePageMenuLayout } from "../annot/readerMenuGroups";
@@ -821,7 +821,7 @@ export class StudyWorkspaceView extends ItemView {
       if (editing && this.toolbar.contains(focused)) this.pendingRefreshAfterEdit = true;
       else { this.drawToolbar(); this.toolbarSignature = toolbarKey; }
     }
-    const libraryKey = JSON.stringify([store.activeStudySetId, store.activeCanvasId, store.studySets.find(set => set.id === store.activeStudySetId), store.canvases, store.documents, this.state.activePath]);
+    const libraryKey = JSON.stringify([store.activeStudySetId, store.activeCanvasId, store.workspaceMetaRevision, store.nodesRevision, this.state.activePath]);
     if (force || libraryKey !== this.librarySignature) { this.drawLibrary(); this.librarySignature = libraryKey; }
     if (force || this.renderedScope !== scope) {
       this.renderer?.requestRender(force);
