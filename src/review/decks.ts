@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖复习数据、保存反馈、卡片内容和 Obsidian 插件服务。
  * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。
- * [POS]: 连接卡组管理与复习。显式卡片范围默认包含未到期卡。
+ * [POS]: 连接卡组管理与复习。浏览卡面共用问答评分的窗口设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -19,7 +19,7 @@ import { filterReviewCards, filterAndOrderReviewQuestions } from "./selection";
 import { reviewFilterControls } from "./filters";
 import { uid } from "../utils/id";
 import { reviewMaterial } from "./presentation";
-import { nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
+import { applyReviewWindowGeometry, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { cardCommentImage, openCardInkComment } from "../cards/inkComment";
 import { openPractice } from "./practice";
 
@@ -158,7 +158,7 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
   const studySetId = options.studySetId ?? (options.scopeId ? store.canvases.find(canvas => canvas.id === options.scopeId)?.studySetId : undefined) ?? store.activeStudySetId;
   const saved = store.studySets.find(set => set.id === studySetId)?.reviewSettings;
   const { dueOnly: savedDueOnly, ...savedFilters } = saved ?? { dueOnly: undefined };
-  let unsubscribe = () => {}, index = 0, generation = 0, closed = false;
+  let unsubscribe = () => {}, disposeWindow = () => {}, index = 0, generation = 0, closed = false;
   let dueOnly = options.cardIds?.length ? false : savedDueOnly ?? options.presentation === "browse";
   let selection: ReviewOptions = { ...savedFilters, ...options, studySetId, deckId, order: options.order ?? saved?.order ?? "due", shuffleSeed: options.shuffleSeed ?? saved?.shuffleSeed ?? uid("shuffle") }, filtersOpen = false, toolsOpen = false;
   const saveSelection = () => {
@@ -167,10 +167,12 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
       colors: selection.colors, ratings: selection.ratings, order: selection.order, shuffleSeed: selection.order === "random" ? selection.shuffleSeed : undefined };
     store.setStudySetReviewSettings(studySetId, settings);
   };
-  const { modal, bg, close } = createModal(deck.name, () => { closed = true; generation++; unsubscribe(); speech.dispose(); });
+  const { modal, bg, close } = createModal(deck.name, () => { closed = true; generation++; unsubscribe(); disposeWindow(); speech.dispose(); });
   modal.classList.add("ms-review-modal", "ms-review-browser");
+  let renderedRevision = store.dataRevision;
   const draw = async () => {
     if (closed) return; const current = ++generation; speech.stop(); clear(modal);
+    renderedRevision = store.dataRevision;
     const dueQuestions = questionsForReview(plugin, { ...selection, presentation: "score" });
     const dueIds = new Set(dueQuestions.map(question => question.cardId));
     const setCardIds = studySetId && studySetId !== "*" ? new Set(store.cardsForStudySet(studySetId).map(card => card.id)) : undefined;
@@ -181,6 +183,13 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
     if (dueOnly) cards = cards.filter(card => dueIds.has(card.id));
     index = Math.max(0, Math.min(index, cards.length - 1));
     const stage = nativeReviewStage(modal, bg, { name: deck.name, count: `${cards.length ? index + 1 : 0} / ${cards.length}`, detail: dueOnly ? "到期卡片" : "全部卡片，包含尚未到期", closeLabel: "关闭浏览", presentation: "browse", onClose: close });
+    disposeWindow = applyReviewWindowGeometry(modal, bg, stage.identity, store, {
+      ...stage,
+      onBoundsSaved: () => {
+        // 保存几何只改变一个数据版本。合并通知里的其他变更仍须重画。
+        if (store.dataRevision === renderedRevision + 1) renderedRevision = store.dataRevision;
+      },
+    });
     stage.inspector.hidden = !toolsOpen; stage.notes.setAttribute("aria-expanded", String(toolsOpen));
     stage.notes.addEventListener("click", () => { toolsOpen = !stage.inspector.hidden; });
     const filter = el("label", { class: "ms-deck-bind" }), due = el("input", { type: "checkbox", "aria-label": "仅浏览到期卡片" }) as HTMLInputElement;
@@ -226,5 +235,5 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
     score.disabled = !dueQuestions.length; score.addEventListener("click", () => { close(); startReview(plugin, { ...selection, presentation: "score" }); });
     actions.append(score, previous, next, stage.exit);
   };
-  unsubscribe = store.subscribe(() => { void draw(); }); void draw();
+  unsubscribe = store.subscribe(() => { if (store.dataRevision !== renderedRevision) void draw(); }); void draw();
 }

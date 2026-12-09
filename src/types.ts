@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、标注浮窗、阅读器输入与脑图菜单偏好、画布外观、摘录落点和文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、复习窗口几何、阅读器与脑图偏好、摘录落点和文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -443,6 +443,7 @@ export const DEFAULT_READER_SHORTCUTS: Required<ReaderShortcuts> = {
 };
 
 export interface MarginStudySettings {
+  reviewModalBounds?: { x: number; y: number; width: number; height: number };
   documentWheelZoom?: DocumentWheelZoom;
   readerShortcuts?: ReaderShortcuts;
   diagnosticNoPersist: boolean;

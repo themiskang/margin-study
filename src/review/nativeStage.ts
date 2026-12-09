@@ -1,10 +1,12 @@
 /**
- * [INPUT]: 依赖 DOM 工具构建复习界面。
- * [OUTPUT]: 提供复习界面的原生图标和控件。
- * [POS]: 为复习视图提供通用的界面元素。
+ * [INPUT]: 使用宿主视口、DOM 工具及 Store 工作区设置。
+ * [OUTPUT]: 提供复习界面控件及共享窗口控制器。
+ * [POS]: 问答评分与卡组浏览共用窗口设置。窗口几何独立于重建的卡面。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { el } from "../utils/dom";
+import type { Store } from "../model/store";
+import type { MarginStudySettings } from "../types";
 
 type ReviewIcon = "star" | "star-filled" | "notes" | "close" | "aq" | "previous" | "next";
 const ICONS: Record<ReviewIcon, string> = {
@@ -53,4 +55,190 @@ export function nativeReviewStage(modal: HTMLElement, bg: HTMLElement, options: 
   const exit = reviewIconButton(options.closeLabel, "close", "ms-native-review-close"); exit.addEventListener("click", options.onClose);
   modal.append(identity, paper, footer);
   return { identity, paper, content, inspector, footer, edit, favorite, notes, exit, hideTools };
+}
+
+type ReviewBounds = NonNullable<MarginStudySettings["reviewModalBounds"]>;
+type ReviewWindowStage = Pick<ReturnType<typeof nativeReviewStage>, "paper" | "content" | "footer" | "inspector"> & {
+  onBoundsSaved?: () => void;
+};
+type ResizeEdge = "e" | "s" | "se" | "w" | "n" | "nw" | "ne" | "sw";
+const resizeEdges: Record<ResizeEdge, string> = {
+  e: "right:0;top:14px;bottom:14px;width:8px", w: "left:0;top:14px;bottom:14px;width:8px",
+  s: "bottom:0;left:14px;right:14px;height:8px", n: "top:0;left:14px;right:14px;height:8px",
+  se: "right:0;bottom:0", nw: "left:0;top:0", ne: "right:0;top:0", sw: "left:0;bottom:0",
+};
+const interactive = "button,a,input,select,textarea,[contenteditable],[role=button]";
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(value, max));
+}
+
+function clampReviewBounds(bounds: ReviewBounds, vw: number, vh: number, edge?: ResizeEdge): ReviewBounds {
+  const width = clamp(bounds.width, 360, Math.max(360, vw - 16));
+  const height = clamp(bounds.height, 320, Math.max(320, vh - 16));
+  const x = bounds.x + (edge?.includes("w") ? bounds.width - width : 0);
+  const y = bounds.y + (edge?.includes("n") ? bounds.height - height : 0);
+  return { x: clamp(x, 8 - width + 120, vw - 120), y: clamp(y, 8, Math.max(8, vh - 64)), width, height };
+}
+
+const reviewWindows = new WeakMap<HTMLElement, ReturnType<typeof mountReviewWindow>>();
+
+/** 同一弹窗只绑定一次全局监听。每次换卡重新挂载当前卡面的手柄。 */
+export function applyReviewWindowGeometry(modal: HTMLElement, bg: HTMLElement, dragHandle: HTMLElement,
+  store: Pick<Store, "settings" | "save">, options: ReviewWindowStage): () => void {
+  let windowGeometry = reviewWindows.get(modal);
+  if (!windowGeometry) {
+    windowGeometry = mountReviewWindow(modal, bg, store);
+    reviewWindows.set(modal, windowGeometry);
+  }
+  windowGeometry.mountStage(dragHandle, options);
+  return windowGeometry.dispose;
+}
+
+function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Store, "settings" | "save">) {
+  const view = modal.ownerDocument.defaultView!;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const saved = store.settings.reviewModalBounds;
+  let bounds = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) ? { ...saved } : undefined;
+  let handle: HTMLElement, stage: ReviewWindowStage, fullscreen: HTMLButtonElement;
+  let gesture: { id: number; x: number; y: number; start: ReviewBounds; edge?: ResizeEdge; moved: boolean } | undefined;
+  const isFullscreen = () => bg.classList.contains("is-fullscreen");
+  const fit = (value: ReviewBounds, edge?: ResizeEdge) => clampReviewBounds(value, view.innerWidth, view.innerHeight, edge);
+  const save = () => {
+    const previous = store.settings.reviewModalBounds;
+    if (previous?.x === bounds?.x && previous?.y === bounds?.y &&
+        previous?.width === bounds?.width && previous?.height === bounds?.height) return;
+    if (bounds) store.settings.reviewModalBounds = { ...bounds };
+    else delete store.settings.reviewModalBounds;
+    store.save("workspaceMeta");
+    stage.onBoundsSaved?.();
+  };
+  const renderBounds = () => {
+    const custom = !isFullscreen() && bounds;
+    for (const [name, value] of Object.entries({
+      position: "fixed", left: `${bounds?.x}px`, top: `${bounds?.y}px`,
+      width: `${bounds?.width}px`, height: `${bounds?.height}px`,
+      "box-sizing": "border-box", "border-radius": "10px", background: "#383a40",
+      "box-shadow": "0 8px 32px #0006", "--review-edge": "clamp(12px, 5%, 48px)",
+      "--review-gap": "clamp(5px, 1.3%, 12px)",
+    })) {
+      if (custom) modal.style.setProperty(name, value, "important");
+      else modal.style.removeProperty(name);
+    }
+    if (custom) bg.style.setProperty("background", "rgba(0,0,0,.16)", "important");
+    else bg.style.removeProperty("background");
+    Object.assign(handle.style, { top: custom ? "10px" : "", cursor: isFullscreen() ? "" : "grab" });
+    Object.assign(stage.paper.style, { top: custom ? "42px" : "", bottom: custom ? "60px" : "" });
+    Object.assign(stage.content.style, { top: custom ? "52px" : "", left: custom ? "16px" : "", right: custom ? "16px" : "" });
+    Object.assign(stage.footer.style, { bottom: custom ? "12px" : "", height: custom ? "40px" : "" });
+    for (const grip of modal.querySelectorAll<HTMLElement>("[data-review-resize]")) grip.hidden = isFullscreen();
+    fullscreen.textContent = isFullscreen() ? "退出全屏" : "全屏";
+  };
+  const currentBounds = (): ReviewBounds => {
+    const { x, y, width, height } = modal.getBoundingClientRect();
+    return { x, y, width, height };
+  };
+  const finish = () => {
+    const previous = gesture;
+    gesture = undefined;
+    if (!previous) return;
+    if (modal.hasPointerCapture(previous.id)) modal.releasePointerCapture(previous.id);
+    if (previous.moved) save();
+  };
+  const reset = () => {
+    if (isFullscreen() || gesture || !bounds) return;
+    bounds = undefined;
+    renderBounds();
+    save();
+  };
+  const onResize = () => {
+    if (!bounds || isFullscreen()) return;
+    bounds = fit(bounds);
+    renderBounds();
+  };
+  view.addEventListener("resize", onResize, { signal });
+  view.addEventListener("blur", finish, { signal });
+  const moveTarget = (target: Element) => handle.contains(target) && target.closest(interactive) === handle;
+  modal.addEventListener("pointerdown", event => {
+    if (gesture || isFullscreen() || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+    const edge = event.target.closest<HTMLElement>("[data-review-resize]")?.dataset.reviewResize as ResizeEdge | undefined;
+    if (!edge && !moveTarget(event.target)) return;
+    event.preventDefault();
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, start: currentBounds(), edge, moved: false };
+  }, { signal });
+  view.addEventListener("pointermove", event => {
+    if (!gesture || event.pointerId !== gesture.id) return;
+    const { start, edge } = gesture;
+    const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+    if (!gesture.moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      gesture.moved = true;
+      modal.setPointerCapture(event.pointerId);
+    }
+    let { x, y, width, height } = start;
+    if (!edge) { x += dx; y += dy; }
+    else {
+      if (edge.includes("e")) width += dx;
+      if (edge.includes("s")) height += dy;
+      if (edge.includes("w")) { x += dx; width -= dx; }
+      if (edge.includes("n")) { y += dy; height -= dy; }
+    }
+    bounds = fit({ x, y, width, height }, edge);
+    renderBounds();
+  }, { signal });
+  const endPointer = (event: PointerEvent) => { if (event.pointerId === gesture?.id) finish(); };
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) view.addEventListener(type, endPointer, { signal });
+  bg.addEventListener("mousedown", event => {
+    if (gesture && event.target === bg) event.stopImmediatePropagation();
+  }, { capture: true, signal });
+  modal.addEventListener("dblclick", event => {
+    if (event.target instanceof Element && moveTarget(event.target)) reset();
+  }, { signal });
+  modal.addEventListener("keydown", event => {
+    if (event.target !== handle || isFullscreen() || event.ctrlKey || event.metaKey || event.altKey) return;
+    const offsets: Record<string, [number, number]> = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] };
+    const offset = offsets[event.key];
+    if (!offset && event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!offset) { reset(); return; }
+    const start = currentBounds();
+    bounds = fit({ ...start, x: start.x + offset[0], y: start.y + offset[1] });
+    renderBounds();
+    save();
+  }, { signal });
+  return {
+    mountStage(dragHandle: HTMLElement, options: ReviewWindowStage) {
+      handle = dragHandle;
+      stage = options;
+      Object.assign(handle.style, { touchAction: "none", userSelect: "none", webkitUserSelect: "none" });
+      if (!isFullscreen()) handle.tabIndex = 0;
+      handle.setAttribute("role", "button");
+      handle.setAttribute("aria-label", "移动复习窗口（方向键移动，回车复位）");
+      handle.title = "拖动复习窗口，双击复位";
+      for (const [edge, placement] of Object.entries(resizeEdges)) {
+        const grip = el("div", { "data-review-resize": edge, "aria-hidden": "true",
+          style: `position:absolute;width:14px;height:14px;z-index:3;touch-action:none;cursor:${edge}-resize;${placement}` });
+        if (edge === "se") grip.innerHTML = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="white" opacity=".65" style="pointer-events:none"><path d="m3 11 8-8m-4 8 4-4"/></svg>';
+        modal.append(grip);
+      }
+      fullscreen = el("button", { class: "ms-btn", type: "button" });
+      fullscreen.addEventListener("click", () => {
+        finish();
+        bg.classList.toggle("is-fullscreen");
+        if (bounds && !isFullscreen()) bounds = fit(bounds);
+        handle.tabIndex = isFullscreen() ? -1 : 0;
+        renderBounds();
+      });
+      stage.inspector.append(fullscreen);
+      if (bounds && !isFullscreen()) bounds = fit(bounds);
+      renderBounds();
+    },
+    dispose() {
+      controller.abort();
+      finish();
+      reviewWindows.delete(modal);
+    },
+  };
 }

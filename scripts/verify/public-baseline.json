@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 172,
-  "source": "Including FB7-07 reader-shortcuts-and-wheel-zoom, scripts/verify.mjs registers 172 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 173,
+  "source": "Including FB7-08 review-window-and-card-inline-note, scripts/verify.mjs registers 173 public automated suites with zero private fixture dependencies."
 }

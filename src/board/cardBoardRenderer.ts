@@ -1,10 +1,16 @@
+/**
+ * [INPUT]: 依赖 Store、看板分组、卡片编辑及 Markdown 渲染。
+ * [OUTPUT]: 提供卡片看板、选择、拖放和批量操作。
+ * [POS]: 行内批注与局部节点物化共用一个 Store 撤销事务。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { applyCardTypography } from "../cards/typography";
 import { Component, MarkdownRenderer, Notice, setIcon } from "obsidian";
 import type MarginStudyPlugin from "../main";
 import type { Card } from "../types";
 import { clear, el } from "../utils/dom";
 import { createModal, openTextModal } from "../utils/modal";
-import { jumpToCardSource, openDetail } from "../cards/cardView";
+import { cardInlineNote, jumpToCardSource, openDetail } from "../cards/cardView";
 import { imageUrl, cardImages } from "../review/content";
 import { getOutline } from "../pdf/outline";
 import { revealAt } from "../study/reveal";
@@ -230,6 +236,13 @@ export class CardBoardRenderer {
     if (card.docPath || card.sources?.some((source) => source.docPath)) header.append(this.button("›", "跳转到原文", () => jumpToCardSource(this.plugin, card)));
     header.append(this.button("•••", "编辑卡片", () => this.editCard(card.id))); item.append(header);
     const masked = card.occluded && !this.revealedIds.has(card.id);
+    const renderText = (body: HTMLElement, value: string) => {
+      applyCardTypography(body, this.plugin.store.settings, card, body.classList.contains("ms-board-card-title"));
+      bindInlineCardLinks(this.plugin, body);
+      const path = card.docPath || card.sources?.find(source => source.docPath)?.docPath || "";
+      void MarkdownRenderer.render(this.plugin.app, value, body, path, this.markdown!)
+        .catch(() => { body.textContent = value; });
+    };
     if (masked) item.append(this.button("••• 揭晓", "揭晓整卡内容", () => {
       const canvas = this.plugin.store.canvases.find((candidate) => candidate.id === this.plugin.store.activeCanvasId);
       revealAt(this.revealedIds, card.id, !!canvas?.singlePeek); this.render();
@@ -237,13 +250,14 @@ export class CardBoardRenderer {
     else {
       const text = (value: string | undefined, className: string) => {
         if (!value) return;
-        const body = el("div", { class: className });applyCardTypography(body,this.plugin.store.settings,card,className==="ms-board-card-title"); bindInlineCardLinks(this.plugin, body); item.append(body);
-        void MarkdownRenderer.render(this.plugin.app, value, body, card.docPath || card.sources?.find(source => source.docPath)?.docPath || "", this.markdown!)
-          .catch(() => { body.textContent = value; });
+        const body = el("div", { class: className });
+        item.append(body);
+        renderText(body, value);
       };
       const linkedNodes = this.plugin.store.nodes.filter((node) => node.cardId === card.id);
       const skipDuplicateTocExcerpt = linkedNodes.length > 0 && linkedNodes.every((node) => node.kind === "toc") && !!card.title?.trim() && card.front?.trim() === card.title.trim();
-      text(card.title, "ms-board-card-title"); if (!skipDuplicateTocExcerpt) text(card.front, "ms-board-card-excerpt"); text(card.back, "ms-board-card-note");
+      text(card.title, "ms-board-card-title");
+      if (!skipDuplicateTocExcerpt) text(card.front, "ms-board-card-excerpt");
       if (!card.title && !card.front && !card.back && !cardImages(card).length) item.append(el("span", { class: "ms-muted", text: "空白卡片" }));
       for (const source of cardImages(card)) item.append(el("img", { src: imageUrl(this.plugin, source), alt: "卡片图片", loading: "lazy", draggable: false }));
     }
@@ -252,10 +266,32 @@ export class CardBoardRenderer {
     for (const deck of this.plugin.store.cardReviewDecks(card.id)) metadata.append(el("span", { class: "ms-ol-review-badge", text: deck.name, "data-deck-id": deck.id }));
     if (card.mergedCards?.length) metadata.append(el("span", { class: "ms-muted", text: `合并 ${card.mergedCards.length}` }));
     if (metadata.childElementCount) item.append(metadata);
+    if (!masked) item.append(cardInlineNote(card.back ?? "", (preview, back) => {
+      preview.classList.add("ms-board-card-note");
+      preview.style.marginTop = "0";
+      renderText(preview, back);
+    }, back => {
+      const { store } = this.plugin;
+      store.libraryTransaction("编辑卡片批注", () => {
+        const live = resolveBoardCard(store, card.id);
+        if (!live || live.hidden || live.groupId || live.occluded && !this.revealedIds.has(card.id)) throw new Error("卡片已不可编辑");
+        const [id] = materializeBoardCards(store, [card.id]);
+        if (!id) throw new Error("无法生成卡片");
+        store.updateCard(id, { back });
+        if (id !== card.id) {
+          if (this.selected.delete(card.id)) this.selected.add(id);
+          if (this.revealedIds.delete(card.id)) this.revealedIds.add(id);
+        }
+      });
+      queueMicrotask(() => this.plugin.refreshMindmap());
+    }));
     item.addEventListener("click", (event) => { if ((event.target as HTMLElement).closest("button,a")) return; this.select(card.id, event.ctrlKey || event.metaKey); });
     item.addEventListener("keydown", (event) => { if (event.target === item && ["Enter", " "].includes(event.key)) { event.preventDefault(); this.select(card.id, event.ctrlKey || event.metaKey); } });
     item.addEventListener("dblclick", (event) => { if (!this.multiSelect && !(event.target as HTMLElement).closest("button,a")) this.editCard(card.id); });
     item.draggable = true;
+    item.addEventListener("pointerdown", event => {
+      item.draggable = !(event.target as Element).closest(".ms-card-inline-note");
+    }, true);
     item.addEventListener("dragstart", (event) => {
       const cardIds = this.selected.has(card.id) ? this.selectionIds() : [card.id];
       event.dataTransfer?.setData(BOARD_DRAG_TYPE, JSON.stringify({ version: 1, cardIds }));

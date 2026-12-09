@@ -4,7 +4,7 @@
 
 - `cardDeletion.ts` 将节点移除和卡片删除接入同一确认流程。Store 执行事务并保留原文标注。
 - `cardImages.ts` 提取卡片主图、来源图与批注图片。供复习渲染与脑图尺寸估算共用。
-- `cardView.ts` 渲染卡片列表与详情。列表和详情共用删除与合并保护。
+- `cardView.ts` 渲染卡片列表与详情。看板共用行内批注编辑器。保存经 Store 更新卡片。
 - `a16-ui-acceptance.mjs` 转发卡片手写批注验收入口。
 - `commentOrder.ts` 提供卡片评论排序。
 - `dedup.ts` 识别重复摘录卡片。

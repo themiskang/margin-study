@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Store、保存反馈、卡片编辑、填空语法、删除确认和 Obsidian 宿主。
- * [OUTPUT]: 提供卡片列表、详情、单卡复习、删除入口和来源跳转。
- * [POS]: 卡片列表提示已解除登记的来源。详情将修改交给 Store，并显示桌面停写反馈。
+ * [OUTPUT]: 提供卡片列表、共享行内批注编辑器、详情、单卡复习、删除和来源跳转。
+ * [POS]: 行内编辑器隔离卡片操作。列表与看板各自提交 Store 更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "./typography";
@@ -33,6 +33,68 @@ import { CARD_COLORS } from "../model/cardColors";
 import { saveFeedback } from "../model/saveFeedback";
 
 registerReviewCardEditor((plugin, card, onChanged) => openDetail(plugin, card, onChanged));
+
+export function cardInlineNote(back: string, render: (preview: HTMLElement, value: string) => void,
+  save: (value: string) => void): HTMLElement {
+  const note = el("div", { class: "ms-card-inline-note",
+    style: "margin-top:6px;padding-top:6px;border-top:1px dashed var(--background-modifier-border);font-size:12px;overflow-wrap:anywhere" });
+  const placeholder = "点击添加批注…";
+  const preview = el("div", { role: "button", tabindex: "0", style: "cursor:text;white-space:pre-wrap" });
+  let editor: HTMLTextAreaElement | undefined;
+  const showPreview = () => {
+    const content = el("div");
+    if (back.trim()) render(content, back);
+    else content.append(el("span", { class: "ms-muted", text: placeholder }));
+    preview.replaceChildren(content);
+    preview.setAttribute("aria-label", back.trim() ? "编辑卡片批注" : placeholder);
+    note.replaceChildren(preview);
+  };
+  const open = () => {
+    if (editor) return;
+    const input = el("textarea", { "aria-label": "卡片批注", placeholder, rows: 3,
+      style: "display:block;box-sizing:border-box;width:100%;resize:vertical;font:inherit" });
+    editor = input;
+    input.value = back;
+    const finish = (submit: boolean, restoreFocus: boolean) => {
+      if (editor !== input) return;
+      try {
+        if (submit && input.value !== back) { save(input.value); back = input.value; }
+      } catch (error) {
+        new Notice("无法保存卡片批注：" + String(error));
+        return;
+      }
+      editor = undefined;
+      showPreview();
+      if (restoreFocus) preview.focus();
+    };
+    input.addEventListener("blur", () => finish(true, false));
+    input.addEventListener("keydown", event => {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === "Escape" || event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        finish(event.key === "Enter", true);
+      }
+    });
+    note.replaceChildren(input);
+    input.focus();
+  };
+  for (const type of ["click", "dblclick", "pointerdown", "dragstart", "keyup", "contextmenu"]) {
+    note.addEventListener(type, event => event.stopPropagation());
+  }
+  note.addEventListener("click", event => {
+    if (!(event.target instanceof Element && event.target.closest("a,button"))) open();
+  });
+  preview.addEventListener("keydown", event => {
+    if (event.target === preview && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      open();
+    }
+  });
+  showPreview();
+  return note;
+}
 
 function typeLabel(t: CardType): string {
   return t === "excerpt" ? "摘录卡" : t === "comment" ? "评论卡" : "闪卡";
@@ -291,8 +353,6 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       const preview = hasCloze(bodyText) ? clozeHint(bodyText) : bodyText.slice(0, 160);
       void renderMarkdown(plugin.app, preview, front, c.docPath);
     }
-    if (c.type === "flashcard" && c.back)
-      item.append(el("div", { class: "ms-card-back", text: "答案：" + clozeHint(c.back).slice(0, 80) }));
     if (c.tags.length) {
       const tg = el("div", { class: "ms-card-tags" });
       for (const t of c.tags) {
@@ -308,6 +368,17 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       item.append(tg);
     }
     if (c.links.length) item.append(el("div", { class: "ms-card-links", text: `关联 ${c.links.length}` }));
+    if (!c.occluded) item.append(cardInlineNote(c.back ?? "", (preview, value) => {
+      if (c.type === "flashcard") {
+        preview.classList.add("ms-card-back");
+        preview.textContent = "答案：" + clozeHint(value);
+      } else preview.textContent = value;
+    }, back => {
+      const live = plugin.store.getCard(c.id);
+      if (!live || live.hidden || live.groupId || live.occluded) throw new Error("卡片已不可编辑");
+      plugin.store.updateCard(c.id, { back });
+      queueMicrotask(() => plugin.refreshMindmap());
+    }));
     const edit = () => {
       const current = plugin.store.getCard(c.id);
       if (current) openDetail(plugin, current, draw);

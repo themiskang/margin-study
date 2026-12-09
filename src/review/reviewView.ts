@@ -13,13 +13,13 @@ import { openReviewDecks, openReviewDeckBrowser, editReviewCard } from "./decks"
 import { createSpeechSession, speechTextFromMarkdown } from "../audio/speech";
 import { filterReviewCards, filterAndOrderReviewQuestions } from "./selection";
 import { uid } from "../utils/id";
-import { nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
+import { applyReviewWindowGeometry, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { openCardInkComment } from "../cards/inkComment";
 export { openPractice } from "./practice";
 /**
  * [INPUT]: 读取卡片、卡组及复习计划，使用问答评分和卡组浏览界面。
  * [OUTPUT]: 提供批量复习、单卡直达、到期题查询与历史入口。
- * [POS]: 单卡直达按需入组。批量复习继续读取现有计划。
+ * [POS]: 单卡直达按需入组。问答评分复用窗口几何，翻题仅重建卡面。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export function completedReviewHistory(logs: ReviewLog[], cardId?: string, scopeId?: string): ReviewLog[] {
@@ -134,6 +134,7 @@ class ReviewModal {
   private remainingFirstPass: Set<string>;
   private gradedQuestions: { id: string; first: boolean }[] = [];
   private removeKeys = () => {};
+  private disposeWindow = () => {};
 
   constructor(private plugin: MarginStudyPlugin, private questions: ReviewQuestion[], private options: ReviewOptions) {
     this.session = new ReviewSession(questions);
@@ -141,7 +142,7 @@ class ReviewModal {
   }
 
   open(): void {
-    const result = createModal("复习", () => { this.closed = true; this.generation++; this.clearTimer(); this.removeKeys(); this.contextReturn?.remove(); this.unsubscribeSpeech(); this.speech.dispose(); });
+    const result = createModal("复习", () => { this.closed = true; this.generation++; this.clearTimer(); this.removeKeys(); this.disposeWindow(); this.contextReturn?.remove(); this.unsubscribeSpeech(); this.speech.dispose(); });
     this.modal = result.modal; this.bg = result.bg; this.close = result.close;
     void this.render();
   }
@@ -184,9 +185,7 @@ class ReviewModal {
     const stage = nativeReviewStage(this.modal, this.bg, { name, count: `${Math.min(this.session.answered + 1, this.questions.length)} / ${this.questions.length}`, detail: `已评分 ${this.session.answered} 次 · 待复习 ${this.session.remaining} 题`, closeLabel: "结束复习", onClose: this.close });
     this.modal.classList.add("ms-review-score");
     stage.inspector.append(this.undoButton());
-    const fullscreen = el("button", { class: "ms-btn", text: this.bg.classList.contains("is-fullscreen") ? "退出全屏" : "全屏" });
-    fullscreen.addEventListener("click", () => { this.bg.classList.toggle("is-fullscreen"); fullscreen.textContent = this.bg.classList.contains("is-fullscreen") ? "退出全屏" : "全屏"; });
-    stage.inspector.append(fullscreen);
+    this.disposeWindow = applyReviewWindowGeometry(this.modal, this.bg, stage.identity, this.plugin.store, stage);
     const mode = reviewIconButton(deckId ? "浏览卡组" : "问答评分模式", "aq", "ms-native-review-mode is-active");
     mode.addEventListener("click", () => { if (deckId) { this.close(); openReviewDeckBrowser(this.plugin, deckId, this.options); } });
     stage.footer.append(mode, stage.exit);
