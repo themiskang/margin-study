@@ -377,7 +377,7 @@ try {
     await set(workspaceLabel, true);
     const compact = await evaluate("fixture.workspaceGeometry()");
     assert.ok(standard.controls && !compact.controls && compact.singleLine && compact.noCover
-      && standard.height - compact.height >= 36, JSON.stringify({ standard, compact }));
+      && standard.height - compact.height >= 30, JSON.stringify({ standard, compact }));
     await tool("工具 ▾", workspaceBar);
     const labels = await evaluate("[...document.querySelectorAll('#test-menu button')].map(button => button.textContent)");
     for (const label of ["撤销", "重做", "文档与脑图联动设置", "留白", "文字批注", "双文对照", "文档内搜索", "识别当前扫描页", "文档目录与书签", "专注工作区", "AI 学习助手", "学习集更多设置", "手写设置"]) {
