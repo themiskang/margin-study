@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取卡片、卡组及复习计划。使用 nativeStage 的窗口控制器。
+ * [OUTPUT]: 提供批量复习、单卡直达、到期题查询与历史入口。
+ * [POS]: 问答翻题仅重建卡面。复习历史关闭时释放窗口监听。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type MarginStudyPlugin from "../main";
 import { Notice } from "obsidian";
 import { el, clear } from "../utils/dom";
@@ -13,15 +19,9 @@ import { openReviewDecks, openReviewDeckBrowser, editReviewCard } from "./decks"
 import { createSpeechSession, speechTextFromMarkdown } from "../audio/speech";
 import { filterReviewCards, filterAndOrderReviewQuestions } from "./selection";
 import { uid } from "../utils/id";
-import { applyReviewWindowGeometry, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
+import { applyReviewWindowGeometry, makeModalDraggable, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { openCardInkComment } from "../cards/inkComment";
 export { openPractice } from "./practice";
-/**
- * [INPUT]: 读取卡片、卡组及复习计划，使用问答评分和卡组浏览界面。
- * [OUTPUT]: 提供批量复习、单卡直达、到期题查询与历史入口。
- * [POS]: 单卡直达按需入组。问答评分复用窗口几何，翻题仅重建卡面。
- * [PROTOCOL]: Update this header on change, then check AGENTS.md
- */
 export function completedReviewHistory(logs: ReviewLog[], cardId?: string, scopeId?: string): ReviewLog[] {
   return logs.filter(log => !log.initialization && (!cardId || log.cardId === cardId) && log.scopeId === scopeId)
     .slice().sort((left, right) => right.reviewedAt.localeCompare(left.reviewedAt));
@@ -30,7 +30,7 @@ export function completedReviewHistory(logs: ReviewLog[], cardId?: string, scope
 export function openReviewHistory(plugin: MarginStudyPlugin, cardId?: string, deckId?: string): void {
   const deck = deckId ? plugin.store.getReviewDeck(deckId) : plugin.store.reviewDeckForStudySet();
   const records = deck ? plugin.store.reviewLogsForDeck(deck.id).filter(log => !log.initialization && (!cardId || log.cardId === cardId)).slice().sort((a,b) => b.reviewedAt.localeCompare(a.reviewedAt)) : completedReviewHistory(plugin.store.reviewLogs, cardId, plugin.store.activeCanvasId);
-  const { modal } = createModal("逐次复习记录");
+  const { modal, bg } = createModal("逐次复习记录", () => disposeDrag());
   const list = el("div", { style: "max-height:65vh;overflow:auto" });
   const more = el("button", { class: "ms-btn", text: "再显示 50 条" }) as HTMLButtonElement;
   let shown = 0;
@@ -48,6 +48,7 @@ export function openReviewHistory(plugin: MarginStudyPlugin, cardId?: string, de
   };
   if (!records.length) list.append(el("p", { text: "还没有逐次复习记录。旧版每日计数继续保留，但不能还原成逐卡历史。", class: "ms-muted" }));
   more.addEventListener("click", append); modal.append(list, more); append();
+  const disposeDrag = makeModalDraggable(modal, bg, modal.querySelector("h3")!);
 }
 
 export async function startReview(plugin: MarginStudyPlugin, options: ReviewOptions = {}): Promise<void> {

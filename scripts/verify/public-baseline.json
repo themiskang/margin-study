@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 180,
-  "source": "Including FB17-04 html-rect-precision-and-note-sync, scripts/verify.mjs registers 180 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 181,
+  "source": "Including FB17-05 review-all-modals-draggable, scripts/verify.mjs registers 181 public automated suites with zero private fixture dependencies."
 }

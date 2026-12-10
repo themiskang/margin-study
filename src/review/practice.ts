@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 从 Store 读取练习范围和作答记录。使用 nativeStage 的弹窗控制器。
+ * [OUTPUT]: 提供刷题练习和错题订正入口。
+ * [POS]: 练习记录独立于复习评分。关闭时清理窗口监听和渲染状态。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import type MarginStudyPlugin from "../main";
 import { Notice } from "obsidian";
 import { el, clear } from "../utils/dom";
@@ -7,6 +13,7 @@ import { questionsForCard } from "./questions";
 import type { ReviewQuestion } from "./questions";
 import { renderQuestion } from "./content";
 import { filterReviewCards } from "./selection";
+import { makeModalDraggable } from "./nativeStage";
 
 const verdictLabels: Record<PracticeVerdict, string> = { correct: "正确", wrong: "错误", partial: "部分正确" };
 
@@ -16,9 +23,14 @@ export function openPractice(plugin: MarginStudyPlugin, options: { studySetId?: 
   let selection: StudySetPracticeSettings = structuredClone(store.studySets.find(set => set.id === studySetId)?.practiceSettings ?? {});
   let index = 0, phase: "answer" | "judge" | "done" = "answer", correctionOf: PracticeAttempt | undefined;
   let submittedAnswer = "", submittedMistake = "", lastAttempt: PracticeAttempt | undefined, generation = 0, closed = false;
-  const { modal, close } = createModal("刷题练习", () => { closed = true; generation++; });
+  const { modal, bg, close } = createModal("刷题练习", () => {
+    closed = true;
+    generation++;
+    disposeDrag();
+  });
   modal.classList.add("ms-practice-modal");
   const body = el("div"); modal.append(body);
+  const disposeDrag = makeModalDraggable(modal, bg, modal.querySelector("h3")!);
   const reset = () => { phase = "answer"; correctionOf = undefined; submittedAnswer = ""; submittedMistake = ""; lastAttempt = undefined; };
   const draw = () => {
     if (closed) return;

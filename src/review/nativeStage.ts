@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用宿主视口、DOM 工具及 Store 工作区设置。
- * [OUTPUT]: 提供复习界面控件及共享窗口控制器。
- * [POS]: 问答评分与卡组浏览共用窗口设置。窗口几何独立于重建的卡面。
+ * [OUTPUT]: 提供复习界面控件、主舞台和通用弹窗的窗口控制器。
+ * [POS]: 问答评分与卡组浏览共享持久几何。附属弹窗在关闭前保留本次几何。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { el } from "../utils/dom";
@@ -68,9 +68,19 @@ const resizeEdges: Record<ResizeEdge, string> = {
   se: "right:0;bottom:0", nw: "left:0;top:0", ne: "right:0;top:0", sw: "left:0;bottom:0",
 };
 const interactive = "button,a,input,select,textarea,[contenteditable],[role=button]";
+const dragHandleStyles = { touchAction: "none", userSelect: "none", webkitUserSelect: "none" };
+const moveKeys: Readonly<Record<string, [number, number]>> = {
+  ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16],
+};
+const pointerEndEvents = ["pointerup", "pointercancel", "lostpointercapture"] as const;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max));
+}
+
+function modalBounds(modal: HTMLElement): ReviewBounds {
+  const { x, y, width, height } = modal.getBoundingClientRect();
+  return { x, y, width, height };
 }
 
 function clampReviewBounds(bounds: ReviewBounds, vw: number, vh: number, edge?: ResizeEdge): ReviewBounds {
@@ -102,9 +112,18 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
   const saved = store.settings.reviewModalBounds;
   let bounds = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) ? { ...saved } : undefined;
   let handle: HTMLElement, stage: ReviewWindowStage, fullscreen: HTMLButtonElement;
+  let floatControls: HTMLButtonElement[];
   let gesture: { id: number; x: number; y: number; start: ReviewBounds; edge?: ResizeEdge; moved: boolean } | undefined;
   const isFullscreen = () => bg.classList.contains("is-fullscreen");
   const fit = (value: ReviewBounds, edge?: ResizeEdge) => clampReviewBounds(value, view.innerWidth, view.innerHeight, edge);
+  const floatBounds = (point?: Pick<PointerEvent, "clientX" | "clientY">): ReviewBounds => {
+    const width = Math.min(760, view.innerWidth - 48), height = Math.min(580, view.innerHeight - 64);
+    return fit({
+      x: (point?.clientX ?? view.innerWidth / 2) - width / 2,
+      y: point ? Math.max(8, point.clientY - 18) : (view.innerHeight - height) / 2,
+      width, height,
+    });
+  };
   const save = () => {
     const previous = store.settings.reviewModalBounds;
     if (previous?.x === bounds?.x && previous?.y === bounds?.y &&
@@ -128,22 +147,24 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
     }
     if (custom) bg.style.setProperty("background", "rgba(0,0,0,.16)", "important");
     else bg.style.removeProperty("background");
-    Object.assign(handle.style, { top: custom ? "10px" : "", cursor: isFullscreen() ? "" : "grab" });
+    Object.assign(handle.style, { top: custom ? "10px" : "", cursor: gesture?.moved && !gesture.edge ? "grabbing" : "grab" });
     Object.assign(stage.paper.style, { top: custom ? "42px" : "", bottom: custom ? "60px" : "" });
     Object.assign(stage.content.style, { top: custom ? "52px" : "", left: custom ? "16px" : "", right: custom ? "16px" : "" });
     Object.assign(stage.footer.style, { bottom: custom ? "12px" : "", height: custom ? "40px" : "" });
     for (const grip of modal.querySelectorAll<HTMLElement>("[data-review-resize]")) grip.hidden = isFullscreen();
     fullscreen.textContent = isFullscreen() ? "退出全屏" : "全屏";
-  };
-  const currentBounds = (): ReviewBounds => {
-    const { x, y, width, height } = modal.getBoundingClientRect();
-    return { x, y, width, height };
+    for (const button of floatControls) {
+      button.textContent = custom ? "铺满窗口" : "浮动窗口";
+      button.setAttribute("aria-pressed", String(Boolean(custom)));
+    }
+    floatControls[1].style.top = custom ? "10px" : modal.classList.contains("ms-native-review-browse") ? "28px" : "3.2vh";
   };
   const finish = () => {
     const previous = gesture;
     gesture = undefined;
     if (!previous) return;
     if (modal.hasPointerCapture(previous.id)) modal.releasePointerCapture(previous.id);
+    handle.style.cursor = "grab";
     if (previous.moved) save();
   };
   const reset = () => {
@@ -161,22 +182,31 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
   view.addEventListener("blur", finish, { signal });
   const moveTarget = (target: Element) => handle.contains(target) && target.closest(interactive) === handle;
   modal.addEventListener("pointerdown", event => {
-    if (gesture || isFullscreen() || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (gesture || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
     const edge = event.target.closest<HTMLElement>("[data-review-resize]")?.dataset.reviewResize as ResizeEdge | undefined;
-    if (!edge && !moveTarget(event.target)) return;
+    if (edge ? isFullscreen() : !moveTarget(event.target)) return;
     event.preventDefault();
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, start: currentBounds(), edge, moved: false };
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, start: modalBounds(modal), edge, moved: false };
   }, { signal });
   view.addEventListener("pointermove", event => {
     if (!gesture || event.pointerId !== gesture.id) return;
-    const { start, edge } = gesture;
+    const { edge } = gesture;
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (!gesture.moved) {
-      if (Math.hypot(dx, dy) < 4) return;
+      if (Math.hypot(dx, dy) <= 4) return;
       gesture.moved = true;
       modal.setPointerCapture(event.pointerId);
+      if (!edge && (!bounds || isFullscreen())) {
+        bg.classList.remove("is-fullscreen");
+        bounds = floatBounds(event);
+        gesture.start = bounds;
+        gesture.x = event.clientX;
+        gesture.y = event.clientY;
+        renderBounds();
+        return;
+      }
     }
-    let { x, y, width, height } = start;
+    let { x, y, width, height } = gesture.start;
     if (!edge) { x += dx; y += dy; }
     else {
       if (edge.includes("e")) width += dx;
@@ -188,7 +218,7 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
     renderBounds();
   }, { signal });
   const endPointer = (event: PointerEvent) => { if (event.pointerId === gesture?.id) finish(); };
-  for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) view.addEventListener(type, endPointer, { signal });
+  for (const type of pointerEndEvents) view.addEventListener(type, endPointer, { signal });
   bg.addEventListener("mousedown", event => {
     if (gesture && event.target === bg) event.stopImmediatePropagation();
   }, { capture: true, signal });
@@ -196,14 +226,14 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
     if (event.target instanceof Element && moveTarget(event.target)) reset();
   }, { signal });
   modal.addEventListener("keydown", event => {
-    if (event.target !== handle || isFullscreen() || event.ctrlKey || event.metaKey || event.altKey) return;
-    const offsets: Record<string, [number, number]> = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] };
-    const offset = offsets[event.key];
+    if (event.target !== handle || event.ctrlKey || event.metaKey || event.altKey) return;
+    const offset = moveKeys[event.key];
     if (!offset && event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
     if (!offset) { reset(); return; }
-    const start = currentBounds();
+    const start = !bounds || isFullscreen() ? floatBounds() : modalBounds(modal);
+    bg.classList.remove("is-fullscreen");
     bounds = fit({ ...start, x: start.x + offset[0], y: start.y + offset[1] });
     renderBounds();
     save();
@@ -212,8 +242,8 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
     mountStage(dragHandle: HTMLElement, options: ReviewWindowStage) {
       handle = dragHandle;
       stage = options;
-      Object.assign(handle.style, { touchAction: "none", userSelect: "none", webkitUserSelect: "none" });
-      if (!isFullscreen()) handle.tabIndex = 0;
+      Object.assign(handle.style, dragHandleStyles);
+      handle.tabIndex = 0;
       handle.setAttribute("role", "button");
       handle.setAttribute("aria-label", "移动复习窗口（方向键移动，回车复位）");
       handle.title = "拖动复习窗口，双击复位";
@@ -228,10 +258,26 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
         finish();
         bg.classList.toggle("is-fullscreen");
         if (bounds && !isFullscreen()) bounds = fit(bounds);
-        handle.tabIndex = isFullscreen() ? -1 : 0;
         renderBounds();
       });
-      stage.inspector.append(fullscreen);
+      floatControls = Array.from({ length: 2 }, () => {
+        const button = el("button", { class: "ms-btn", type: "button", "aria-label": "切换浮动窗口" });
+        button.addEventListener("click", () => {
+          finish();
+          const float = !bounds || isFullscreen();
+          bg.classList.remove("is-fullscreen");
+          bounds = float ? floatBounds() : undefined;
+          renderBounds();
+          save();
+        });
+        return button;
+      });
+      Object.assign(floatControls[1].style, {
+        position: "absolute", left: "var(--review-edge)", zIndex: "2",
+        color: "#fff", background: "#545b66", padding: "1px 7px", fontSize: "12px", lineHeight: "18px",
+      });
+      stage.inspector.append(fullscreen, floatControls[0]);
+      modal.append(floatControls[1]);
       if (bounds && !isFullscreen()) bounds = fit(bounds);
       renderBounds();
     },
@@ -240,5 +286,120 @@ function mountReviewWindow(modal: HTMLElement, bg: HTMLElement, store: Pick<Stor
       finish();
       reviewWindows.delete(modal);
     },
+  };
+}
+
+/** 为已挂载内容的弹窗绑定本次打开的移动和缩放。关闭时调用返回的清理函数。 */
+export function makeModalDraggable(modal: HTMLElement, bg: HTMLElement, dragHandle: HTMLElement): () => void {
+  const view = modal.ownerDocument.defaultView!;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const grip = el("div", {
+    "data-modal-resize": "se", "aria-hidden": "true",
+    style: "position:absolute;right:0;bottom:0;width:16px;height:16px;touch-action:none;cursor:se-resize",
+  });
+  grip.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" opacity=".65" style="pointer-events:none"><path d="m3 13 10-10m-5 10 5-5"/></svg>';
+  // 内容独立滚动，拖动标题和缩放手柄始终留在窗口边缘。
+  const content = el("div", { style: "min-height:0;overflow:auto" });
+  content.append(...[...modal.childNodes].filter(node => node !== dragHandle));
+  modal.append(content, grip);
+  Object.assign(modal.style, { display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" });
+  Object.assign(dragHandle.style, { ...dragHandleStyles, flexShrink: "0", cursor: "grab" });
+  dragHandle.tabIndex = 0;
+  dragHandle.setAttribute("role", "button");
+  dragHandle.setAttribute("aria-label", `${dragHandle.textContent}（方向键移动，回车复位）`);
+  dragHandle.title = "拖动窗口，双击复位";
+
+  let bounds: ReviewBounds | undefined;
+  let gesture: { id: number; x: number; y: number; start: ReviewBounds; resize: boolean; moved: boolean } | undefined;
+  let suppressBackdropClick = false;
+  const fit = (value: ReviewBounds, resize = false): ReviewBounds => {
+    const maxWidth = Math.max(1, view.innerWidth - 16), maxHeight = Math.max(1, view.innerHeight - 16);
+    const width = clamp(value.width, resize ? Math.min(360, maxWidth) : 1, maxWidth);
+    const height = clamp(value.height, resize ? Math.min(260, maxHeight) : 1, maxHeight);
+    return { x: clamp(value.x, 8, 8 + maxWidth - width), y: clamp(value.y, 8, 8 + maxHeight - height), width, height };
+  };
+  const render = () => {
+    for (const [name, value] of Object.entries({
+      position: "fixed", left: `${bounds?.x}px`, top: `${bounds?.y}px`,
+      width: `${bounds?.width}px`, height: `${bounds?.height}px`, margin: "0",
+      "max-width": "none", "max-height": "none", "box-sizing": "border-box",
+    })) {
+      if (bounds) modal.style.setProperty(name, value, "important");
+      else modal.style.removeProperty(name);
+    }
+    if (bounds) bg.style.setProperty("background", "rgba(0,0,0,.16)", "important");
+    else {
+      modal.style.position = "relative";
+      bg.style.removeProperty("background");
+    }
+  };
+  const moveTarget = (target: Element) => dragHandle.contains(target) && target.closest(interactive) === dragHandle;
+  const reset = () => {
+    if (gesture || !bounds) return;
+    bounds = undefined;
+    render();
+  };
+  const finish = () => {
+    const previous = gesture;
+    gesture = undefined;
+    if (previous && modal.hasPointerCapture(previous.id)) modal.releasePointerCapture(previous.id);
+    dragHandle.style.cursor = "grab";
+  };
+  modal.addEventListener("pointerdown", event => {
+    if (gesture || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+    const resize = grip.contains(event.target);
+    if (!resize && !moveTarget(event.target)) return;
+    event.preventDefault();
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, start: modalBounds(modal), resize, moved: false };
+  }, { signal });
+  view.addEventListener("pointermove", event => {
+    if (!gesture || event.pointerId !== gesture.id) return;
+    const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+    if (!gesture.moved) {
+      if (Math.hypot(dx, dy) <= 4) return;
+      gesture.moved = true;
+      suppressBackdropClick = true;
+      modal.setPointerCapture(event.pointerId);
+      if (!gesture.resize) dragHandle.style.cursor = "grabbing";
+    }
+    const { start } = gesture;
+    bounds = fit(gesture.resize
+      ? { ...start, width: start.width + dx, height: start.height + dy }
+      : { ...start, x: start.x + dx, y: start.y + dy }, gesture.resize);
+    render();
+  }, { signal });
+  const endPointer = (event: PointerEvent) => { if (event.pointerId === gesture?.id) finish(); };
+  for (const type of pointerEndEvents) view.addEventListener(type, endPointer, { signal });
+  view.addEventListener("blur", finish, { signal });
+  view.addEventListener("resize", () => {
+    if (!bounds) return;
+    bounds = fit(bounds);
+    render();
+  }, { signal });
+  bg.addEventListener("pointerdown", () => { suppressBackdropClick = false; }, { capture: true, signal });
+  bg.addEventListener("mousedown", event => {
+    if (event.target === bg && gesture) event.stopImmediatePropagation();
+  }, { capture: true, signal });
+  bg.addEventListener("click", event => {
+    if (event.target === bg && suppressBackdropClick) event.stopImmediatePropagation();
+  }, { capture: true, signal });
+  dragHandle.addEventListener("dblclick", event => {
+    if (event.target instanceof Element && moveTarget(event.target)) reset();
+  }, { signal });
+  dragHandle.addEventListener("keydown", event => {
+    if (event.target !== dragHandle || event.ctrlKey || event.metaKey || event.altKey) return;
+    const offset = moveKeys[event.key];
+    if (!offset && event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!offset) { reset(); return; }
+    const start = modalBounds(modal);
+    bounds = fit({ ...start, x: start.x + offset[0], y: start.y + offset[1] });
+    render();
+  }, { signal });
+  return () => {
+    controller.abort();
+    finish();
   };
 }

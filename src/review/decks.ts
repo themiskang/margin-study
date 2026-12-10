@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖复习数据、保存反馈、卡片内容和 Obsidian 插件服务。
+ * [INPUT]: 读取复习数据、保存反馈与卡片内容。使用 nativeStage 的窗口控制器。
  * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。
- * [POS]: 连接卡组管理与复习。浏览卡面共用问答评分的窗口设置。
+ * [POS]: 管理弹窗关闭时释放窗口监听。浏览卡面共用问答评分的窗口设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -19,7 +19,7 @@ import { filterReviewCards, filterAndOrderReviewQuestions } from "./selection";
 import { reviewFilterControls } from "./filters";
 import { uid } from "../utils/id";
 import { reviewMaterial } from "./presentation";
-import { applyReviewWindowGeometry, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
+import { applyReviewWindowGeometry, makeModalDraggable, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { cardCommentImage, openCardInkComment } from "../cards/inkComment";
 import { openPractice } from "./practice";
 
@@ -45,9 +45,13 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
   const set = store.studySets.find(set => set.id === studySetId);
   let chosen = store.reviewDeckForStudySet(studySetId)?.id ?? (!studySetId ? store.activeReviewDeckId ?? store.reviewDecks[0]?.id : undefined);
   let unsubscribe = () => {};
-  const { modal, close } = createModal(options.cardIds?.length ? "加入复习卡组" : "复习卡组", () => unsubscribe());
+  const { modal, bg, close } = createModal(options.cardIds?.length ? "加入复习卡组" : "复习卡组", () => {
+    unsubscribe();
+    disposeDrag();
+  });
   modal.classList.add("ms-deck-modal"); modal.setAttribute("data-review-decks", "true");
   const body = el("div"); modal.append(body);
+  const disposeDrag = makeModalDraggable(modal, bg, modal.querySelector("h3")!);
   const draw = () => {
     clear(body);
     const label = el("label", { class: "ms-review-field", text: "选择复习卡组" });
