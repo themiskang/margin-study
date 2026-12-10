@@ -14,7 +14,7 @@ import { handwritingPresetWidth, handwritingPresets } from "../annot/handwriting
 import { el, clear } from "../utils/dom";
 import { openTextModal, openConfirm, createModal, openImageLightbox } from "../utils/modal";
 import { uid } from "../utils/id";
-import { excerptSourceButton, jumpToCardSource } from "../cards/cardView";
+import { excerptSourceButton, jumpToCardSource, openDetail } from "../cards/cardView";
 import { addCardDeletionItem, cardDeletionBlockReason, confirmCardDeletion, confirmNodeDeletion, isDeleteShortcut } from "../cards/cardDeletion";
 import { displayedExcerptBlocks } from "../cards/excerptBlocks";
 import { renderMarkdown, parseCloze, hasCloze, clozeHint } from "../utils/markdown";
@@ -4244,12 +4244,15 @@ export class MindmapRenderer {
 
   private editNode(n: MindNode): void {
     const card = n.cardId ? this.plugin.store.getCard(n.cardId) : undefined;
+    if (card) {
+      openDetail(this.plugin, card, () => { this.plugin.refreshMindmap(); this.render(); });
+      return;
+    }
     openTextModal({
-      title: card ? "编辑卡片标题（同步所有引用）" : "编辑节点",
+      title: "编辑节点",
       initial: nodeContent(this.plugin.store, n).title,
       onOk: (v) => {
-        if (card) this.plugin.store.updateCard(card.id, { title: v.trim() });
-        else this.plugin.store.updateNode(n.id, { title: v.trim() });
+        this.plugin.store.updateNode(n.id, { title: v.trim() });
         this.plugin.refreshMindmap();
         this.render();
       },

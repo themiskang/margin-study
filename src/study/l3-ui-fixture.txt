@@ -40,8 +40,14 @@ try {
     const p=await fresh();p.addCard('a','excerpt-a','Title A');p.addNode('n','a');const {wrap}=p.mount();await pause();
     assert(wrap.textContent?.includes('Title A')&&wrap.textContent.includes('excerpt-a')&&wrap.textContent.includes('note-a'),'separate fields not rendered');
     wrap.querySelector('.ms-node')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
-    const input=document.querySelector('.ms-modal textarea') as HTMLTextAreaElement;input.value='Edited title';button(document.querySelector('.ms-modal')!,'确定').click();
-    assert(p.store.getCard('a')!.title==='Edited title'&&p.store.getCard('a')!.front==='excerpt-a','title edit overwrote excerpt');
+    const editor=document.querySelector('.ms-native-card-editor')!;
+    const input=editor.querySelector<HTMLInputElement>('.ms-native-card-title')!;
+    const front=editor.querySelector<HTMLTextAreaElement>('.ms-native-card-excerpt')!;
+    const back=editor.querySelector<HTMLTextAreaElement>('.ms-native-card-note')!;
+    assert(input.value==='Title A'&&front.value==='excerpt-a'&&back.value==='note-a','editor did not keep the fields separate');
+    input.value='Edited title';editor.querySelector<HTMLButtonElement>('[aria-label="保存"]')!.click();
+    const card=p.store.getCard('a')!;
+    assert(card.title==='Edited title'&&card.front==='excerpt-a'&&card.back==='note-a','title edit did not preserve the excerpt and note');
   });
   await test('Hidden nodes can be recovered without hiding another reference',async()=>{
     const p=await fresh();p.addCard('a','Shared');p.addNode('one','a',{hidden:true});p.addNode('two','a');p.addNode('child',undefined,{parentId:'one'});const {wrap}=p.mount();

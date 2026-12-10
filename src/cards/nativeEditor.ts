@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖卡片数据、填空语法、编辑组件和 Obsidian 插件服务。
- * [OUTPUT]: 提供原生卡片编辑界面与草稿填空操作。
+ * [OUTPUT]: 提供标题、自动调整高度的摘录与评论，以及草稿填空操作。
  * [POS]: 连接卡片内容编辑与手写评论，并提示已解除登记的来源。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -89,12 +89,16 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   save.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${ICONS.save}</svg>`;
   top.append(type, handle, save);
   const sheet = el("div", { class: "ms-native-card-sheet" });
-  if (plugin.store.hasDetachedInternalSource(card)) sheet.append(el("div", { class: "ms-card-type", text: "来源缺失", "data-missing-source": card.id }));
   title.className = "ms-native-card-title"; title.placeholder = "卡片标题";title.style.textTransform=plugin.store.settings.cardTitleUppercase?"uppercase":"none";
+  sheet.append(title);
+  if (plugin.store.hasDetachedInternalSource(card)) sheet.append(el("div", { class: "ms-card-type", text: "来源缺失", "data-missing-source": card.id }));
   const composed=card.extendMedia?.some(media=>media.noteId===card.anchorAnnId&&media.composed);
   if(composed&&!front.value.trim()&&!options.focusCloze)front.style.display="none";
-  front.className = "ms-native-card-excerpt"; front.style.minHeight = "54px"; front.placeholder = "摘录";
-  back.className = "ms-native-card-note"; back.style.minHeight = "180px"; back.placeholder = "添加评论";
+  front.className = "ms-native-card-excerpt"; front.placeholder = "摘录";
+  back.className = "ms-native-card-note"; back.placeholder = "添加评论";
+  front.style.boxSizing = back.style.boxSizing = "border-box";
+  front.style.minHeight = "0px";
+  back.style.overflowY = "hidden";
   const textComment = el("div", { class: "ms-card-text-comment" }); textComment.append(back);
   const textActions = el("div", { class: "ms-modal-actions" }); textActions.hidden = true;
   const removeText = el("button", { class: "ms-card-comment-remove", text: "⊖", "aria-label": "移除文字评论", title: "移除文字评论" });
@@ -121,7 +125,6 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
     actions.append(remove,cancel);block.append(actions);return {noteId:item.noteId,input,block,actions,reset};
   });
   const hasText=()=>!!back.value.trim()||sourceTexts.some(item=>item.input.value.trim());
-  if(title.value.trim())sheet.append(title);else advanced.prepend(title);
   sheet.append(front, ...images, ...comments, textComment,...sourceTexts.map(item=>item.block));
   const preview = el("div", { class: "ms-native-card-rich-preview" }); preview.hidden = true; bindInlineCardLinks(plugin, preview);
   const tools = el("div", { class: "ms-native-card-footer" });
@@ -191,18 +194,34 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
     for(const item of sourceTexts)if(!item.input.value.trim())sheet.append(item.block);
     comment.disabled=!editingComments&&!hasText()&&!comments.length&&!attached.length;sheet.classList.toggle("has-media-comments",!!attached.length||!!comments.length);sizeComment();
   }
+  function sizeExcerpt(): void {
+    front.style.height = "0px";
+    front.style.overflowY = "hidden";
+    const height = front.scrollHeight + 4;
+    front.style.setProperty("height", `${Math.min(260, Math.max(54, height))}px`, "important");
+    front.style.overflowY = height > 260 ? "auto" : "hidden";
+  }
   function sizeComment(): void {
     const compact = editingComments || !!attached.length || !!comments.length || !!sourceTexts.length;
+    const hasBack = !!back.value.trim();
     for(const item of sourceTexts){item.actions.hidden=!editingComments||!item.input.value.trim();item.input.style.minHeight="0px";item.input.style.height="0px";item.input.style.height=`${Math.max(36,item.input.scrollHeight)}px`;item.block.classList.toggle("has-text",!!item.input.value.trim());}
-    back.style.minHeight = compact ? "0px" : "180px";
     back.placeholder = compact ? "" : "Add Comment";
-    if (compact) { back.style.height = "0px"; back.style.height = `${Math.max(back.value.trim() ? 36 : 20, back.scrollHeight)}px`; }
-    else back.style.removeProperty("height");
-    textComment.classList.toggle("has-text", !!back.value.trim());
-    textActions.hidden = !editingComments || !back.value.trim();
+    back.style.minHeight = "0px";
+    if (compact || hasBack) {
+      back.style.height = "0px";
+      const height = compact ? Math.max(hasBack ? 36 : 20, back.scrollHeight) : Math.max(96, back.scrollHeight + 4);
+      back.style.setProperty("height", `${height}px`, "important");
+    } else {
+      back.style.setProperty("height", "auto", "important");
+    }
+    back.style.minHeight = compact ? "0px" : "96px";
+    textComment.classList.toggle("has-text", hasBack);
+    textActions.hidden = !editingComments || !hasBack;
   }
+  const sizeFields = () => { sizeExcerpt(); sizeComment(); };
   const addMedia = (image: string, kind: "image" | "ink", name?: string, strokes?: NonNullable<Card["commentMedia"]>[number]["strokes"]) => { attached.push({ id: uid("comment"), image, kind, name, ...(strokes ? { strokes } : {}) }); drawAttached(); attachedRoot.lastElementChild?.scrollIntoView({block:"nearest"}); };
   drawAttached();
+  front.addEventListener("input", sizeExcerpt);
   for(const input of [back,...sourceTexts.map(item=>item.input)])input.addEventListener("input", () => { comment.disabled = !editingComments && !hasText() && !comments.length && !attached.length; sizeComment(); });
   const addInk = (mode: "snapshot" | "blank") => openCardInkComment(plugin, card.id, mode, () => {
     const latest = plugin.store.getCard(card.id)?.commentMedia ?? [];
@@ -223,8 +242,11 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   for (const value of [12,14,16,18,20,24,28,32]) size.append(el("option", { value, text: `▴ ${value}` }));
   family.value = card.typography?.fontFamily ?? plugin.store.settings.cardFontFamily ?? "Helvetica"; size.value = String(card.typography?.fontSize ?? plugin.store.settings.cardBaseFontSize ?? 16);
   let styleChanged = false;
-  const style = () => { for (const target of [sheet, title, front, back,...sourceTexts.map(item=>item.input), preview]) { target.style.fontFamily = family.value; target.style.fontSize = `${size.value}px`; } };
-  family.addEventListener("change", () => { styleChanged = true; style(); }); size.addEventListener("change", () => { styleChanged = true; style(); }); style();
+  const style = () => {
+    for (const target of [sheet, title, front, back,...sourceTexts.map(item=>item.input), preview]) { target.style.fontFamily = family.value; target.style.fontSize = `${size.value}px`; }
+    sizeFields();
+  };
+  family.addEventListener("change", () => { styleChanged = true; style(); }); size.addEventListener("change", () => { styleChanged = true; style(); });
   let active: HTMLTextAreaElement = back, markdownMode = true, disposed = false, previewGeneration = 0;
   const applyCloze = (input: HTMLTextAreaElement, numbered: boolean) => {
     editDraftCloze(input, numbered ? nextClozeIndex(front.value, back.value, ...sourceTexts.map(item => item.input.value)) : undefined);
@@ -271,6 +293,7 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
   const togglePreview = async () => {
     markdownMode = !markdownMode; const generation = ++previewGeneration;
     sheet.hidden = !markdownMode; preview.hidden = markdownMode; markdown.setAttribute("aria-pressed", String(markdownMode));
+    if (markdownMode) sizeFields();
     if (!markdownMode) {
       const staging = el("div");
       if (title.value) staging.append(el("h3", { text: title.value }));
@@ -353,17 +376,24 @@ export function mountNativeCardEditor(plugin: MarginStudyPlugin, options: {
           modal.style.top = `${Math.max(8,Math.min(window.innerHeight-bounds.height-48,bounds.top+next.clientY-start.y))}px`;
         }
       };
-      const end = (next: PointerEvent) => { if (next.pointerId !== event.pointerId) return; grip.removeEventListener("pointermove",move); grip.removeEventListener("pointerup",end); grip.removeEventListener("pointercancel",end); if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId); };
+      const end = (next: PointerEvent) => {
+        if (next.pointerId !== event.pointerId) return;
+        grip.removeEventListener("pointermove",move); grip.removeEventListener("pointerup",end); grip.removeEventListener("pointercancel",end);
+        if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+        if (resizing) sizeFields();
+      };
       grip.addEventListener("pointermove",move); grip.addEventListener("pointerup",end); grip.addEventListener("pointercancel",end);
     });
   }; drag(handle,false); drag(resize,true);
-  modal.append(top, sheet, preview, tools, advanced, handwriting, file, resize); bg.append(formatBar); sizeComment();
+  modal.append(top, sheet, preview, tools, advanced, handwriting, file, resize); bg.append(formatBar);
+  style();
+  window.addEventListener("resize", sizeFields);
   if (options.focusCloze) front.focus();
   return {
     extendText: () => card.extendText?.map(item=>({ ...item,text:sourceTexts.find(draft=>draft.noteId===item.noteId)?.input.value??item.text })),
     commentMedia: () => orderedCommentKeys(attached.map(item=>"media:"+item.id),commentOrder).map(key=>({...attached.find(item=>"media:"+item.id===key)!})),
     commentOrder: () => card.commentOrder||orderChanged ? orderedCommentKeys([...attachedRoot.children].map(node=>(node as HTMLElement).dataset.commentKey).filter((key):key is string=>!!key),commentOrder) : undefined,
     typography: () => styleChanged || card.typography ? { fontFamily: family.value as NonNullable<Card["typography"]>["fontFamily"], fontSize: Number(size.value) } : undefined,
-    dispose: () => { disposed = true; previewGeneration++; cancelCommentDrag?.(); if (recorder.isRecording && !stopping) { stopping = true; void recorder.stop().catch(() => {}); } },
+    dispose: () => { disposed = true; previewGeneration++; window.removeEventListener("resize", sizeFields); cancelCommentDrag?.(); if (recorder.isRecording && !stopping) { stopping = true; void recorder.stop().catch(() => {}); } },
   };
 }

@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 176,
-  "source": "Including COMPAT-01 plugin-compat, scripts/verify.mjs registers 176 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 177,
+  "source": "Including FB17-01 card-editor-proportion-and-dblclick, scripts/verify.mjs registers 177 public automated suites with zero private fixture dependencies."
 }
