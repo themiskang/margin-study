@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 设置组件、插件存储、标注工具定制面板和手写控制器和共享快捷键校验。
- * [OUTPUT]: 提供插件设置面板。
+ * [OUTPUT]: 提供插件设置面板及文档标注点击偏好。
  * [POS]: 按用途呈现插件设置。同步阅读器输入偏好、页面菜单、默认摘录落点和脑图显示偏好，并通知已打开的视图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -135,6 +135,14 @@ export class MarginStudySettingTab extends PluginSettingTab {
       .setDesc("点击已有高亮或框选即可输入批注。失焦时自动保存。")
       .addToggle(toggle => toggle.setValue(s.annotationClickCommentPopover !== false).onChange(value => {
         s.annotationClickCommentPopover = value;
+        store.save("workspaceMeta");
+      }));
+
+    if (!Platform.isMobile) new Setting(containerEl)
+      .setName("左键标注仅弹快速批注，右键打开操作菜单")
+      .setDesc("开启后，左键点击已有标注直接编辑批注，右键打开摘录和成卡等操作。")
+      .addToggle(toggle => toggle.setValue(s.annotationLeftClickNoteOnly === true).onChange(value => {
+        s.annotationLeftClickNoteOnly = value;
         store.save("workspaceMeta");
       }));
 

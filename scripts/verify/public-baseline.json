@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 181,
-  "source": "Including FB17-05 review-all-modals-draggable, scripts/verify.mjs registers 181 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 182,
+  "source": "Including FB17-06 lasso-dblclick-nested-cloze-mask-and-click-mode, scripts/verify.mjs registers 182 public automated suites with zero private fixture dependencies."
 }

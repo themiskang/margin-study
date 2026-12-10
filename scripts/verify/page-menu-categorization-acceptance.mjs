@@ -281,7 +281,7 @@ try {
   assert.deepEqual(await evaluate("fixture.openReaders()"), ["Menu.pdf", "Menu.docx", "Menu.html", "Menu.epub"]);
   await evaluate("(fixture.newSettings(), true)");
 
-  await check("设置 · 五组、43 项、默认值", async () => {
+  await check("设置 · 五组、44 项、默认值", async () => {
     const state = await evaluate(`({
       headings: [...document.querySelectorAll('#settings h3.ms-settings-heading')].map(heading => heading.textContent),
       rows: [...document.querySelectorAll('#settings .setting-item')].filter(row => row.offsetParent).length,
@@ -289,7 +289,7 @@ try {
         fixture.settings().mindmapAutoFocusZoom, fixture.settings().mindmapShowClozeAnswers]
     })`);
     assert.deepEqual(state.headings, ["界面与页面菜单", "阅读与文档", "摘录、标注与卡片", "思维导图与手写", "数据、备份与本地连接"]);
-    assert.equal(state.rows, 43);
+    assert.equal(state.rows, 44);
     assert.deepEqual(state.defaults, ["standard", false, false, true, true]);
     return state;
   });

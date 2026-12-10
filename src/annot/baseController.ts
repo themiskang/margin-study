@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影、阅读器输入契约和脑图落位计算。
- * [OUTPUT]: 统一摘录落点、框选状态、可配置标注菜单、侧边批注和双击分发。提供挖空手柄、选中标注删除与文本选区快捷操作。
+ * [OUTPUT]: 统一摘录落点、框选状态、标注菜单和独立侧边批注。双击同时提供范围重选和挖空手柄。
  * [POS]: PDF 和 HTML 共用编辑生命周期。标注范围、挖空和卡片内容共用阅读器历史。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -379,6 +379,7 @@ function nestedClozeFrontRange(front: string, parentText: string, start: number,
 export interface AnnotationMenuOptions {
   syncDocumentSelection?: boolean;
   showSideNote?: boolean;
+  forceActionMenu?: boolean;
 }
 export type AssistiveCandidate = {box:DOMRect;text:string;target:SelTarget;range?:Range;image?:string|(()=>string|undefined)};
 
@@ -1358,7 +1359,7 @@ export abstract class BaseAnnotationController {
 
   private onDocMouseDown = (e: MouseEvent): void => {
     const target = e.target as Node;
-    if (this.popEl && !this.popEl.contains(target) && !this.sideNote?.element.contains(target)) this.removePop();
+    if ((this.popEl || this.sideNote) && !this.popEl?.contains(target) && !this.sideNote?.element.contains(target)) this.removePop();
   };
 
   private pointerSelecting = false;
@@ -1423,7 +1424,7 @@ export abstract class BaseAnnotationController {
     if (event.button !== 0 || event.isPrimary === false) return;
     if (event.target instanceof Element && event.target.closest("[data-region-occlusion-edit],[data-mask-id],[data-cloze-range-edit]")) return;
     if (this.popEl && this.popEl.contains(event.target as Node)) return;
-    if (this.popEl) this.removePop();
+    if (this.popEl || this.sideNote) this.removePop();
     if (!this.pointerSelecting) this.bindSelectionPointerWindowListeners();
     const token = ++this.selectionGestureSeq;
     const now = Date.now();
@@ -1532,8 +1533,8 @@ export abstract class BaseAnnotationController {
     return !!this.getScrollContainer().closest(".ms-reader-root.ms-recall");
   }
 
-  protected canPassTextMarks(): boolean {
-    return !this.disposed && !this.releasing && !this.voicePlacing && !this.penMode && !this.lassoMode &&
+  protected canPassTextMarks(allowRegionMode = false): boolean {
+    return !this.disposed && !this.releasing && !this.voicePlacing && !this.penMode && (allowRegionMode || !this.lassoMode) &&
       this.assistiveMode !== "block" && !this.overlayPlacement && !this.reselectingTextAnnId && !this.isRecallActive();
   }
 
@@ -1567,7 +1568,7 @@ export abstract class BaseAnnotationController {
   protected beginClozeRangeEdit(_ann: Annotation, _selectId?: string): void {}
 
   protected onAnnDoubleClick(ann: Annotation, event: MouseEvent, page = ann.page): void {
-    if (event.defaultPrevented || !this.canPassTextMarks() || !this.editableSelectionAnnotation(ann.id) ||
+    if (event.defaultPrevented || !this.canPassTextMarks(ann.type === "region") || !this.editableSelectionAnnotation(ann.id) ||
         !this.isAnnotationVisible(ann)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -1604,13 +1605,15 @@ export abstract class BaseAnnotationController {
       (ann.type === "region" && ann.docKind === "html" && !!ann.range && ann.range.imageIndex === undefined));
   }
 
-  protected beginTextReselect(ann: Annotation): void {
-    if (!this.editableSelectionAnnotation(ann.id) || !this.canReselectText(ann)) return;
+  protected beginTextReselect(ann: Annotation, clozeId?: string): void {
+    const stored = this.editableSelectionAnnotation(ann.id);
+    if (!stored || !this.canReselectText(stored)) return;
     this.prepareSelectionEdit();
     this.reselectingTextAnnId = ann.id;
     this.onTextReselectModeChange(true);
     document.addEventListener("keydown", this.onSelectionEditEscape, true);
-    new Notice("请重新划选文字以替换原选区；按 Esc 取消");
+    if (stored.clozeSpans?.length) this.beginClozeRangeEdit(stored, clozeId);
+    if (!clozeId) new Notice("请重新划选文字以替换原选区；按 Esc 取消");
   }
 
   protected onSelectionEditEscape = (event: KeyboardEvent): void => {
@@ -1787,13 +1790,17 @@ export abstract class BaseAnnotationController {
     if (this.editableSelectionAnnotation(ann.id) !== ann || this.isRecallActive()) return;
     const wholeRange = project(0, ann.text.length);
     if (!wholeRange.length) { new Notice("原文未能精确定位，无法调整挖空。"); return; }
-    this.prepareSelectionEdit();
-    this.editingClozeAnnId = ann.id;
+    const withReselect = this.reselectingTextAnnId === ann.id;
+    if (!withReselect) {
+      this.prepareSelectionEdit();
+      this.editingClozeAnnId = ann.id;
+    }
     const originalSpans = ann.clozeSpans, originalText = ann.text;
     const spans = originalSpans ?? [];
     const anchors = wholeRange.flatMap(range => [range.startContainer, range.endContainer]);
     const scroll = this.getScrollContainer();
-    const layer = el("div", { "data-cloze-range-edit": ann.id });
+    const layerAttr = withReselect ? "data-cloze-reselect-edit" : "data-cloze-range-edit";
+    const layer = el("div", { [layerAttr]: ann.id });
     Object.assign(layer.style, { position: "fixed", inset: "0", zIndex: "1000", pointerEvents: "none" });
     const toolbar = el("div", { role: "group", "aria-label": "调整挖空范围" });
     Object.assign(toolbar.style, {
@@ -1805,7 +1812,8 @@ export abstract class BaseAnnotationController {
     Object.assign(label.style, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
     toolbar.append(label);
     const preview = el("div");
-    layer.append(preview, toolbar);
+    layer.append(preview);
+    if (!withReselect) layer.append(toolbar);
     const scope = new AbortController();
     const options = { signal: scope.signal };
     let active = spans.find(span => span.id === selectId) ?? spans[0];
@@ -1857,7 +1865,7 @@ export abstract class BaseAnnotationController {
         preview.append(rect);
       }
       const anchor = clozeCaret(ranges, true), last = clozeCaret(ranges, false);
-      if (anchor && last) {
+      if (!withReselect && anchor && last) {
         const height = toolbar.offsetHeight;
         const below = last.y + last.height / 2 + 8;
         const above = anchor.y - anchor.height / 2 - height - 8;
@@ -1876,9 +1884,10 @@ export abstract class BaseAnnotationController {
       const focus = layer.contains(document.activeElement) && document.activeElement instanceof HTMLElement
         ? document.activeElement.dataset.clozeHandle : undefined;
       close();
-      this.beginClozeRangeEdit(ann, span.id);
+      if (withReselect) this.beginTextReselect(ann, span.id);
+      else this.beginClozeRangeEdit(ann, span.id);
       if (focus && next) document.querySelector<HTMLElement>(
-        `[data-cloze-range-edit="${CSS.escape(ann.id)}"] [data-cloze-id="${CSS.escape(span.id)}"][data-cloze-handle="${focus}"]`
+        `[${layerAttr}="${CSS.escape(ann.id)}"] [data-cloze-id="${CSS.escape(span.id)}"][data-cloze-handle="${focus}"]`
       )?.focus({ preventScroll: true });
     };
     const boundaries = (span: AnnotationClozeSpan, side: typeof edge) => {
@@ -1991,7 +2000,8 @@ export abstract class BaseAnnotationController {
     }
     button("完成", close);
     document.body.append(layer);
-    this.watchPrecisionEdit((target, event) => layer.contains(target) || (!spans.length && scroll.contains(target) &&
+    this.watchPrecisionEdit((target, event) => layer.contains(target) || (withReselect && scroll.contains(target)) ||
+      (!spans.length && scroll.contains(target) &&
       clozeClientRects(wholeRange).some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
         event.clientY >= rect.top && event.clientY <= rect.bottom)), () => {
       scope.abort();
@@ -2224,7 +2234,7 @@ export abstract class BaseAnnotationController {
     }
     if (this.reselectingTextAnnId) {
       const ann = this.cache.find(item => item.id === this.reselectingTextAnnId);
-      this.cancelTextReselect();
+      this.cancelSelectionEdit();
       sel.removeAllRanges();
       this.removePop();
       if (ann) this.applyTextReselect(ann, target, selectedText);
@@ -3979,6 +3989,8 @@ export abstract class BaseAnnotationController {
     const scroll = this.getScrollContainer();
     scroll.classList.toggle("ms-region-selecting", on);
     scroll.style.touchAction = on ? "none" : "";
+    scroll.style.cursor = on ? "crosshair" : "";
+    for (const region of scroll.querySelectorAll<HTMLElement>(".ms-ann-region")) region.style.cursor = scroll.style.cursor;
     this.lassoBtn?.classList.toggle("is-active", on);
     this.lassoBtn?.setAttribute("aria-pressed", String(on));
     if (on) {
@@ -4219,6 +4231,13 @@ export abstract class BaseAnnotationController {
   private annotationMoreAnchor?: HTMLButtonElement;
   private sideNote?: { element: HTMLElement; commit: () => void };
 
+  protected onAnnContextMenu(ann: Annotation, event: MouseEvent): void {
+    if (event.defaultPrevented || !this.canPassTextMarks() || this.precisionEditCleanup ||
+        !this.editableSelectionAnnotation(ann.id) || !this.isAnnotationVisible(ann)) return;
+    event.preventDefault();
+    this.onAnnClick(ann, event, { forceActionMenu: true, showSideNote: false });
+  }
+
   protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     ev.stopPropagation();
     if (this.isNotebookReference(ann)) return;
@@ -4226,8 +4245,46 @@ export abstract class BaseAnnotationController {
     if (this.handleRecallClick(ann, ev)) return;
     this.removePop();
     document.dispatchEvent(new Event("ms-reader-menu-opening"));
-    const pop = el("div", { class: "ms-ann-pop", "aria-label": "标注操作" });
     const { store } = this.plugin;
+    const scroll = this.getScrollContainer();
+    const inReader = ev.target instanceof Node && scroll.contains(ev.target);
+    this.selectedAnnId = ann.id;
+    if (inReader) scroll.focus({ preventScroll: true });
+    const mark = ev.target instanceof Element
+      ? ev.target.closest<HTMLElement>(".ms-ann[data-ann-id],.ms-hl[data-ann-id]") : null;
+    const point = new DOMRect(ev.clientX, ev.clientY);
+    const anchor = () => {
+      if (mark?.isConnected && mark.dataset.annId === ann.id) {
+        const rects = Array.from(mark.getClientRects());
+        return rects.find(rect => ev.clientX >= rect.left && ev.clientX <= rect.right &&
+          ev.clientY >= rect.top && ev.clientY <= rect.bottom) ?? rects[0] ?? point;
+      }
+      const hits = scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`);
+      for (const hit of hits) {
+        for (const rect of hit.getClientRects()) {
+          if (ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom) return rect;
+        }
+      }
+      return point;
+    };
+    const noteOnly = store.settings.annotationLeftClickNoteOnly === true && !options?.forceActionMenu &&
+      inReader && ev.button === 0 && !ann.overlay && ["highlight", "underline", "strike", "region", "note"].includes(ann.type);
+    const pop = noteOnly ? undefined : el("div", { class: "ms-ann-pop", "aria-label": "标注操作" });
+    const layout = () => {
+      if (this.selectedAnnId === ann.id && !this.selectedAnnElements?.some(node => node.isConnected)) {
+        this.selectedAnnElements = Array.from(scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`));
+        for (const element of this.selectedAnnElements) element.dataset.annSelected = "true";
+      }
+      if (pop) this.placeAnnotationMenu(pop, anchor(), ann.id);
+      else if (this.sideNote) this.placeStandaloneSideNote(this.sideNote.element, anchor());
+    };
+    this.watchCompetingMenus();
+    this.watchAnnotationPopup(layout);
+    if (!pop) {
+      this.showSideNotePopover(ann, anchor(), true);
+      layout();
+      return;
+    }
     const configured = store.settings.annotationMenuActions;
     const custom = Array.isArray(configured)
       ? [...new Set(configured)].filter(id => Object.prototype.hasOwnProperty.call(ANNOTATION_MENU_CATALOG, id)) : [];
@@ -4241,7 +4298,6 @@ export abstract class BaseAnnotationController {
       });
       return button;
     };
-    this.watchCompetingMenus();
     if (ann.type === "voice" && ann.audioPath) {
       pop.append(mk("play-voice", () => {const revision=this.documentRevision;this.closeMediaPlayer?.();void openMediaPlayer(this.plugin.app,ann.audioPath!,ann.mediaKind??"audio").then(close=>{if(revision!==this.documentRevision||this.disposed)close();else this.closeMediaPlayer=close;}).catch(error=>new Notice("播放失败："+String(error)));}));
       pop.append(mk("edit-transcript", () => this.editVoiceTranscript(ann)));
@@ -4305,33 +4361,6 @@ export abstract class BaseAnnotationController {
       }));
     }
     pop.append(mk("delete", () => this.deleteAnn(ann)));
-    const scroll = this.getScrollContainer();
-    this.selectedAnnId = ann.id;
-    if (ev.target instanceof Node && scroll.contains(ev.target)) scroll.focus({ preventScroll: true });
-    const mark = ev.target instanceof Element
-      ? ev.target.closest<HTMLElement>(".ms-ann[data-ann-id],.ms-hl[data-ann-id]") : null;
-    const point = new DOMRect(ev.clientX, ev.clientY);
-    const anchor = () => {
-      if (mark?.isConnected && mark.dataset.annId === ann.id) {
-        const rects = Array.from(mark.getClientRects());
-        return rects.find(rect => ev.clientX >= rect.left && ev.clientX <= rect.right &&
-          ev.clientY >= rect.top && ev.clientY <= rect.bottom) ?? rects[0] ?? point;
-      }
-      const hits = scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`);
-      for (const hit of hits) {
-        for (const rect of hit.getClientRects()) {
-          if (ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom) return rect;
-        }
-      }
-      return point;
-    };
-    const layout = () => {
-      if (this.selectedAnnId === ann.id && !this.selectedAnnElements?.some(node => node.isConnected)) {
-        this.selectedAnnElements = Array.from(scroll.querySelectorAll<HTMLElement>(`[data-ann-id="${CSS.escape(ann.id)}"]`));
-        for (const element of this.selectedAnnElements) element.dataset.annSelected = "true";
-      }
-      this.placeAnnotationMenu(pop, anchor(), ann.id);
-    };
     const direct = Array.from(pop.querySelectorAll("button"));
     if (custom.length && regular) direct.push(this.annotationColorControl(ann, layout));
     const minimal = custom.length === MINIMAL_ANNOTATION_ACTIONS.length &&
@@ -4355,6 +4384,9 @@ export abstract class BaseAnnotationController {
     if (regular && options?.showSideNote !== false && store.settings.annotationClickCommentPopover !== false) {
       this.showSideNotePopover(ann, anchor());
     }
+  }
+
+  private watchAnnotationPopup(layout: () => void): void {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -4507,9 +4539,18 @@ export abstract class BaseAnnotationController {
     pop.style.top = `${y}px`;
   }
 
-  private showSideNotePopover(ann: Annotation, anchorRect: DOMRect): void {
+  private placeStandaloneSideNote(note: HTMLElement, anchor: DOMRect): void {
+    note.style.maxHeight = `${Math.min(220, Math.max(0, window.innerHeight - 16))}px`;
+    const box = note.getBoundingClientRect();
+    const right = anchor.right + 10, left = anchor.left - box.width - 10;
+    const x = right + box.width <= window.innerWidth - 8 ? right : left;
+    note.style.left = `${Math.max(8, Math.min(x, window.innerWidth - box.width - 8))}px`;
+    note.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - box.height - 8))}px`;
+  }
+
+  private showSideNotePopover(ann: Annotation, anchorRect: DOMRect, standalone = false): void {
+    if (!this.cache.includes(ann)) return;
     const pop = this.popEl;
-    if (!pop || !this.cache.includes(ann)) return;
     const element = el("div", { class: "ms-ann-side-note", role: "region", "aria-label": "批注",
       style: "position:fixed;z-index:9999;box-sizing:border-box;width:min(236px,calc(100vw - 16px));max-height:220px;overflow:auto;padding:8px;display:grid;gap:4px;background:var(--background-primary);color:var(--text-normal);border:1px solid var(--divider-color);border-radius:8px;box-shadow:0 4px 16px #0004" });
     const text = el("textarea", { "aria-label": "快速批注", placeholder: "输入批注…", rows: 3,
@@ -4549,7 +4590,10 @@ export abstract class BaseAnnotationController {
     ]), text, status);
     document.body.append(element);
     this.sideNote = { element, commit };
-    this.placeAnnotationMenu(pop, anchorRect, ann.id);
+    if (standalone) {
+      this.placeStandaloneSideNote(element, anchorRect);
+      text.focus({ preventScroll: true });
+    } else if (pop) this.placeAnnotationMenu(pop, anchorRect, ann.id);
   }
 
   private annotationExcerptCard(ann: Annotation): Card {

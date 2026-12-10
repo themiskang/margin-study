@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖各功能模块声明的共享类型。
- * [OUTPUT]: 提供共享数据类型、复习窗口几何、阅读器与脑图偏好、摘录落点和文字挖空锚点。
+ * [OUTPUT]: 提供共享数据类型、复习窗口几何、阅读器、标注点击与脑图偏好、摘录落点和文字挖空锚点。
  * [POS]: 定义存储、阅读器与设置共享的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -474,6 +474,7 @@ export interface MarginStudySettings {
   /** 完成摘录后自动弹出标注操作菜单，默认关闭。 */
   excerptPopup?: boolean;
   annotationClickCommentPopover?: boolean;
+  annotationLeftClickNoteOnly?: boolean;
   annotationMenuActions?: string[];
   textSelectionMenuActions?: string[];
   excerptLockColors?: boolean;
@@ -554,6 +555,7 @@ export const DEFAULT_SETTINGS: MarginStudySettings = {
   assistiveExcerpt: true,
   excerptPopup: false,
   annotationClickCommentPopover: true,
+  annotationLeftClickNoteOnly: false,
   annotationMenuActions: undefined,
   excerptLockColors: false,
   excerptAutoExpandRect: false,

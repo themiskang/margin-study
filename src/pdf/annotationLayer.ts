@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 PDF 阅读器、标注基类、Store 和复习遮盖样式。
- * [OUTPUT]: 提供选区重选、双击穿透、字符中线和挖空投影。支持归一化遮盖移动与缩放。
+ * [INPUT]: 依赖 PDF 阅读器、标注基类、手写套索点集、Store 和复习遮盖样式。
+ * [OUTPUT]: 提供选区重选、文本层菜单穿透和挖空投影。归一化套索遮盖。区域双击同时挂载内外框手柄。选中遮盖后可按键删除。
  * [POS]: 同帧合并批注通知，按页投影标注和手写。整篇回忆遮罩、辅助摘录与标题链接各同步一次。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,7 +17,7 @@ import { inkLayerOpacity } from "../annot/inkLayers";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
 import { alignClozeText, BaseAnnotationController, isWholeCharacterBoundary, SelTarget, TEXT_MARK_DRAG_PX, VoiceTarget } from "../annot/baseController";
 import type { AnnotationMenuOptions, CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
-import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
+import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX, type PointerPoint } from "../annot/selectionGuard";
 import { recognizeImage, mergeOcrWords } from "../ocr/ocr";
 import { annotationGeometry, clientRectToPdfRect, uniquePdfRects } from "../anchors/pdfGeometry";
 import type { ClientBox, CssRect } from "../anchors/pdfGeometry";
@@ -32,6 +32,7 @@ import { projectPagePoint, sourcePagePoint, projectPageInk, sourcePageInk } from
 import { EditedPdfDocument, mapEditedPdfAnnotation } from "./editedDocument";
 import { handwritingSource } from "../documents/readingPosition";
 import type { HandwritingSource } from "../documents/readingPosition";
+import { readerInputBlocked } from "../annot/readerInput";
 
 type PenCommit = (strokes: Stroke[][]) => void;
 type RegionMaskState = { cardId: string; signature: string };
@@ -211,6 +212,7 @@ export class AnnotationController extends BaseAnnotationController {
   private regionMaskCardsRevision = -1;
   private textMarkDrag: TextMarkDrag | null = null;
   private regionMaskEditor?: RegionMaskEditor;
+  private clearRegionMaskSelection?: () => void;
   private suppressRegionMaskClick = false;
 
   // 手写批注（仅平板）：每页一个 PenController
@@ -234,6 +236,7 @@ export class AnnotationController extends BaseAnnotationController {
     this.bindLasso();
     this.getScrollContainer().addEventListener("click", this.onHighlightLayerClick);
     this.getScrollContainer().addEventListener("dblclick", this.onHighlightLayerClick);
+    this.getScrollContainer().addEventListener("contextmenu", this.onHighlightLayerClick);
     this.getScrollContainer().addEventListener("pointerdown", this.resetRegionMaskClick, true);
     this.getScrollContainer().addEventListener("click", this.onRegionMaskClickCapture, true);
     this.unsubscribeRegionMasks = plugin.store.subscribe?.(() => this.refreshRegionMasks());
@@ -314,6 +317,11 @@ export class AnnotationController extends BaseAnnotationController {
       annotation: structuredClone(annotation), opacity: inkLayerOpacity(this.isNotebookReference(annotation) || (annotation.type === "pen" || !!annotation.overlay) && this.isInkReference(annotation)),
     }));
   }
+  protected onAnnContextMenu(ann: Annotation, event: MouseEvent): void {
+    if ((ann as LinkedPageAnnotation).referenceSource || this.resizingRegion || this.regionMaskEditor || this.reselectingRegion) return;
+    super.onAnnContextMenu(ann, event);
+  }
+
   protected onAnnClick(ann: Annotation, ev: MouseEvent, options?: AnnotationMenuOptions): void {
     const source=(ann as LinkedPageAnnotation).referenceSource;
     if(source){ev.stopPropagation();if(this.handleRecallClick(ann,ev))return;void(async()=>{const file=this.plugin.app.vault.getAbstractFileByPath(source.docPath);if(!(file instanceof TFile))throw new Error("源文档已不存在");const reader=await this.plugin.openDocument(file);await (reader as any).selectDocumentNotebook?.(source.notebookId);reader.flashAnnotation(source.anchorAnnId);})().catch(error=>new Notice(String(error)));return;}
@@ -359,6 +367,7 @@ export class AnnotationController extends BaseAnnotationController {
     this.getScrollContainer().removeEventListener("pointerdown", this.onLassoPointerDown);
     this.getScrollContainer().removeEventListener("click", this.onHighlightLayerClick);
     this.getScrollContainer().removeEventListener("dblclick", this.onHighlightLayerClick);
+    this.getScrollContainer().removeEventListener("contextmenu", this.onHighlightLayerClick);
     this.getScrollContainer().removeEventListener("pointerdown", this.resetRegionMaskClick, true);
     this.getScrollContainer().removeEventListener("click", this.onRegionMaskClickCapture, true);
     window.removeEventListener("resize", this.onInkViewportResize);
@@ -371,7 +380,7 @@ export class AnnotationController extends BaseAnnotationController {
   /** 页面回收时同时清掉覆盖层引用，保留 sidecar 中的批注。 */
   releasePage(pageNum: number): void {
     if (this.resizingRegion?.page === pageNum || this.regionMaskEditor?.page === pageNum ||
-        (this.lassoActive && this.lassoStart.page === pageNum)) this.cancelRegionGesture();
+        (this.cleanupLasso && this.lassoStart.page === pageNum)) this.cancelRegionGesture();
     const pen = this.penControllers.get(pageNum);
     pen?.destroy();
     this.penControllers.delete(pageNum);
@@ -594,7 +603,7 @@ export class AnnotationController extends BaseAnnotationController {
     let bestArea = Infinity;
     const context = this.selectionContext(target.pageNum, text);
     for (const parent of this.cache) {
-      if ((parent.type !== "highlight" && !this.isEditingCloze(parent)) || parent.overlay ||
+      if ((parent.type !== "highlight" && parent.type !== "underline" && !this.isEditingCloze(parent)) || parent.overlay ||
           this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
       const displayed = this.mapAnnotationForDisplay(parent);
       const parts = annotationGeometry(displayed);
@@ -824,7 +833,7 @@ export class AnnotationController extends BaseAnnotationController {
         }
         this.excerptLassoSelection(num, next, image);
       },
-      onEmptyLassoExcerpt: bounds => this.excerptLassoSelection(num, bounds),
+      onEmptyLassoExcerpt: (bounds, polygon) => this.excerptLassoSelection(num, bounds, undefined, polygon),
       onUnbind: (ids) => this.unbindInkAnnotations(ids),
       onSelectionChange: (hasSelection) => {
         if (hasSelection) {
@@ -915,7 +924,8 @@ export class AnnotationController extends BaseAnnotationController {
     }));
     this.pushPastedPenAnnotations(annotations);
   }
-  private excerptLassoSelection(pageNum: number, bounds: { x: number; y: number; width: number; height: number }, fallbackImage?: string): void {
+  private excerptLassoSelection(pageNum: number, bounds: { x: number; y: number; width: number; height: number },
+    fallbackImage?: string, polygon?: PointerPoint[]): void {
     if (!this.docPath) return;
     const rec = this.reader.getPageRecord(pageNum);
     if (!rec?.viewport) return;
@@ -936,6 +946,10 @@ export class AnnotationController extends BaseAnnotationController {
       width: rawWidth,
       height: rawHeight,
     };
+    if (polygon && this.plugin.store.settings.nestedRegionOcclusion !== false && !this.getContinuousExcerpt().active &&
+        this.addNestedRegionMask(pageNum, canvasRect, client, polygon.map(point => ({
+          x: wrapperRect.left + point.x * wrapperRect.width, y: wrapperRect.top + point.y * wrapperRect.height,
+        })))) return;
     const pdfRect = clientRectToPdfRect(client, canvasRect, rec.viewport) ?? { x: bounds.x, y: bounds.y, w: Math.max(0.01, bounds.width), h: Math.max(0.01, bounds.height) };
     const ix1 = Math.max(client.left, canvasRect.left), iy1 = Math.max(client.top, canvasRect.top);
     const ix2 = Math.min(client.right, canvasRect.right), iy2 = Math.min(client.bottom, canvasRect.bottom);
@@ -1062,23 +1076,18 @@ export class AnnotationController extends BaseAnnotationController {
       });
       frame.append(handle);
     }
-    const outside = (event: PointerEvent) => {
-      if (frame.contains(event.target as Node)) return;
-      const bounds = frame.getBoundingClientRect();
-      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
-    };
-    this.resizingRegion = { annId: ann.id, page, cleanup: () => {
-      frame.remove();
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("keydown", this.onSelectionEditEscape, true);
-      window.removeEventListener("blur", close);
-    } };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", this.onSelectionEditEscape, true);
-    window.addEventListener("blur", close);
+    this.resizingRegion = { annId: ann.id, page, cleanup: () => frame.remove() };
     frame.append(controls);
     rec.handlesLayer.append(frame);
     paint(box);
+    const card = ann.cardId ? this.plugin.store.getCard(ann.cardId) : undefined;
+    if (card && validOcclusions(card).length) this.mountRegionOcclusionEdit(ann, frame);
+    if (!this.regionMaskEditor) this.watchPrecisionEdit((target, event) => {
+      if (frame.contains(target)) return true;
+      const bounds = frame.getBoundingClientRect();
+      return event.clientX >= bounds.left && event.clientX <= bounds.right &&
+        event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    }, () => frame.remove());
     frame.querySelector("button")?.focus({ preventScroll: true });
   }
 
@@ -1103,6 +1112,7 @@ export class AnnotationController extends BaseAnnotationController {
   };
 
   protected cancelSelectionEdit(): void {
+    this.clearRegionMaskSelection?.();
     super.cancelSelectionEdit();
     this.cancelRegionReselect();
     this.resizingRegion?.cleanup();
@@ -1146,28 +1156,39 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   private onLassoPointerDown = (e: PointerEvent): void => {
-    if (!this.isLassoMode() || this.lassoActive || e.button !== 0 || e.isPrimary === false) return;
+    if (!this.isLassoMode() || this.cleanupLasso || e.button !== 0 || e.isPrimary === false) return;
     const pageEl = this.findPageEl(e.clientX, e.clientY);
     if (!pageEl) return;
-    e.preventDefault();
+    const overRegion = e.target instanceof Element && !!e.target.closest(".ms-ann-region");
+    if (!overRegion) e.preventDefault();
     e.stopPropagation();
-    this.lassoActive = true;
     const rect = pageEl.getBoundingClientRect();
     this.lassoStart = {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
       page: Number(pageEl.dataset.page),
     };
-    const overlay = el("div", { class: "ms-lasso" });
-    overlay.style.left = `${this.lassoStart.x}px`;
-    overlay.style.top = `${this.lassoStart.y}px`;
-    overlay.style.width = "0px";
-    overlay.style.height = "0px";
-    pageEl.append(overlay);
-    this.lassoOverlay = overlay;
+    const startDrag = () => {
+      this.lassoActive = true;
+      const overlay = el("div", { class: "ms-lasso" });
+      overlay.style.left = `${this.lassoStart.x}px`;
+      overlay.style.top = `${this.lassoStart.y}px`;
+      overlay.style.width = "0px";
+      overlay.style.height = "0px";
+      pageEl.append(overlay);
+      this.lassoOverlay = overlay;
+    };
+    if (!overRegion) startDrag();
 
     const pointerId = e.pointerId;
-    const move = (ev: PointerEvent) => { if (ev.pointerId === pointerId) this.onLassoPointerMove(ev, pageEl); };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!this.lassoActive) {
+        if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < TEXT_MARK_DRAG_PX) return;
+        startDrag();
+      }
+      this.onLassoPointerMove(ev, pageEl);
+    };
     const up = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       this.cleanupLasso?.();
@@ -1175,7 +1196,6 @@ export class AnnotationController extends BaseAnnotationController {
       void this.onLassoPointerUp(ev, pageEl);
     };
     const blur = () => this.cancelRegionGesture();
-    this.cleanupLasso?.();
     this.cleanupLasso = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -1261,11 +1281,11 @@ export class AnnotationController extends BaseAnnotationController {
     this.commitRegion(target, image, "");
   }
 
-  private addNestedRegionMask(page: number, canvas: DOMRect, client: ClientBox): boolean {
+  private addNestedRegionMask(page: number, canvas: DOMRect, client: ClientBox, polygon?: PointerPoint[]): boolean {
     let best: { annId: string; area: number; bounds: Omit<ImageOcclusion, "id"> } | undefined;
     for (const ann of this.getAnnotationsForDisplay()) {
       if (ann.type !== "region" || ann.overlay || this.isNotebookReference(ann) ||
-          (ann as LinkedPageAnnotation).referenceSource) continue;
+          (ann as LinkedPageAnnotation).referenceSource || !this.isAnnotationVisible(ann)) continue;
       const first = annotationGeometry(ann).find(part => part.rects.length);
       if (first?.page !== page) continue;
       const outer = this.reader.projectRect(page, first.rects[0], ann.pdfCoordinateSpace);
@@ -1280,7 +1300,16 @@ export class AnnotationController extends BaseAnnotationController {
       const w = width / outer.width, h = height / outer.height;
       // 重画整个区域时保留原有摘录行为，容忍视口投影的像素取整。
       if (w < 0.01 || h < 0.01 || (outer.width - width <= 1 && outer.height - height <= 1)) continue;
-      best = { annId: ann.id, area, bounds: { x: (x - left) / outer.width, y: (y - top) / outer.height, width: w, height: h } };
+      const points = polygon?.map(point => ({
+        x: (Math.min(x + width, Math.max(x, point.x)) - left) / outer.width,
+        y: (Math.min(y + height, Math.max(y, point.y)) - top) / outer.height,
+      }));
+      const twiceArea = points?.reduce((sum, point, index) => {
+        const next = points[(index + 1) % points.length];
+        return sum + point.x * next.y - next.x * point.y;
+      }, 0) ?? 0;
+      best = { annId: ann.id, area, bounds: { x: (x - left) / outer.width, y: (y - top) / outer.height,
+        width: w, height: h, ...(points && points.length >= 3 && Math.abs(twiceArea) > 1e-8 ? { points } : {}) } };
     }
     if (!best) return false;
     const parent = this.cache.find(ann => ann.id === best.annId);
@@ -1392,12 +1421,12 @@ export class AnnotationController extends BaseAnnotationController {
   private appendRegionMasks(region: HTMLElement, ann: Annotation, page: number, card: Card): void {
     const editable = !this.isNotebookReference(ann) && !(ann as LinkedPageAnnotation).referenceSource;
     for (const mask of validOcclusions(card)) {
-      const label = "删除图片遮盖" + (mask.label ? `：${mask.label}` : "");
+      const label = "选中图片遮盖后按 Delete 删除" + (mask.label ? `：${mask.label}` : "");
       const shape = el(editable ? "button" : "span", { class: "ms-region-occlusion", "data-mask-id": mask.id });
       Object.assign(shape.style, {
         position: "absolute", background: OCCLUSION_EDIT_FILL, border: OCCLUSION_EDIT_BORDER, borderRadius: "2px",
         boxSizing: "border-box", minWidth: "0", minHeight: "0", padding: "0", margin: "0",
-        boxShadow: "none", pointerEvents: editable ? "auto" : "none", cursor: editable ? "grab" : "",
+        boxShadow: "none", pointerEvents: editable ? "auto" : "none", cursor: editable ? "crosshair" : "",
         touchAction: editable ? "none" : "", userSelect: "none", WebkitUserSelect: "none",
       });
       positionRegionMask(shape, mask);
@@ -1423,38 +1452,82 @@ export class AnnotationController extends BaseAnnotationController {
         },
         "", () => { if (this.regionMaskEditor?.annId === ann.id) this.regionMaskEditor.select(mask.id); });
         shape.addEventListener("dragstart", event => { event.preventDefault(); event.stopPropagation(); });
+        shape.setAttribute("aria-pressed", "false");
         shape.addEventListener("click", event => {
           if (this.isRecallActive()) return;
           event.stopPropagation();
-          if (this.isLassoMode()) return;
-          if (this.regionMaskEditor?.annId === ann.id) { this.regionMaskEditor.select(mask.id); return; }
-          if (!current()) return;
-          const liveMasks = this.plugin.store.getCard(card.id)?.occlusions ?? [];
-          const index = liveMasks.findIndex(item => item.id === mask.id);
-          if (index === -1) return;
-          try {
-            this.editRegionMask(page, card.id, liveMasks[index], index, false);
-          } catch (error) {
-            new Notice(String(error));
-          }
+          if (!this.canPassTextMarks() || !current()) return;
+          this.selectRegionMask(shape);
+          if (this.regionMaskEditor?.annId === ann.id) this.regionMaskEditor.select(mask.id);
+        });
+        shape.addEventListener("keydown", event => {
+          if (event.key === "Escape" && shape.dataset.maskSelected) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.clearRegionMaskSelection?.();
+          } else if (shape.dataset.maskSelected && current()) this.deleteRegionMaskOnKey(event, page, card.id, mask.id);
         });
       }
       region.append(shape);
     }
   }
 
-  protected beginRegionOcclusionEdit(ann: Annotation, page: number): void {
+  private selectRegionMask(shape: HTMLButtonElement): void {
+    this.removePop();
+    this.clearRegionMaskSelection?.();
+    const scope = new AbortController();
+    const options = { signal: scope.signal };
+    this.clearRegionMaskSelection = () => {
+      scope.abort();
+      delete shape.dataset.maskSelected;
+      shape.setAttribute("aria-pressed", "false");
+      shape.style.outline = "";
+      this.clearRegionMaskSelection = undefined;
+    };
+    const clear = this.clearRegionMaskSelection;
+    shape.dataset.maskSelected = "true";
+    shape.setAttribute("aria-pressed", "true");
+    shape.style.outline = "2px solid #d97706";
+    shape.focus({ preventScroll: true });
+    shape.addEventListener("blur", clear, options);
+    window.addEventListener("blur", clear, options);
+    document.addEventListener("pointerdown", event => {
+      if (event.target !== shape) clear();
+    }, { ...options, capture: true });
+  }
+
+  private deleteRegionMaskOnKey(event: KeyboardEvent, page: number, cardId: string, maskId: string): void {
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+        (event.key !== "Delete" && event.key !== "Backspace") || !this.canPassTextMarks() ||
+        readerInputBlocked(this.getScrollContainer().ownerDocument, event.target)) return;
+    const masks = this.plugin.store.getCard(cardId)?.occlusions ?? [];
+    const index = masks.findIndex(mask => mask.id === maskId);
+    if (index < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.clearRegionMaskSelection?.();
+    this.getScrollContainer().focus({ preventScroll: true });
+    try { this.editRegionMask(page, cardId, masks[index], index, false); }
+    catch (error) { new Notice(String(error)); }
+  }
+
+  protected beginRegionOcclusionEdit(ann: Annotation): void {
+    this.mountRegionOcclusionEdit(ann);
+  }
+
+  private mountRegionOcclusionEdit(ann: Annotation, resizeFrame?: HTMLElement): void {
     const owner = this.editableSelectionAnnotation(ann.id);
     const shown = owner && this.mapAnnotationForDisplay(owner);
     const first = shown && annotationGeometry(shown).find(part => part.rects.length);
     const rec = first && this.reader.getPageRecord(first.page);
     if (!owner || !first || !rec || this.isRecallActive()) return;
-    page = first.page;
+    const page = first.page;
     const region = () => this.elMap.get(page)?.get(owner.id)?.els
       .find(node => node.matches(".ms-ann-region") && node.isConnected);
     if (!region()) return;
-    this.prepareSelectionEdit();
-    const frame = el("div", { "data-region-occlusion-edit": owner.id, role: "group", "aria-label": "调整区域内图片遮盖" });
+    if (!resizeFrame) this.prepareSelectionEdit();
+    const frameAttr = resizeFrame ? "data-region-occlusion-companion" : "data-region-occlusion-edit";
+    const frame = el("div", { [frameAttr]: owner.id, role: "group", "aria-label": "调整区域内图片遮盖" });
     const controls = el("div");
     const selectionFrames = el("div");
     Object.assign(frame.style, { position: "absolute", pointerEvents: "none" });
@@ -1463,7 +1536,8 @@ export class AnnotationController extends BaseAnnotationController {
       whiteSpace: "nowrap", pointerEvents: "auto", zIndex: "3", borderRadius: "6px",
       background: "var(--background-primary, #fff)", boxShadow: "0 1px 6px #0003",
     });
-    frame.append(selectionFrames, controls);
+    frame.append(selectionFrames);
+    if (!resizeFrame) frame.append(controls);
     rec.handlesLayer.append(frame);
     const button = (text: string, action: () => void) => {
       const control = el("button", { type: "button", text, class: "ms-btn" }) as HTMLButtonElement;
@@ -1584,6 +1658,7 @@ export class AnnotationController extends BaseAnnotationController {
           handle.addEventListener("focus", () => select(mask.id));
           this.bindRegionMaskDrag(handle, region, read, paint, submit, direction, () => select(mask.id));
           handle.addEventListener("keydown", event => {
+            if (live) this.deleteRegionMaskOnKey(event, page, live.id, mask.id);
             const step = event.shiftKey ? 10 : 1;
             const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
             const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
@@ -1601,7 +1676,7 @@ export class AnnotationController extends BaseAnnotationController {
     };
     this.regionMaskEditor = { annId: owner.id, page, refresh, select,
       preview: mask => { const box = frames.get(mask.id); if (box) positionRegionMask(box, mask); } };
-    this.watchPrecisionEdit(target => frame.contains(target) || !!region()?.contains(target), () => {
+    this.watchPrecisionEdit(target => frame.contains(target) || !!resizeFrame?.contains(target) || !!region()?.contains(target), () => {
       this.regionMaskEditor = undefined;
       frame.remove();
     });
@@ -2051,10 +2126,10 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   private onHighlightLayerClick = (event: MouseEvent): void => {
-    const doubleClick = event.type === "dblclick";
+    const doubleClick = event.type === "dblclick", contextMenu = event.type === "contextmenu";
     if (event.defaultPrevented || !this.canPassTextMarks() ||
         !this.getScrollContainer().closest('.ms-study-workspace[data-reader-tool="text"]') ||
-        this.wasRecentSelectionDrag(event) || (!doubleClick && window.getSelection()?.toString().trim())) return;
+        (!contextMenu && (this.wasRecentSelectionDrag(event) || (!doubleClick && window.getSelection()?.toString().trim())))) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest(".ms-ann,.ms-ann-pop,.ms-extend-layer,.ms-overlay-handles-layer,a,button,input,select,textarea,[contenteditable]")) return;
     const page = Number(target.closest<HTMLElement>(".ms-page")?.dataset.page);
@@ -2074,6 +2149,7 @@ export class AnnotationController extends BaseAnnotationController {
       });
       if (hit) {
         if (doubleClick) this.onAnnDoubleClick(ann, event, page);
+        else if (contextMenu) this.onAnnContextMenu(ann, event);
         else this.onAnnClick(ann, event);
         return;
       }
@@ -2153,12 +2229,15 @@ export class AnnotationController extends BaseAnnotationController {
         div.style.borderColor = ann.color;
         div.dataset.annId = ann.id;
         div.title = ann.noteText || ann.text.slice(0, 120) || "区域摘录";
+        if (this.isLassoMode()) div.style.cursor = "crosshair";
         div.addEventListener("click", (ev) => {
           ev.stopPropagation();
           this.onAnnClick(ann, ev);
         });
+        div.addEventListener("contextmenu", event => this.onAnnContextMenu(ann, event));
         div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event, pageNum));
         div.addEventListener("dragstart", (ev) => {
+          if (this.cleanupLasso) { ev.preventDefault(); return; }
           ev.dataTransfer?.setData("text/plain", ann.cardId ?? "");
           ev.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
         });
@@ -2207,6 +2286,7 @@ export class AnnotationController extends BaseAnnotationController {
         this.onAnnClick(ann, ev);
       });
       div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event, pageNum));
+      div.addEventListener("contextmenu", event => this.onAnnContextMenu(ann, event));
       markNote(projected);
       rec.annLayer.append(div);
       made.push(div);

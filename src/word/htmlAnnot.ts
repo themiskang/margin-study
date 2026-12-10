@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
- * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。双击调用重选或挖空调整。字符锚点定位行内挖空和手柄。提供正文缩放后的叠层重排。
+ * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。发布标注右键菜单。字符锚点定位行内挖空和双击手柄。提供正文缩放后的叠层重排。
  * [POS]: Word 与通用文档共用的批注定位层。矩形与空套索共用区域摘录链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,7 +15,7 @@ import { saveVoiceBlob } from "../audio/voice";
 import { PenController } from "../annot/pen";
 import { cloneStrokes } from "../annot/penGeometry";
 import { handwritingPresetWidth } from "../annot/handwritingPresets";
-import { alignClozeText, BaseAnnotationController, SelTarget, VoiceTarget } from "../annot/baseController";
+import { alignClozeText, BaseAnnotationController, SelTarget, TEXT_MARK_DRAG_PX, VoiceTarget } from "../annot/baseController";
 import type { CommitAnnotationOptions, NestedTextCloze } from "../annot/baseController";
 import { isValidRegionSize, LASSO_MIN_SIZE_PX, REGION_MIN_SIZE_PX } from "../annot/selectionGuard";
 import { NavigationHistory } from "../anchors/navigationHistory";
@@ -264,7 +264,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     let best: NestedTextCloze | undefined;
     let bestLength = Infinity;
     for (const parent of this.cache) {
-      if ((parent.type !== "highlight" && !this.isEditingCloze(parent)) || parent.overlay ||
+      if ((parent.type !== "highlight" && parent.type !== "underline" && !this.isEditingCloze(parent)) || parent.overlay ||
           this.isNotebookReference(parent) || !this.isAnnotationVisible(parent)) continue;
       const bounds = this.locateRange(parent);
       if (!bounds) continue;
@@ -494,23 +494,34 @@ export class HtmlAnnotationController extends BaseAnnotationController {
   }
 
   private onLassoPointerDown = (e: PointerEvent): void => {
-    if (!this.isLassoMode() || this.lassoActive || e.button !== 0 || e.isPrimary === false) return;
+    if (!this.isLassoMode() || this.cleanupLasso || e.button !== 0 || e.isPrimary === false) return;
     const body = this.getBodyEl();
     const rect = body.getBoundingClientRect();
-    e.preventDefault();
+    const overRegion = e.target instanceof Element && !!e.target.closest(".ms-ann-region");
+    if (!overRegion) e.preventDefault();
     e.stopPropagation();
-    this.lassoActive = true;
     this.lassoStart = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    const overlay = el("div", { class: "ms-lasso" });
-    overlay.style.left = `${this.lassoStart.x}px`;
-    overlay.style.top = `${this.lassoStart.y}px`;
-    overlay.style.width = "0px";
-    overlay.style.height = "0px";
-    body.append(overlay);
-    this.lassoOverlay = overlay;
+    const startDrag = () => {
+      this.lassoActive = true;
+      const overlay = el("div", { class: "ms-lasso" });
+      overlay.style.left = `${this.lassoStart.x}px`;
+      overlay.style.top = `${this.lassoStart.y}px`;
+      overlay.style.width = "0px";
+      overlay.style.height = "0px";
+      body.append(overlay);
+      this.lassoOverlay = overlay;
+    };
+    if (!overRegion) startDrag();
 
     const pointerId = e.pointerId;
-    const move = (ev: PointerEvent) => { if (ev.pointerId === pointerId) this.onLassoPointerMove(ev); };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!this.lassoActive) {
+        if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < TEXT_MARK_DRAG_PX) return;
+        startDrag();
+      }
+      this.onLassoPointerMove(ev);
+    };
     const up = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       this.cleanupLasso?.();
@@ -526,7 +537,6 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       this.lassoOverlay = null;
     };
     const blur = () => this.cancelRegionGesture();
-    this.cleanupLasso?.();
     this.cleanupLasso = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -821,6 +831,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
         if (!this.reselectingTextAnnId) this.onAnnClick(ann, ev);
       });
       span.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event));
+      span.addEventListener("contextmenu", event => this.onAnnContextMenu(ann, event));
       frag.append(span);
       if (after) frag.append(document.createTextNode(after));
       parent.replaceChild(frag, node);
@@ -902,10 +913,28 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     this.appendRecallInkMasks(body,ann,ann.strokes,w,h);
   }
 
+  private bindRegionActions(div: HTMLElement, ann: Annotation): void {
+    if (this.isLassoMode()) div.style.cursor = "crosshair";
+    div.addEventListener("click", event => this.onAnnClick(ann, event));
+    div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event));
+    div.addEventListener("contextmenu", event => this.onAnnContextMenu(ann, event));
+    div.addEventListener("dragstart", event => {
+      if (this.cleanupLasso) { event.preventDefault(); return; }
+      event.dataTransfer?.setData("text/plain", ann.cardId ?? "");
+      event.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
+    });
+  }
+
   private appendRegion(ann: Annotation): void {
     const body = this.reader.getBodyEl();
-    if(ann.range?.imageIndex!==undefined){
-      const div=el('div',{class:'ms-ann ms-ann-region',draggable:'true'});div.dataset.annId=ann.id;div.title='图片摘录';this.layoutImageRegion(ann,div);div.addEventListener('click',event=>this.onAnnClick(ann,event));div.addEventListener('dblclick',event=>this.onAnnDoubleClick(ann,event));div.addEventListener('dragstart',event=>{event.dataTransfer?.setData('text/plain',ann.cardId??'');event.dataTransfer?.setData('application/margin-study-ann-id',ann.id);});body.append(div);return;
+    if (ann.range?.imageIndex !== undefined) {
+      const div = el("div", { class: "ms-ann ms-ann-region", draggable: "true" });
+      div.dataset.annId = ann.id;
+      div.title = "图片摘录";
+      this.layoutImageRegion(ann, div);
+      this.bindRegionActions(div, ann);
+      body.append(div);
+      return;
     }
     const located = this.locateRange(ann);
     if (!located) {
@@ -941,15 +970,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       div.style.width = "120px";
       div.style.height = "24px";
     }
-    div.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      this.onAnnClick(ann, ev);
-    });
-    div.addEventListener("dblclick", event => this.onAnnDoubleClick(ann, event));
-    div.addEventListener("dragstart", (ev) => {
-      ev.dataTransfer?.setData("text/plain", ann.cardId ?? "");
-      ev.dataTransfer?.setData("application/margin-study-ann-id", ann.id);
-    });
+    this.bindRegionActions(div, ann);
     body.append(div);
     const offsets = ann.clozeSpans?.length ? this.clozeTextOffsets(ann, located.start, located.end) : undefined;
     for (const cloze of ann.clozeSpans ?? []) {

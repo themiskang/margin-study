@@ -332,7 +332,10 @@ try {
     closeTo(bounded.y + bounded.height, 1, 1e-9);
     await fixture("history", false);
     const at = point(after.mask);
-    assert.equal((await drag(at, [at[0] + 2, at[1]])).masks.length, 0);
+    assert.deepEqual((await drag(at, [at[0] + 2, at[1]])).masks, after.masks);
+    assert.equal(await evaluate('document.activeElement.dataset.maskSelected'), "true");
+    await browser("press", "Backspace");
+    assert.equal((await fixture("state")).masks.length, 0);
     assert.deepEqual((await fixture("history", false)).masks, after.masks);
     return { travel: [25, 16], polygon: moved.points, bounds: [bounded.x + bounded.width, bounded.y + bounded.height] };
   });

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian 平台、插件命令、设置页和界面组件。
  * [OUTPUT]: 提供功能索引、搜索、执行、设置定位、搜索面板和快捷键礼让判定。
- * [POS]: 连接本地功能搜索与插件命令及设置入口。页面菜单偏好通过设置原名定位。
+ * [POS]: 连接本地功能搜索与插件命令及设置入口。页面菜单与标注点击偏好通过设置原名定位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -83,6 +83,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   command("undo-library", "撤销最近一次学习库操作", "撤销上一次学习库级变更", ["撤销", "undo"]),
   command("redo-library", "重做最近一次学习库操作", "重做被撤销的学习库变更", ["重做", "redo"]),
   ...(!Platform.isMobile ? [
+    setting("settings.annotation-left-click-note-only", "左键标注仅弹快速批注，右键打开操作菜单", "左键编辑批注，右键打开标注菜单", ["annotationLeftClickNoteOnly", "右键菜单", "快速批注"]),
     setting("settings.local-cli", "本地 CLI 连接", "启用或关闭仅限本机的 CLI 连接", ["本地连接", "cli", "127.0.0.1"]),
     setting("settings.local-cli-status", "本地连接状态", "查看本地连接状态和端口", ["本地状态", "端口"]),
     setting("settings.local-cli-token", "本地令牌", "复制或重新生成本地连接令牌", ["本地令牌", "token"]),

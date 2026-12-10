@@ -279,6 +279,10 @@ try {
     await move([x, y], 1);
     await browser("mouse", "down");
     await browser("mouse", "up");
+    assert.deepEqual((await fixture("state")).cards[0].masks, [first, changed, polygon]);
+    assert.equal(await evaluate('document.activeElement.dataset.maskSelected'), "true");
+    assert.equal((await fixture("state")).popup, false);
+    await browser("press", "Delete");
     const deleted = await fixture("state");
     assert.deepEqual(deleted.cards[0].masks, [changed, polygon]);
     assert.equal(deleted.popup, false);
