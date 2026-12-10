@@ -579,45 +579,86 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     const revision = this.documentRevision, regionSession = this.regionSession, docPath = this.docPath;
     if (!docPath) return;
     const body = this.getBodyEl();
-    const text = this.extractTextInRect(selRect);
-    const image = inkImage ?? await this.captureImageInRect(selRect);
-    if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath || !body.isConnected) return;
-    const startNode = this.nodeAtOffset(body, selRect.left, selRect.top);
-    const endNode = this.nodeAtOffset(body, selRect.right, selRect.bottom);
+    const clipped = this.extractSelectionInRect(body, selRect, this.plugin.store.settings.excerptAutoExpandRect === true);
     let range: DomRange = { start: 0, end: 0 };
-    if (startNode.nodeType === Node.TEXT_NODE && endNode.nodeType === Node.TEXT_NODE) {
+    if (clipped) {
       const selection = document.createRange();
-      selection.setStart(startNode, 0); selection.setEnd(endNode, (endNode.textContent ?? "").length);
+      selection.setStart(clipped.startNode, clipped.startOffset);
+      selection.setEnd(clipped.endNode, clipped.endOffset);
       const resolved = this.resolveSelection(selection);
       if (resolved?.kind === "html") range = resolved.range;
     }
+    const image = inkImage ?? await this.captureImageInRect(selRect);
+    if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath || !body.isConnected) return;
 
-    this.commitRegion({ kind: "html", range }, image, text);
+    this.commitRegion({ kind: "html", range }, image, clipped?.text ?? "");
   }
 
-  private extractTextInRect(rect: HtmlRegionRect): string {
-    const body = this.getBodyEl();
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    const parts: string[] = [];
-    let n: Node | null;
-    while ((n = walker.nextNode())) {
-      const r = rectOfNode(n);
-      if (!r) continue;
-      const bodyR = body.getBoundingClientRect();
-      const relTop = r.top - bodyR.top;
-      const relBottom = r.bottom - bodyR.top;
-      const relLeft = r.left - bodyR.left;
-      const relRight = r.right - bodyR.left;
-      if (
-        relRight > rect.left &&
-        relLeft < rect.right &&
-        relBottom > rect.top &&
-        relTop < rect.bottom
-      ) {
-        parts.push(n.textContent || "");
+  private extractSelectionInRect(body: HTMLElement, selRect: HtmlRegionRect, autoExpandLine: boolean): {
+    startNode: Text; startOffset: number; endNode: Text; endOffset: number; text: string;
+  } | null {
+    type Character = { node: Text; start: number; end: number; box: DOMRect };
+    const origin = body.getBoundingClientRect();
+    const minimumOverlapPercent = 35;
+    // 将选框换到视口坐标，再集中读取字符几何。
+    const left = origin.left + selRect.left, right = origin.left + selRect.right;
+    const top = origin.top + selRect.top, bottom = origin.top + selRect.bottom;
+    const nodes = this.textNodes(body).flatMap(node => {
+      const box = node.length ? rectOfNode(node) : null;
+      return box?.width && box.height ? [{ node, box }] : [];
+    });
+    const range = document.createRange();
+    const scan = (
+      intersects: (box: DOMRect) => boolean,
+      matches: (box: DOMRect, cx: number, cy: number) => boolean,
+    ): Character[] => {
+      const characters: Character[] = [];
+      for (const { node, box } of nodes) {
+        if (!intersects(box)) continue;
+        for (let start = 0; start < node.length;) {
+          const end = start + (node.data.codePointAt(start)! > 0xffff ? 2 : 1);
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          const glyph = range.getBoundingClientRect();
+          if (glyph.width && glyph.height && matches(glyph, glyph.left + glyph.width / 2, glyph.top + glyph.height / 2)) {
+            characters.push({ node, start, end, box: glyph });
+          }
+          start = end;
+        }
       }
+      return characters;
+    };
+    const hits = scan(
+      box => box.bottom > top && box.top < bottom && box.right > left && box.left < right,
+      (box, cx, cy) => {
+        if (cx >= left && cx <= right && cy >= top && cy <= bottom) return true;
+        const width = Math.min(box.right, right) - Math.max(box.left, left);
+        const height = Math.min(box.bottom, bottom) - Math.max(box.top, top);
+        return width > 0 && height > 0 && 100 * width * height >= minimumOverlapPercent * box.width * box.height;
+      },
+    );
+    if (!hits.length) return null;
+    let selected = hits;
+    if (autoExpandLine) {
+      const lines = new Map<number, number>();
+      for (const { box } of hits) lines.set(box.top, Math.max(lines.get(box.top) ?? box.bottom, box.bottom));
+      const bands = [...lines];
+      selected = scan(
+        box => bands.some(([lineTop, lineBottom]) => box.bottom > lineTop && box.top < lineBottom),
+        (_box, _cx, cy) => bands.some(([lineTop, lineBottom]) => cy >= lineTop && cy <= lineBottom),
+      );
     }
-    return parts.join(" ").trim();
+    const first = selected[0], last = selected[selected.length - 1];
+    const parts: string[] = [];
+    for (const [index, { node, start, end, box }] of selected.entries()) {
+      const previous = selected[index - 1];
+      const center = box.top + box.height / 2;
+      if (previous && (center < previous.box.top || center > previous.box.bottom ||
+          previous.node === node && previous.end !== start)) parts.push(" ");
+      parts.push(node.data.slice(start, end));
+    }
+    return { startNode: first.node, startOffset: first.start, endNode: last.node, endOffset: last.end,
+      text: parts.join("").trim() };
   }
 
   private async captureImageInRect(rect: HtmlRegionRect): Promise<string | undefined> {
@@ -640,28 +681,6 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       }
     }
     return undefined;
-  }
-
-  private nodeAtOffset(body: HTMLElement, x: number, y: number): Node {
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    let best: Node | null = null;
-    let bestDist = Infinity;
-    let n: Node | null;
-    while ((n = walker.nextNode())) {
-      const r = rectOfNode(n);
-      if (!r) continue;
-      const bodyR = body.getBoundingClientRect();
-      const cx = bodyR.left + x;
-      const cy = bodyR.top + y;
-      const dx = Math.max(r.left, Math.min(r.right, cx)) - cx;
-      const dy = Math.max(r.top, Math.min(r.bottom, cy)) - cy;
-      const dist = dx * dx + dy * dy;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = n;
-      }
-    }
-    return best ?? body;
   }
 
   // ===== 渲染（增量） =====

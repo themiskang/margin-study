@@ -4527,14 +4527,12 @@ export abstract class BaseAnnotationController {
         status.textContent = "批注已变化，请重新打开";
         return;
       }
-      saved = current.noteText = value;
-      this.persist();
-      this.afterNoteEdited(current);
-      for (const region of this.getScrollContainer().querySelectorAll<HTMLElement>(
-        `.ms-ann-region[data-ann-id="${CSS.escape(current.id)}"]`,
-      )) region.title = value || current.text.slice(0, 120) || "区域摘录";
-      const edit = pop.querySelector('[data-ann-action="edit-note"]');
-      if (edit) edit.textContent = value ? "编辑批注" : "加批注";
+      this.commitAnnotationNoteEdit(current, value);
+      if (current.noteText !== value) {
+        status.textContent = "批注未保存";
+        return;
+      }
+      saved = current.noteText;
       status.textContent = "已保存";
     };
     text.addEventListener("input", () => { status.textContent = "待保存"; });
@@ -4662,7 +4660,7 @@ export abstract class BaseAnnotationController {
       type,
       color: ann.color,
       front,
-      back: type === "flashcard" ? "" : undefined,
+      back: ann.type !== "note" && ann.noteText?.trim() ? ann.noteText : type === "flashcard" ? "" : undefined,
       links: [],
       tags: [],
       anchorAnnId: ann.id,
@@ -4775,10 +4773,73 @@ export abstract class BaseAnnotationController {
           new Notice("批注来源已变化，请重新打开批注");
           return;
         }
-        current.noteText = v.trim() ? v : "";
-        this.persist();
-        this.afterNoteEdited(current);
+        this.commitAnnotationNoteEdit(current, v);
       },
+    });
+  }
+
+  protected commitAnnotationNoteEdit(ann: Annotation, nextValue: string): void {
+    const beforeNote = ann.noteText ?? "";
+    const afterNote = nextValue.trim() ? nextValue : "";
+    if (beforeNote === afterNote) return;
+
+    const { store } = this.plugin;
+    const path = this.docPath, revision = this.documentRevision;
+    const card = ann.cardId ? store.getCard(ann.cardId) : undefined;
+    const beforeBack = card?.back;
+    let afterBack = beforeBack;
+    const separator = "\n\n";
+    if (card && (beforeBack ?? "") === beforeNote) {
+      afterBack = afterNote || undefined;
+    } else if (beforeBack && !beforeNote && afterNote) {
+      afterBack = beforeBack + separator + afterNote;
+    } else if (beforeBack && beforeNote) {
+      // 只替换边界完整且唯一的旧批注。多处相同内容无法确定归属。
+      let match = -1;
+      for (let start = beforeBack.indexOf(beforeNote); start >= 0; start = beforeBack.indexOf(beforeNote, start + 1)) {
+        const end = start + beforeNote.length;
+        if ((start > 0 && beforeBack.slice(start - separator.length, start) !== separator) ||
+            (end < beforeBack.length && !beforeBack.startsWith(separator, end))) continue;
+        if (match >= 0) { match = -1; break; }
+        match = start;
+      }
+      if (match >= 0) {
+        const end = match + beforeNote.length;
+        if (afterNote) afterBack = beforeBack.slice(0, match) + afterNote + beforeBack.slice(end);
+        else if (match > 0) afterBack = beforeBack.slice(0, match - separator.length) + beforeBack.slice(end);
+        else afterBack = beforeBack.slice(end + separator.length);
+      }
+    }
+
+    const apply = (current: Annotation, note: string, expectedBack: Card["back"], back: Card["back"]) => {
+      const liveCard = card && current.cardId === card.id ? store.getCard(card.id) : undefined;
+      if (liveCard && back !== expectedBack && liveCard.back === expectedBack) {
+        store.applyLinkedSilentMutation(() => store.updateCard(liveCard.id, { back }));
+      }
+      current.noteText = note;
+      this.persist();
+      this.afterNoteEdited(current);
+      for (const region of this.getScrollContainer().querySelectorAll<HTMLElement>(
+        `.ms-ann-region[data-ann-id="${CSS.escape(current.id)}"]`,
+      )) region.title = note || current.text.slice(0, 120) || "区域摘录";
+      if (this.selectedAnnId === current.id) {
+        const edit = this.popEl?.querySelector('[data-ann-action="edit-note"]');
+        if (edit) edit.textContent = note ? "编辑批注" : "加批注";
+      }
+      this.plugin.refreshMindmap();
+      this.plugin.refreshSidebar();
+    };
+    try { apply(ann, afterNote, beforeBack, afterBack); }
+    catch (error) { new Notice(String(error)); return; }
+    this.recordDocumentEdit("编辑批注", async redo => {
+      const current = this.cache.find(item => item.id === ann.id);
+      if (path !== this.docPath || revision !== this.documentRevision || !current ||
+          this.isNotebookReference(current) || !this.isAnnotationVisible(current) ||
+          (current.noteText ?? "") !== (redo ? beforeNote : afterNote)) {
+        throw new Error("文档或批注已变化，无法撤销或重做");
+      }
+      if (redo) apply(current, afterNote, beforeBack, afterBack);
+      else apply(current, beforeNote, afterBack, beforeBack);
     });
   }
 

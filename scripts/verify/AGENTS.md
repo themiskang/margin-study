@@ -4,6 +4,7 @@
 
 - `fixtures.mjs` 解析公开夹具和私有证据路径。缺失私有夹具时返回跳过标记，严格模式下报错。
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
+- `html-rect-precision-and-note-sync-acceptance.mjs` 在 MD 和 Word 中验证字符矩形与视觉行吸附。在 HTML 和 PDF 中验证文档批注同步、独立评论保护与单步撤重。
 - `review-window-and-card-inline-note-acceptance.mjs` 验证问答与卡组窗口的移动、缩放、全屏、重开和监听清理。核对看板与侧栏批注保存、同步、按键隔离和单步撤销。
 - `card-editor-proportion-and-dblclick-acceptance.mjs` 测量摘录和评论高度。双击看板和脑图卡片，核对同框保存、持久化和单步撤销。
 - `pdf-excerpt-to-mindmap-review-acceptance.mjs` 用真实 PDF 和隔离 Chromium 验证标注菜单、跨画布定位、独立阅读器入口与单卡复习。

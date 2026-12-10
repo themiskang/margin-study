@@ -174,6 +174,7 @@ const automatedSuites=[
   ["merge-document-undo","scripts/verify/merge-document-undo-acceptance.mjs"],
   ["annot-threshold","scripts/verify/annot-threshold-acceptance.mjs"],
   ["annot-undo-atomicity","scripts/verify/annot-undo-atomicity-acceptance.mjs"],
+  ["html-rect-precision-and-note-sync","scripts/verify/html-rect-precision-and-note-sync-acceptance.mjs"],
   ["workspace-annot-undo-e2e","scripts/verify/workspace-annot-undo-e2e-acceptance.mjs"],
   ["select-vs-highlight","scripts/verify/select-vs-highlight-acceptance.mjs"],
   ["excerpt-popup-and-toast-hygiene","scripts/verify/excerpt-popup-and-toast-hygiene-acceptance.mjs"],
@@ -284,6 +285,7 @@ const BROWSER_SUITES=new Set([
   "merge-document-undo",
   "annot-threshold",
   "annot-undo-atomicity",
+  "html-rect-precision-and-note-sync",
   "workspace-annot-undo-e2e",
   "select-vs-highlight",
   "excerpt-popup-and-toast-hygiene",
@@ -363,7 +365,9 @@ const replay=options.includes("--replay");
 const publicRun=options.includes("--public")&&!replay;
 const serial=options.includes("--serial");
 const allowPartial=options.includes("--allow-partial");
-const selected=options.filter(option=>!["--strict","--public","--replay","--serial","--allow-partial"].includes(option));
+// Word 阅读器的定向验收名称复用现有 DOCX 门禁。
+const selected=options.filter(option=>!["--strict","--public","--replay","--serial","--allow-partial"].includes(option))
+  .map(name=>!replay&&name==="word-docx-reader"?"docx-native-parser":name);
 const allSuites=replay?replaySuites:automatedSuites;
 if(selected.some(name=>!allSuites.some(suite=>suite[0]===name)))throw new Error("Unknown suite: "+selected.filter(name=>!allSuites.some(suite=>suite[0]===name)).join(", "));
 const suites=selected.length?allSuites.filter(suite=>selected.includes(suite[0])):allSuites;
