@@ -8,6 +8,7 @@
 - `card-editor-proportion-and-dblclick-acceptance.mjs` 测量摘录和评论高度。双击看板和脑图卡片，核对同框保存、持久化和单步撤销。
 - `pdf-excerpt-to-mindmap-review-acceptance.mjs` 用真实 PDF 和隔离 Chromium 验证标注菜单、跨画布定位、独立阅读器入口与单卡复习。
 - `mindmap-link-focus-and-visible-cloze-acceptance.mjs` 用合成 PDF 检查关闭脑图时的卡片联动、打开脑图时的聚焦几何，以及挖空与图片遮盖在常规视图和回忆模式间的切换。
+- `workspace-pane-recovery-and-jump-acceptance.mjs` 核对双模式顶栏、窗格重开与菜单切换。用合成 PDF、DOCX、Markdown 验证脑图原文定位、页码回退与合并来源优先级。
 - `page-menu-categorization-acceptance.mjs` 验证页面菜单设置同步、独立阅读器收拢、工作区单排顶栏和标注分类动作。
 - `reader-shortcuts-and-wheel-zoom-acceptance.mjs` 验证 PDF 和 HTML 快捷键与选中删除，并核对五格式缩放、默认滚动和状态恢复。
 - `quiet-menus-side-note-and-custom-pop-acceptance.mjs` 验证脑图右键与浮条切换、PDF 和 HTML 侧边批注、标注与划词工具排序及落盘。

@@ -976,12 +976,18 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     this.renderAll();
   }
 
-  flashAnnotation(annId: string, block?: import("../types").ExcerptBlock): void {
+  async flashAnnotation(annId: string, block?: import("../types").ExcerptBlock): Promise<boolean> {
+    const scroll = this.reader.getScrollContainer();
+    if (!scroll.clientHeight) {
+      const revision = this.documentRevision;
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (!scroll.clientHeight || revision !== this.documentRevision) return false;
+    }
     const body = this.reader.getBodyEl();
     const stored = this.cache.find((entry) => entry.id === annId);
     const ann = stored && block?.target?.kind === "html" ? { ...stored, range: block.target.range, text: block.sourceText ?? block.text ?? "" } : stored;
-    if (!ann) return;
-    if (ann.overlay?.deleted) { new Notice("此自由批注已删除；已有卡片与来源身份仍保留"); return; }
+    if (!ann) return false;
+    if (ann.overlay?.deleted) { new Notice("此自由批注已删除；已有卡片与来源身份仍保留"); return false; }
     this.revealAnnotationNotebook(ann);
     // Avoid selector interpolation: imported annotation ids need not be CSS identifiers.
     const els = Array.from(body.querySelectorAll<HTMLElement>("[data-ann-id]")).filter((node) => node.dataset.annId === annId);
@@ -989,14 +995,13 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     const quote = located ? this.domRange(located.start, located.end) : null;
     const image=ann.range?.imageIndex!==undefined?this.regionSourceImage(ann):undefined;
     const bounds = image?image.getBoundingClientRect():quote ? unionCssRects(Array.from(quote.getClientRects())) : ann.range ? null : unionCssRects(els.map((node) => node.getBoundingClientRect()));
-    const scroll = this.reader.getScrollContainer();
     if (bounds) {
       this.rememberLocation();
       body.dataset.msAnchorNavigation = "exact";
       scroll.scrollTo({ top: scroll.scrollTop + bounds.top + bounds.height / 2 - scroll.getBoundingClientRect().top - scroll.clientHeight / 2, behavior: "smooth" });
       els.forEach((node) => node.classList.add("ms-ann-flash"));
       setTimeout(() => els.forEach((node) => node.classList.remove("ms-ann-flash")), 1600);
-      return;
+      return true;
     }
     const section = ann.range?.section ? this.sections().find((node) => node.dataset.msSection === ann.range!.section) : null;
     const ratio = ann.range?.sectionRatio;
@@ -1006,7 +1011,9 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       const sectionBounds = section.getBoundingClientRect();
       scroll.scrollTo({ top: scroll.scrollTop + sectionBounds.top - scroll.getBoundingClientRect().top + ratio * sectionBounds.height - scroll.clientHeight / 2, behavior: "smooth" });
       new Notice("已跳到章节内近似位置；原文未能精确定位，批注数据仍保留。");
+      return true;
     } else { body.dataset.msAnchorNavigation = "unresolved"; new Notice("批注未能定位：原文章节或文字已变化，批注数据仍保留。"); }
+    return false;
   }
 
   private domRange(start: number, end: number): Range | null {

@@ -127,17 +127,49 @@ function appendDeckBadges(container: HTMLElement, plugin: MarginStudyPlugin, car
 
 /** Wait for the matching reader to finish opening before navigating. */
 export function jumpToCardSource(plugin: MarginStudyPlugin, card: Card, block?: ExcerptBlock): void {
-  const source = block?.source ?? (block ? card : card.sources?.find(item => item.docPath) ?? card);
+  const anchoredSource = card.sources?.find(item => item.docPath && item.anchorAnnId)
+    ?? (card.docPath && card.anchorAnnId ? card : undefined);
+  const sourceBlock = block ?? (anchoredSource ? undefined
+    : card.excerptBlocks?.find(item => item.source?.docPath && item.source.anchorAnnId)
+      ?? card.excerptBlocks?.find(item => item.source?.docPath));
+  const source = sourceBlock?.source ?? (block ? card : anchoredSource ?? card.sources?.find(item => item.docPath) ?? card);
   if (!source.docPath) { new Notice("这张卡片没有来源文档"); return; }
   void (async () => {
     const file = plugin.app.vault.getAbstractFileByPath(source.docPath);
     if (!(file instanceof TFile)) throw new Error("源文档不存在");
-    const reader = await plugin.openDocument(file);
+    // 阅读器视图保留原有 void API，定位结果由底层批注控制器提供。
+    const reader = await plugin.openDocument(file) as import("../types").ReaderLike & {
+      getDocumentNotebookId?(): string;
+      selectDocumentNotebook?(id: string): Promise<void> | void;
+      getAnnotationController?(): { flashAnnotation(id: string, block?: ExcerptBlock): Promise<boolean> } | undefined;
+      flashExcerptBlock?(id: string, block: ExcerptBlock): void;
+    };
     const notebook = source.documentNotebookId ?? "default";
-    if ((reader as any).getDocumentNotebookId?.() !== notebook) await (reader as any).selectDocumentNotebook?.(notebook);
-    if (source.anchorAnnId && block?.target && typeof (reader as any).flashExcerptBlock === "function") (reader as any).flashExcerptBlock(source.anchorAnnId, block);
-    else if (source.anchorAnnId) reader.flashAnnotation(source.anchorAnnId);
-    else if (source.page) { if (reader.gotoSourcePage) reader.gotoSourcePage(source.page); else reader.gotoPage?.(source.page); }
+    if (reader.getDocumentNotebookId?.() !== notebook) await reader.selectDocumentNotebook?.(notebook);
+    const scroll = reader.getScrollContainer?.();
+    if (scroll?.clientHeight === 0) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (scroll.clientHeight === 0) return;
+    }
+    if (source.anchorAnnId) {
+      const target = sourceBlock?.target ? sourceBlock : undefined;
+      const controller = reader.getAnnotationController?.();
+      if (!target && reader instanceof ReaderView && reader.getExtendNotes().some(note => note.id === source.anchorAnnId)) {
+        reader.flashAnnotation(source.anchorAnnId);
+        return;
+      }
+      if (controller) {
+        if (await controller.flashAnnotation(source.anchorAnnId, target)) return;
+      } else {
+        if (target && reader.flashExcerptBlock) reader.flashExcerptBlock(source.anchorAnnId, target);
+        else reader.flashAnnotation(source.anchorAnnId);
+        return;
+      }
+    }
+    if (source.page && scroll?.clientHeight !== 0) {
+      if (reader.gotoSourcePage) reader.gotoSourcePage(source.page);
+      else reader.gotoPage?.(source.page);
+    }
   })().catch((error) => new Notice(`无法跳转原文：${String(error)}`));
 }
 

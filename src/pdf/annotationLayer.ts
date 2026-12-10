@@ -2284,18 +2284,25 @@ export class AnnotationController extends BaseAnnotationController {
   }
 
   /** 跳转到某标注并高亮闪烁 */
-  flashAnnotation(annId: string, block?: import("../types").ExcerptBlock): void {
+  async flashAnnotation(annId: string, block?: import("../types").ExcerptBlock): Promise<boolean> {
+    const revision = this.documentRevision;
+    const scroll = this.reader.getScrollContainer();
+    if (!scroll.clientHeight) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (!scroll.clientHeight || revision !== this.documentRevision) return false;
+    }
     const stored = this.cache.find((a) => a.id === annId);
-    if (stored?.overlay?.deleted) { new Notice("此自由批注已删除；已有卡片与来源身份仍保留"); return; }
-    if (!stored) return; this.revealAnnotationNotebook(stored);
+    if (stored?.overlay?.deleted) { new Notice("此自由批注已删除；已有卡片与来源身份仍保留"); return false; }
+    if (!stored) return false;
+    this.revealAnnotationNotebook(stored);
     const target = block?.target;
     const ann = this.mapAnnotationForDisplay(target?.kind === "pdf" ? { ...stored, page: target.pageNum, rects: target.rects, pdfGeometry: target.pdfGeometry, pdfCoordinateSpace: target.pdfCoordinateSpace } : stored);
     const geometry = annotationGeometry(ann).filter((entry)=>entry.page>0);
     const first = geometry.find((entry) => entry.rects.length) ?? geometry[0];
-    if (!first) { new Notice("该标注的页面已从重组文档移除；原标注数据仍保留"); return; }
-    const revision = this.documentRevision;
+    if (!first) { new Notice("该标注的页面已从重组文档移除；原标注数据仍保留"); return false; }
+    const navigationRevision = this.documentRevision;
     void this.reader.navigateToReference(first.page, first.rects, ann.pdfCoordinateSpace).then((navigated) => {
-      if (!navigated || revision !== this.documentRevision) return;
+      if (!navigated || navigationRevision !== this.documentRevision) return;
       this.renderPage(first.page);
       for (const entries of this.elMap.values()) {
         const entry = entries.get(annId);
@@ -2304,5 +2311,6 @@ export class AnnotationController extends BaseAnnotationController {
         setTimeout(() => entry.els.forEach((element) => element.classList.remove("ms-ann-flash")), 1600);
       }
     });
+    return true;
   }
 }

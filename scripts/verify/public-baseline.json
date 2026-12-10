@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 177,
-  "source": "Including FB17-01 card-editor-proportion-and-dblclick, scripts/verify.mjs registers 177 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 178,
+  "source": "Including FB17-02 workspace-pane-recovery-and-jump, scripts/verify.mjs registers 178 public automated suites with zero private fixture dependencies."
 }

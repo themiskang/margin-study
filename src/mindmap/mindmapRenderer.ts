@@ -336,6 +336,7 @@ export interface MindmapRendererOptions {
   onOpenBoard?: () => void;
   onCloseMindmap?: () => void;
   onShowMindmap?: () => void;
+  isMindmapVisible?: () => boolean;
   onOpenSceneTemplates?: () => void;
   onHandwrite?: () => void;
   onHandwritingModeChange?: (mode: HandwritingMode) => void;
@@ -832,7 +833,9 @@ export class MindmapRenderer {
 
   openCanvasMenu(event: MouseEvent): void {
     const canvas = this.currentCanvas(), menu = new Menu();
-    menu.addItem(item => item.setTitle("关闭脑图").setDisabled(!this.options.onCloseMindmap).onClick(() => this.options.onCloseMindmap?.()));
+    const visible = this.options.isMindmapVisible?.() ?? true;
+    const toggle = visible ? this.options.onCloseMindmap : this.options.onShowMindmap;
+    menu.addItem(item => item.setTitle(visible ? "关闭脑图" : "显示脑图").setDisabled(!toggle).onClick(() => toggle?.()));
     menu.addItem(item => item.setTitle(canvas?.name ?? "未选择脑图").setChecked(!!canvas).setDisabled(!canvas).onClick(() => this.options.onShowMindmap?.()));
     menu.addItem(item => item.setTitle("管理脑图").onClick(() => this.openNativeTools()));
     menu.addItem(item => item.setTitle(BRANCH_APPEARANCE_MENU).setDisabled(!canvas).onClick(() => this.openBranchStyle("canvas")));

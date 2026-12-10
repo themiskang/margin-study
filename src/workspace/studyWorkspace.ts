@@ -199,7 +199,8 @@ export class StudyWorkspaceView extends ItemView {
   private mindmapHook = (cardId: string) => {
     if (this.state.linkMode !== "both" && this.state.linkMode !== "mindmap") return;
     const card = this.plugin.store.getCard(cardId);
-    if (card) { if (!this.state.reader) { this.state.reader = true; this.applyLayout(); } jumpToCardSource(this.plugin, card); }
+    // 由 openFile 复显阅读器、同步顶栏并等待布局。
+    if (card) jumpToCardSource(this.plugin, card);
   };
 
   constructor(leaf: WorkspaceLeaf, readonly plugin: MarginStudyPlugin) {
@@ -400,6 +401,7 @@ export class StudyWorkspaceView extends ItemView {
     this.renderer = new MindmapRenderer(this.plugin, { nativeChrome: true, activeDocumentPath: () => this.state.activePath ?? undefined, onSelectionChange: nodes => this.onMindmapSelectionChange(nodes),
       onCloseMindmap: () => { this.state.mindmap=false; this.state.reader=true; this.layoutChanged(); },
       onShowMindmap: () => { if(!this.state.mindmap){this.state.mindmap=true;this.layoutChanged();} },
+      isMindmapVisible: () => this.state.mindmap,
       onOpenSceneTemplates: () => this.openSceneTemplateManager() }); this.renderer.mount(this.mapHost);
     this.fixedViewsHost=el("div",{class:"ms-fixed-views"});this.mapPane.append(this.fixedViewsHost);this.drawFixedViews();
     this.register(this.renderer.subscribeHandwritingModeChange(mode=>{if(this.reader&&!this.syncingHandwriting&&this.reader.getHandwritingSyncPreference()){this.syncingHandwriting=true;try{this.reader.setHandwritingMode(mode);}finally{this.syncingHandwriting=false;}}}));
@@ -512,7 +514,10 @@ export class StudyWorkspaceView extends ItemView {
     this.workspaceNoticeTimer = null; this.workspaceNoticeLayer = null;
     if (this.plugin.studyWorkspace === this) this.plugin.studyWorkspace = null;
     if (this.plugin.viewEvents.onDocumentCardSelect === this.documentHook) delete this.plugin.viewEvents.onDocumentCardSelect;
-    if (this.plugin.viewEvents.onMindmapCardSelect === this.mindmapHook) delete this.plugin.viewEvents.onMindmapCardSelect;
+    if (this.plugin.viewEvents.onMindmapCardSelect === this.mindmapHook) {
+      delete this.plugin.viewEvents.onMindmapCardSelect;
+      this.plugin.mindmapView?.bindDefaultSourceJump();
+    }
     this.dismissPopup(); this.board?.dispose(); this.board = null; this.research?.dispose(); this.research=null; this.ai?.dispose(); this.ai=null;
     await this.openChain.catch(() => {});
     await this.closeComparison();
@@ -552,10 +557,22 @@ export class StudyWorkspaceView extends ItemView {
   }
   openFile(file: TFile): Promise<ReaderLike> {
     if (!supported(file)) return Promise.reject(new Error("不支持的文档格式：" + file.extension));
-    const pending = this.pending.get(file.path); if (pending) return pending;
+    const pending = this.pending.get(file.path);
+    // 加载期间关闭文档后，仍按调用顺序排队执行复显。
+    if (pending && this.state.reader) return pending;
     const task = this.openChain.catch(() => {}).then(async () => {
       if (this.closed) throw new Error("学习工作区已关闭");
-      if (this.reader?.getFilePath() === file.path) { this.plugin.activeReader = this.reader; return this.reader; }
+      if (this.reader?.getFilePath() === file.path) {
+        this.plugin.activeReader = this.reader;
+        if (!this.state.reader) {
+          this.state.reader = true;
+          this.applyLayout();
+          this.drawToolbar();
+          this.saveLayout();
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        }
+        return this.reader;
+      }
       const preserveRegionMode = this.reader?.getRegionMode() ?? false;
       this.dismissPopup(); this.captureReader(); await this.closeComparison(); await this.releaseReader();
       if (this.closed) throw new Error("学习工作区已关闭");
@@ -976,7 +993,7 @@ export class StudyWorkspaceView extends ItemView {
     const template=selection?store.getSceneTemplates().find(item=>item.id===selection.templateId):undefined;
     const sceneHeader=selection?.interfaceMode==="scenes";
     const compactBar = !sceneHeader && this.prefersCompactWorkspaceBar();
-    this.toolbar.style.minHeight = compactBar ? "34px" : "";
+    this.toolbar.style.minHeight = sceneHeader ? "" : compactBar ? "34px" : "58px";
     this.toolbar.style.paddingBlock = compactBar ? "0" : "";
     this.toolbar.classList.toggle("has-scene-header",sceneHeader);
     this.root.classList.toggle("has-scene-header",sceneHeader);
@@ -1015,9 +1032,22 @@ export class StudyWorkspaceView extends ItemView {
       ? el("button", { type: "button", class: "ms-native-text-tool ms-exit-focus", text: "退出专注（Esc）" })
       : null;
     exitFocus?.addEventListener("click", () => this.toggleFocus());
+    const reopenButton = (pane: "reader" | "mindmap", text: string, label: string, action: () => void) => {
+      const button = el("button", {
+        type: "button", class: "ms-native-text-tool is-active", text, "aria-label": label, "data-reopen-pane": pane,
+      });
+      button.style.flex = "none";
+      button.addEventListener("click", action);
+      return button;
+    };
+    const reopenReader = this.state.reader ? null
+      : reopenButton("reader", "打开文档", "打开文档视图", () => { void this.reopenDocumentPane(); });
     if(sceneHeader){
       if (exitFocus) this.toolbar.append(exitFocus);
-      this.toolbar.append(context);this.toolbar.append(followButton);
+      this.toolbar.append(context);
+      if (reopenReader) this.toolbar.append(reopenReader);
+      if (!this.state.mindmap) this.toolbar.append(reopenButton("mindmap", "显示脑图", "显示脑图", () => this.showMindmap()));
+      this.toolbar.append(followButton);
       context.addEventListener("scroll", () => this.syncTopContextOverflow(context), { passive: true });
       context.addEventListener("focusin", ({ target }) => {
         if (!(target instanceof HTMLElement) || !target.matches(":focus-visible")) return;
@@ -1040,12 +1070,18 @@ export class StudyWorkspaceView extends ItemView {
     }else{
       const topRow=el("div",{class:"ms-workspace-toolbar-top"});
       if (exitFocus) topRow.append(exitFocus);
+      if (reopenReader) topRow.append(reopenReader);
       topRow.append(context,followButton);
       this.toolbar.append(topRow);
       const main = el("div", { class: "ms-native-main-tools" });
       const divider = () => el("span", { class: "ms-native-tool-divider", "aria-hidden": "true" });
       const tool = (icon: string, label: string, action: () => void, active?: boolean) => this.toolbarButton(icon,label,action,active);
       const map = el("button", { class: "ms-native-text-tool" + (this.state.mindmap ? " is-active" : ""), text: "脑图", "aria-label": "显示或隐藏脑图", "aria-pressed": String(this.state.mindmap) });
+      if (!this.state.mindmap) {
+        map.title = "显示脑图";
+        map.dataset.reopenPane = "mindmap";
+        map.style.boxShadow = "inset 0 0 0 1px var(--ms-top-focus-ring)";
+      }
       map.addEventListener("click", () => { this.state.mindmap=!this.state.mindmap; if(!this.state.mindmap)this.state.reader=true; this.layoutChanged(); });
       const selectTool = (icon:string, label:string, mode:string) => {
         const button=tool(icon,label,()=>this.useReaderTool(mode),this.readerTool===mode);
@@ -1110,6 +1146,8 @@ export class StudyWorkspaceView extends ItemView {
       } else {
         const controlsId=uid("workspace-tools");
         const controls=el("div",{class:"ms-workspace-toolbar-controls",id:controlsId});controls.append(main,side);
+        topRow.style.minHeight = "28px";
+        controls.style.minHeight = "30px";
         this.toolbar.append(controls);
       }
     }
@@ -2159,6 +2197,18 @@ export class StudyWorkspaceView extends ItemView {
     this.reader?.refreshSceneSettings?.();
     this.refresh(true);
   }
+  private async reopenDocumentPane(): Promise<void> {
+    if (this.reader) {
+      this.state.reader = true;
+      this.layoutChanged();
+      return;
+    }
+    const activeFile = this.state.activePath && this.app.vault.getAbstractFileByPath(this.state.activePath);
+    const file = activeFile instanceof TFile && supported(activeFile) ? activeFile : this.documents()[0];
+    if (file) await this.openPath(file.path);
+    else this.chooseDocument();
+  }
+
   private openDocumentMenu(anchor: HTMLElement): void {
     const menu = new Menu(), reader = this.reader, pdf = reader instanceof ReaderView ? reader : null;
     const activePath = this.state.activePath, activeFile = activePath ? this.app.vault.getAbstractFileByPath(activePath) : null;
@@ -2170,7 +2220,11 @@ export class StudyWorkspaceView extends ItemView {
       item.setTitle(title).setDisabled(!enabled).onClick(() => run(callback)); if (checked !== undefined) item.setChecked(checked);
     });
     const displayName = (path: string) => (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
-    action("关闭文档视图", async () => { await this.closeComparison(); this.state.reader = false; this.state.mindmap = true; this.layoutChanged(); }, !!reader);
+    if (this.state.reader) {
+      action("关闭文档视图", async () => { await this.closeComparison(); this.state.reader = false; this.state.mindmap = true; this.layoutChanged(); }, !!reader);
+    } else {
+      action("打开文档视图", () => this.reopenDocumentPane());
+    }
     action("文档浮窗", async () => {
       if (!(activeFile instanceof TFile)) throw new Error("请先打开文档");
       const leaf = this.app.workspace.openPopoutLeaf(); await leaf.openFile(activeFile);
@@ -2189,7 +2243,7 @@ export class StudyWorkspaceView extends ItemView {
     action("结束对照，保留此文档", () => this.closeComparison(), this.comparisons.length > 0);
     menu.addSeparator();
     const orderedDocuments = [...documents.filter(file => file.path === activePath), ...others];
-    for (const file of orderedDocuments) action(file.basename, async () => { this.state.reader = true; this.applyLayout(); await this.openPath(file.path); }, true, file.path === activePath);
+    for (const file of orderedDocuments) action(file.basename, () => this.openPath(file.path), true, file.path === activePath);
     menu.addSeparator();
     action("文档与目录", () => this.toggleDocumentNavigation("contents"), !!reader, this.state.documentNavigation);
     action("从资料库…", () => { this.homeSection = "资料库"; this.showStudyHome(); });
