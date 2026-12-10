@@ -138,7 +138,13 @@ try {
     const { plugin, store } = await fresh(); let root = await detailEntry(plugin, store); await save(root);
     assert(root.isConnected && store.getCard('a16-card')!.commentMedia!.length === 1, '空笔迹被保存');
     button(root, '取消').click(); store.updateCard('a16-card', { image: 'missing-synthetic-image.png' });
-    button(document, '整卡截图批注').click(); await wait(400); root = document.querySelector('[data-card-ink-editor]')!;
+    button(document, '整卡截图批注').click();
+    const deadline = performance.now() + 5000;
+    do {
+      root = document.querySelector('[data-card-ink-editor]')!;
+      if (root?.textContent?.includes('画布准备失败')) break;
+      await wait();
+    } while (performance.now() < deadline);
     assert(root.textContent!.includes('画布准备失败') && root.querySelector<HTMLButtonElement>('[data-save-card-ink]')!.disabled && store.getCard('a16-card')!.commentMedia!.length === 1, '图片读取失败仍允许保存');
   });
   await test('脑图节点入口能生成折叠快照评论', async () => {

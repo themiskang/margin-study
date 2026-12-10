@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 读取 Store 中的画布、卡片内容和字号。接收渲染器提供的实时尺寸。
  * [OUTPUT]: 提供图片限高、矩形碰撞判断、节点尺寸估算和避让坐标。
- * [POS]: 自动建卡在写入 Store 前调用。整批节点保持相对位置。
+ * [POS]: 自动建卡只避让可见节点。整批节点保持相对位置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { Store } from "../model/store";
@@ -40,7 +40,9 @@ export function estimateNodeBounds(store: Store, node: MindNode): NodeBounds {
 }
 
 export function collectCanvasNodeBounds(store: Store, canvasId?: string, live?: ReadonlyMap<string, NodeBounds>): NodeBounds[] {
-  return store.nodes.filter(node => node.canvasId === canvasId).map(node => {
+  const visible = store.nodes.filter(node => node.canvasId === canvasId && node.hidden !== true
+    && !(node.cardId && store.getCard(node.cardId)?.groupId));
+  return visible.map(node => {
     const measured = live?.get(node.id);
     return measured ? { ...measured, x: node.x, y: node.y } : estimateNodeBounds(store, node);
   });

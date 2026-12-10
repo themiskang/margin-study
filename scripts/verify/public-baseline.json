@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 178,
-  "source": "Including FB17-02 workspace-pane-recovery-and-jump, scripts/verify.mjs registers 178 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 179,
+  "source": "Including FB17-03 mindmap-excerpt-stability, scripts/verify.mjs registers 179 public automated suites with zero private fixture dependencies."
 }

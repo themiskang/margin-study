@@ -774,10 +774,20 @@ export class MindmapRenderer {
   captureViewport(): { scale: number; x: number; y: number } {
     return { scale: this.viewScale, x: (this.scrollEl?.scrollLeft ?? 0) - this.viewGutterX, y: (this.scrollEl?.scrollTop ?? 0) - this.viewGutterY };
   }
-  viewportAnchor(): { x: number; y: number } | undefined {
-    if (!this.scrollEl?.clientWidth || !this.scrollEl.clientHeight || this.renderedCanvasId !== this.currentCanvasId()) return;
+  viewportAnchor(): (Pick<NodeBounds, "x" | "y"> & { readonly viewport: NodeBounds }) | undefined {
+    const width = this.scrollEl?.clientWidth, height = this.scrollEl?.clientHeight;
+    if (!width || !height || this.renderedCanvasId !== this.currentCanvasId()) return;
     const view = this.captureViewport();
-    return { x: Math.max(40, (view.x + 40) / view.scale), y: Math.max(40, (view.y + 40) / view.scale) };
+    if (!Number.isFinite(view.scale) || view.scale <= 0) return;
+    const viewport = { x: view.x / view.scale, y: view.y / view.scale, width: width / view.scale, height: height / view.scale };
+    const axis = (offset: number, size: number) => {
+      const inset = Math.min(40, size / 2);
+      return Math.max(0, Math.min((offset + size - inset) / view.scale, Math.max(40, (offset + inset) / view.scale)));
+    };
+    const anchor = { x: axis(view.x, width), y: axis(view.y, height), viewport };
+    if (!Object.values(viewport).every(Number.isFinite) || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return;
+    // 只传递视口测量，展开锚点写入节点时仅复制 x 和 y。
+    return Object.defineProperty(anchor, "viewport", { enumerable: false });
   }
   restoreViewport(view: { scale: number; x: number; y: number }): void {
     if (!this.scrollEl || !Number.isFinite(view.scale) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return;
@@ -4446,7 +4456,8 @@ export class MindmapRenderer {
       const measured = this.layoutSizes(scope, moving);
       if (!measured) return false;
       for (const node of measured) if (selectedIds.has(node.id)) node.layout = style;
-      positions = layoutBranches(measured, roots, store.settings.layout, true, branchDensityScale(this.currentCanvas()?.display?.branchDensity));
+      positions = layoutBranches(measured, roots, store.settings.layout, true,
+        branchDensityScale(this.currentCanvas()?.display?.branchDensity), { redistributeSides: true });
     }
     store.libraryTransaction("切换分支布局", () => {
       store.updateNodes(overrides.map(node => ({ id: node.id, patch: { layout: style } })));

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 接收节点层级、可见状态、实测矩形、分支样式与间距倍率。
  * [OUTPUT]: 计算整图、避让邻树的增量排布和新增子节点的位置。
- * [POS]: 下方根树阻挡时尝试纵向避让。调用方决定坐标仅用于显示或随编辑提交。
+ * [POS]: 增量排列保持子节点侧归属，顶边空间不足时下移子树。下方邻树阻挡时尝试上移避让。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { MindmapDisplaySettings } from "../types";
@@ -45,9 +45,17 @@ function horizontal(mode: Flow["mode"]): boolean {
   return mode === "left" || mode === "right";
 }
 
-function branchDirections(flow: Flow, weights: readonly number[]): Direction[] {
+function branchDirections(flow: Flow, weights: readonly number[], sides: readonly (Direction | undefined)[]): Direction[] {
   let right = 0, left = 0;
+  if (flow.mode === "mind") {
+    for (const [index, side] of sides.entries()) {
+      if (side === "left") left += weights[index] + flow.gapY;
+      if (side === "right") right += weights[index] + flow.gapY;
+    }
+  }
   return weights.map((weight, index) => {
+    const side = sides[index];
+    if (side) return side;
     switch (flow.mode) {
       case "both": return index % 2 ? "left" : "right";
       case "mind":
@@ -61,7 +69,7 @@ function branchDirections(flow: Flow, weights: readonly number[]): Direction[] {
   });
 }
 
-function layoutTree(nodes: readonly LayoutNode[], style: string, density: number) {
+function layoutTree(nodes: readonly LayoutNode[], style: string, density: number, preserveSides: boolean) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const children = new Map<string, LayoutNode[]>();
   for (const node of nodes) {
@@ -80,8 +88,16 @@ function layoutTree(nodes: readonly LayoutNode[], style: string, density: number
     weights.set(node.id, value);
     return value;
   };
-  const directions = (flow: Flow, siblings: readonly LayoutNode[]) =>
-    branchDirections(flow, siblings.map(node => flow.mode === "mind" ? weight(node) : 0));
+  const directions = (flow: Flow, parent: LayoutNode, newChild?: Size) => {
+    const siblings = kids(parent);
+    const weights = siblings.map(node => flow.mode === "mind" ? weight(node) : 0);
+    if (newChild) weights.push(newChild.height);
+    const sides = preserveSides && (flow.mode === "mind" || flow.mode === "both") ? siblings.map(child => {
+      if (!Number.isFinite(child.x) || !Number.isFinite(child.y) || (child.x === parent.x && child.y === parent.y)) return;
+      return child.x + child.width / 2 < parent.x + parent.width / 2 ? "left" : "right";
+    }) : [];
+    return branchDirections(flow, weights, sides);
+  };
   const scaled = (flow: Flow): Flow => density === 1 ? flow : {
     ...flow, gapX: flow.gapX * density, gapY: flow.gapY * density,
   };
@@ -96,13 +112,13 @@ function layoutTree(nodes: readonly LayoutNode[], style: string, density: number
     const parent = node.parentId ? byId.get(node.parentId) : undefined;
     if (!parent) return defaultFlow;
     const flow = flowFor(parent), siblings = kids(parent);
-    const mode = directions(flow, siblings)[siblings.indexOf(node)];
+    const mode = directions(flow, parent)[siblings.indexOf(node)];
     return { ...flow, mode };
   };
-  return { byId, kids, weight, directions, flowFor, defaultFlow, overrideFor };
+  return { byId, kids, directions, flowFor, defaultFlow, overrideFor };
 }
 
-function placeLine(node: Size, branches: readonly Branch[], direction: Direction, flow: Flow): PlacedBranch[] {
+function placeLine(node: Size, branches: readonly Branch[], direction: Direction, flow: Flow, minTop = -Infinity): PlacedBranch[] {
   const sideways = horizontal(direction);
   let cursor = 0;
   const placements = branches.map(branch => {
@@ -116,9 +132,10 @@ function placeLine(node: Size, branches: readonly Branch[], direction: Direction
   const first = placements[0], last = placements[placements.length - 1];
   if (!first) return placements;
   // 以同级节点居中。子树边界决定间隔，首末节点决定中心。
-  const shift = sideways
+  const centeredShift = sideways
     ? flow.topAligned ? -first.offset.y : (node.height - first.offset.y - last.offset.y - last.branch.node.height) / 2
     : (node.width - first.offset.x - last.offset.x - last.branch.node.width) / 2;
+  const shift = sideways ? Math.max(centeredShift, minTop - first.offset.y - first.branch.bounds.top) : centeredShift;
   for (const { offset } of placements) {
     if (sideways) offset.y += shift;
     else offset.x += shift;
@@ -138,19 +155,28 @@ function placeAlongSpine(node: Size, branches: readonly Branch[], directions: re
   });
 }
 
-/** 未传锚点时沿纵轴堆放根树。锚点空间不足时整体移入画布。 */
-export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly string[], style: string, anchored = false, density = 1): Map<string, Point> {
-  const tree = layoutTree(nodes, style, density);
-  const measure = (node: LayoutNode, flow: Flow): Branch => {
-    const kids = tree.kids(node), directions = tree.directions(flow, kids);
+/** 显式整理沿纵轴堆放根树。手动切换样式可保留根锚点并重新分侧。 */
+export function layoutBranches(
+  nodes: readonly LayoutNode[], rootIds: readonly string[], style: string, anchored = false, density = 1,
+  { redistributeSides = false }: { redistributeSides?: boolean } = {},
+): Map<string, Point> {
+  const tree = layoutTree(nodes, style, density, anchored && !redistributeSides);
+  const measure = (node: LayoutNode, flow: Flow, minTop = -Infinity): Branch => {
+    const kids = tree.kids(node), directions = tree.directions(flow, node);
     const branches = kids.map((child, index) =>
       measure(child, tree.overrideFor(child) ?? { ...flow, mode: directions[index] }));
-    const children = flow.mode === "timeline" || flow.mode === "tree"
+    const { mode } = flow;
+    const spine = mode === "timeline" || mode === "tree";
+    const children = spine
       ? placeAlongSpine(node, branches, directions, flow)
-      : flow.mode === "both" || flow.mode === "mind"
+      : mode === "both" || mode === "mind"
         ? (["right", "left"] as const).flatMap(side =>
-          placeLine(node, branches.filter((_, index) => directions[index] === side), side, flow))
-        : placeLine(node, branches, flow.mode, flow);
+          placeLine(node, branches.filter((_, index) => directions[index] === side), side, flow, minTop))
+        : placeLine(node, branches, mode, flow, minTop);
+    if (spine && minTop !== -Infinity) {
+      const shift = children.reduce((max, { branch, offset }) => Math.max(max, minTop - offset.y - branch.bounds.top), 0);
+      for (const { offset } of children) offset.y += shift;
+    }
     const bounds = { left: 0, top: 0, right: node.width, bottom: node.height };
     for (const { branch, offset } of children) {
       bounds.left = Math.min(bounds.left, branch.bounds.left + offset.x);
@@ -169,7 +195,8 @@ export function layoutBranches(nodes: readonly LayoutNode[], rootIds: readonly s
   for (const id of rootIds) {
     const root = tree.byId.get(id);
     if (!root) continue;
-    const branch = measure(root, anchored ? tree.flowFor(root) : tree.overrideFor(root) ?? tree.defaultFlow);
+    const branch = anchored ? measure(root, tree.flowFor(root), CANVAS_INSET - root.y)
+      : measure(root, tree.overrideFor(root) ?? tree.defaultFlow);
     const { left, top: branchTop, bottom } = branch.bounds;
     const x = anchored ? Math.max(root.x, -left) : CANVAS_INSET - left;
     const y = anchored ? Math.max(root.y, -branchTop) : top - branchTop;
@@ -226,11 +253,10 @@ export function layoutTreeSubtreeGuarded(
 
 /** 在有效方向上寻找空位，保留已有节点的相对位置。 */
 export function findBranchChildPosition(nodes: readonly LayoutNode[], parentId: string, child: Size, style: string, density = 1): Point {
-  const tree = layoutTree(nodes, style, density);
+  const tree = layoutTree(nodes, style, density, true);
   const parent = tree.byId.get(parentId)!;
   const flow = tree.flowFor(parent), siblings = tree.kids(parent);
-  const siblingWeights = siblings.map(node => flow.mode === "mind" ? tree.weight(node) : 0);
-  const direction = branchDirections(flow, [...siblingWeights, child.height])[siblings.length];
+  const direction = tree.directions(flow, parent, child)[siblings.length];
   if (flow.mode === "tree" || flow.mode === "timeline") {
     const y = flow.mode === "timeline" ? parent.y + (parent.height - child.height) / 2
       : direction === "up" ? parent.y - flow.gapY - child.height : parent.y + parent.height + flow.gapY;
