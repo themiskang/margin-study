@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖标注模型、插件存储、填空语法、摘录块、文档投影、阅读器输入契约和脑图落位计算。
- * [OUTPUT]: 统一摘录落点、框选状态、标注菜单和独立侧边批注。双击同时提供范围重选和挖空手柄。
+ * [OUTPUT]: 统一摘录落点、框选状态、标注菜单和独立侧边批注。划词菜单和快捷键支持原位挖空，双击提供范围重选和挖空手柄。
  * [POS]: PDF 和 HTML 共用编辑生命周期。标注范围、挖空和卡片内容共用阅读器历史。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -32,7 +32,7 @@ import { cloneStrokes } from "./penGeometry";
 import { measurePenCommit } from "./pen";
 import type { HandwritingMode, InkChange, InkRecord, PenTool } from "./penGeometry";
 import { annotationInkLayer, INK_REFERENCE_OPACITY, inkLayerOpacity, inkLayerState, InkLayerControls, isInkLayerBound, isOrphanInkLayer } from "./inkLayers";
-import { matchReaderShortcut, readerInputBlocked, type ReaderAction } from "./readerInput";
+import { matchReaderShortcut, readerInputBlocked, readerShortcutValue, type ReaderAction } from "./readerInput";
 import { isPointerMicroDrag, isValidSelectionRect, meetsExcerptMinLength } from "./selectionGuard";
 import type { InkLayerState } from "./inkLayers";
 import { annotationNotebook, documentNotebookState, DocumentNotebookControls, notebookMeta, updateNotebookMeta } from "./documentNotebooks";
@@ -2104,15 +2104,25 @@ export abstract class BaseAnnotationController {
   };
 
   handleReaderShortcut(event: KeyboardEvent, useTool?: (tool: "region" | "text") => void): boolean {
-    const action = matchReaderShortcut(event, this.plugin.store.settings.readerShortcuts);
+    const shortcuts = this.plugin.store.settings.readerShortcuts;
+    let action = matchReaderShortcut(event, shortcuts);
+    let forceSeparate = false;
+    // 优先匹配完整绑定。只有额外按下的 Shift 才表示独立标注。
+    if (!action && event.shiftKey) {
+      action = matchReaderShortcut(event, {
+        highlight: "Shift+" + readerShortcutValue(shortcuts, "highlight"),
+        underline: "Shift+" + readerShortcutValue(shortcuts, "underline"),
+      });
+      forceSeparate = action === "highlight" || action === "underline";
+    }
     if (!action || readerInputBlocked(this.getScrollContainer().ownerDocument, event.target)) return false;
-    if (!this.runReaderAction(action, event.repeat, useTool)) return false;
+    if (!this.runReaderAction(action, event.repeat, useTool, forceSeparate)) return false;
     event.preventDefault();
     event.stopPropagation();
     return true;
   }
 
-  runReaderAction(action: ReaderAction, checking = false, useTool?: (tool: "region" | "text") => void): boolean {
+  runReaderAction(action: ReaderAction, checking = false, useTool?: (tool: "region" | "text") => void, forceSeparate = false): boolean {
     if (this.disposed || this.releasing || !this.docPath || !this.getScrollContainer().isConnected) return false;
     if (action === "delete" && (this.penMode || !this.selectedAnnotation())) return false;
     if (checking) return true;
@@ -2128,12 +2138,12 @@ export abstract class BaseAnnotationController {
     } else if (action === "delete") {
       return this.deleteSelectedAnnotation();
     } else {
-      this.triggerSelectionAnnotation(action);
+      this.triggerSelectionAnnotation(action, forceSeparate);
     }
     return true;
   }
 
-  triggerSelectionAnnotation(type: "highlight" | "underline"): boolean {
+  triggerSelectionAnnotation(type: "highlight" | "underline", forceSeparate = false): boolean {
     const scroll = this.getScrollContainer();
     if (this.disposed || this.releasing || !this.docPath || !scroll.isConnected || this.pointerSelecting ||
       this.voicePlacing || this.penMode || this.lassoMode || this.assistiveMode === "block" ||
@@ -2152,7 +2162,7 @@ export abstract class BaseAnnotationController {
     if (type !== "highlight" || this.lastAutomaticSelection?.target !== JSON.stringify(target) ||
       this.lastAutomaticSelection.text !== text ||
       !this.cache.some(ann => ann.id === this.lastAutomaticSelection?.annotationId)) {
-      this.commitAnnotation(target, type, this.color, text, { skipNestedCloze: true, showPopup: false });
+      this.commitAnnotation(target, type, this.color, text, { skipNestedCloze: forceSeparate, showPopup: false });
     }
     this.selectionSession++;
     selection?.removeAllRanges();
@@ -2345,8 +2355,15 @@ export abstract class BaseAnnotationController {
       if (!target) return;
       if (selectionIsCurrent()) this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, skipNestedCloze: true });
     }});
-    actions.push({ id: "cloze-card", label: "填空卡", group: "excerpt", run: () => {
+    const nestedCloze = target && this.plugin.store.settings.nestedTextCloze !== false &&
+      !this.continuousExcerpt && !this.reselectingTextAnnId && !this.isRecallActive()
+      ? this.findNestedTextCloze(target, text) : undefined;
+    const alreadyClozed = nestedCloze?.parent.clozeSpans?.some(span =>
+      span.start === nestedCloze.span.start && span.end === nestedCloze.span.end);
+    const clozeLabel = nestedCloze ? (alreadyClozed ? "取消挖空" : "挖空") : "填空卡";
+    actions.push({ id: "cloze-card", label: clozeLabel, group: "excerpt", run: () => {
       if (!target || !selectionIsCurrent()) return;
+      if (!skipNestedCloze && nestedCloze && this.tryNestedTextCloze(target, "highlight", text)) return;
       const existing = this.highlightForSelection(target, text);
       if (existing) this.openAnnotationCloze(existing);
       else this.commitAnnotation(target, "highlight", this.color, text, { forceCard: true, showPopup: false, focusCloze: true, skipNestedCloze: true });

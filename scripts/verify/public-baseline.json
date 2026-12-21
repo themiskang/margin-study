@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 183,
-  "source": "Including FB18-01 excerpt-popup-contrast, scripts/verify.mjs registers 183 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 184,
+  "source": "Including FB18-02 second-pass-selection-cloze, scripts/verify.mjs registers 184 public automated suites with zero private fixture dependencies."
 }
