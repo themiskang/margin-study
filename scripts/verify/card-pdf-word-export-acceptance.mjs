@@ -22,12 +22,13 @@ async function verify() {
   const gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=";
   const file = new TFile("附件/动画.gif");
   const writes = new Map();
+  let binaryReads = 0;
   const vault = {
     getAbstractFileByPath: path => path === file.path ? file : null,
-    readBinary: async item => item === file ? bytes(gif) : null,
+    readBinary: async item => { binaryReads++; return item === file ? bytes(gif) : null; },
     adapter: {
       exists: async path => writes.has(path) || path === "_marginstudy-media/photo.jpg",
-      readBinary: async path => path === "_marginstudy-media/photo.jpg" ? bytes(png.toDataURL("image/jpeg")) : null,
+      readBinary: async path => { binaryReads++; return path === "_marginstudy-media/photo.jpg" ? bytes(png.toDataURL("image/jpeg")) : null; },
     },
     createBinary: async (path, buffer) => {
       check(!writes.has(path) && buffer instanceof ArrayBuffer, "覆盖文件或写入类型错误");
@@ -84,14 +85,71 @@ async function verify() {
   }
   const pdfCards = Array.from({ length: 18 }, (_, i) => ({ ...flash, id: "pdf-" + i, title: "第" + i + "题", front: ("多页中文内容 ".repeat(18)) + "{{答案}}" }));
   let textPixels = 0;
+  const pdfTexts = [];
+  const pdfBounds = [];
+  const pdfRects = [];
+  const pdfImages = [];
+  let nonWhitePages = 0;
   const originalFillText = CanvasRenderingContext2D.prototype.fillText;
-  CanvasRenderingContext2D.prototype.fillText = function (...args) { textPixels++; return originalFillText.apply(this, args); };
+  const originalFillRect = CanvasRenderingContext2D.prototype.fillRect;
+  const originalDrawImage = CanvasRenderingContext2D.prototype.drawImage;
+  const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+    textPixels++; pdfTexts.push(String(text));
+    const measured = this.measureText(String(text)).width;
+    pdfBounds.push({ text: String(text), x, y, width: measured, font: this.font });
+    return originalFillText.call(this, text, x, y, ...rest);
+  };
+  CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+    pdfRects.push({ color: this.fillStyle, x, y, w, h });
+    return originalFillRect.call(this, x, y, w, h);
+  };
+  CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+    pdfImages.push({ src: image?.src ?? "", args });
+    return originalDrawImage.call(this, image, ...args);
+  };
+  CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+    const data = originalGetImageData.apply(this, args);
+    for (let i = 0; i < data.data.length; i += 4) {
+      if (data.data[i] < 250 || data.data[i + 1] < 250 || data.data[i + 2] < 250 || data.data[i + 3] < 250) { nonWhitePages++; break; }
+    }
+    return data;
+  };
+  const readsBeforePdf = binaryReads;
   const pdfResult = await buildCardsPdf(plugin, pdfCards, { format: "pdf", title: "多页学习单", clozeMode: "blank" });
-  CanvasRenderingContext2D.prototype.fillText = originalFillText;
   const loaded = await PDFDocument.load(pdfResult.bytes);
   check(loaded.getPageCount() >= 2 && textPixels > 10, "PDF 未生成多页非空内容");
+  check(nonWhitePages === loaded.getPageCount(), "PDF 页面存在空白像素快照");
+  check(pdfTexts.filter(text => text === "多页学习单").length === 1, "PDF 首页标题重复绘制");
+  check(pdfTexts.filter(text => /^第 \d+ \/ \d+ 页$/.test(text)).length === loaded.getPageCount(), "PDF 页码缺失");
+  check(pdfBounds.filter(item => item.font === "600 17px sans-serif").every(item => item.text === "多页学习单" || item.text === "参考答案"), "跨页字体状态污染");
+  for (const item of pdfBounds) {
+    if (item.x === 595.28 / 2) continue;
+    check(item.x >= 36 - 0.01 && item.x + item.width <= 595.28 - 36 + 0.01, `PDF 文本越出版心 ${item.text} @ ${item.x}+${item.width}`);
+  }
+  const bodyStarts = pdfBounds.filter(item => item.x === 36 && item.font === "400 10px sans-serif").map(item => `${item.x},${item.y}`);
+  check(bodyStarts.length - new Set(bodyStarts).size <= loaded.getPageCount(), "PDF 正文行发生重叠");
   for (const item of loaded.getPages()) check(Math.abs(item.getWidth() - 595.28) < 1 && Math.abs(item.getHeight() - 841.89) < 1, "PDF 页面不是 A4");
-  summary.pdf = { pages: loaded.getPageCount(), textPixels };
+  const imageDrawsBeforeAnswer = pdfImages.length;
+  const readsBeforeAnswerPdf = binaryReads;
+  const pdfAnswers = await buildCardsPdf(plugin, [card, flash], { format: "pdf", title: "答案高亮", clozeMode: "answers" });
+  check(pdfAnswers.pageCount >= 1, "answers PDF 未生成");
+  const answerImages = pdfImages.slice(imageDrawsBeforeAnswer);
+  check(answerImages.length === 4, "PDF 图片首帧绘制数量错误");
+  check(new Set(answerImages.map(item => (item.src.match(/^data:image\/([^;]+)/)?.[1] ?? "").replace("jpg", "jpeg"))).size === 4, "PDF 未覆盖 PNG/JPG/GIF/WebP 图片");
+  check(pdfRects.some(item => item.color === "#fff2a8"), "answers PDF 缺少挖空浅黄高亮");
+  check(pdfRects.some(item => item.color === card.color && item.w === 4), "PDF 缺少卡片彩色竖条");
+  check(binaryReads - readsBeforeAnswerPdf === 2, `PDF 导出重复读取媒体 ${binaryReads - readsBeforeAnswerPdf}`);
+  const blankTextStart = pdfTexts.length;
+  const blankPdf = await buildCardsPdf(plugin, [card], { format: "pdf", title: "练习卷笔记", clozeMode: "blank" });
+  check(blankPdf.pageCount >= 1, "blank PDF 未生成");
+  const blankTexts = pdfTexts.slice(blankTextStart);
+  check(blankTexts.includes("笔记：") && blankTexts.some(text => text.includes("背空")) && !blankTexts.includes("笔记背空"), "blank PDF 错误隐藏非闪卡笔记");
+  CanvasRenderingContext2D.prototype.fillText = originalFillText;
+  CanvasRenderingContext2D.prototype.fillRect = originalFillRect;
+  CanvasRenderingContext2D.prototype.drawImage = originalDrawImage;
+  CanvasRenderingContext2D.prototype.getImageData = originalGetImageData;
+  summary.pdf = { pages: loaded.getPageCount(), textPixels, images: pdfImages.length, reads: binaryReads - readsBeforePdf };
   const first = await exportCardsToDocument(plugin, [card], { format: "docx", title: "同名测试" });
   const second = await exportCardsToDocument(plugin, [card], { format: "docx", title: "同名测试" });
   check(first.outPath !== second.outPath && /-2\.docx$/.test(second.outPath ?? ""), "同名文件未自动后缀");
@@ -99,12 +157,13 @@ async function verify() {
   let emptyRejected = false; try { await exportCardsToDocument(plugin, [], { format: "docx", title: "空集合" }); } catch (error) { emptyRejected = /请先选择/.test(String(error)); }
   check(emptyRejected, "空集合未拦截");
   check(writes.size === writesBeforeEmpty, "空集合发生写盘");
-  openCardExportModal(plugin, [card], { format: "docx", title: "弹窗测试" });
+  openCardExportModal(plugin, [card], { format: "pdf", title: "弹窗测试" });
   const modalButton = [...document.querySelectorAll("button")].find(item => item.textContent === "导出");
   check(modalButton, "弹窗缺少导出按钮");
   modalButton.click();
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await new Promise(resolve => setTimeout(resolve, 250));
   check(!document.querySelector(".ms-modal-bg"), "导出完成后弹窗未关闭");
+  check([...writes.keys()].some(path => /\.pdf$/.test(path)), "弹窗 PDF 导出未落盘");
   summary.write = { writes: writes.size, suffix: second.outPath };
   return summary;
 }

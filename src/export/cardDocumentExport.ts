@@ -83,7 +83,7 @@ function documentContent(plugin: MarginStudyPlugin, cards: readonly Card[], opti
     if (options.includeNotes !== false) {
       const flash = card.type === "flashcard";
       if (card.back) {
-        if (blank) answers.push(parseCloze(card.back).map(token => token.text).join(""));
+        if (blank && flash) answers.push(parseCloze(card.back).map(token => token.text).join(""));
         else blocks.push({ style: "body", runs: [{ text: flash ? "答案：" : "笔记：" }, ...runs(card.back)] });
       }
       const comments = [
@@ -177,10 +177,11 @@ function xml(value: string): string {
   return value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").replace(/[&<>'"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&apos;", '"': "&quot;" }[char]!));
 }
 function wordRun(run: Run): string {
-  return `<w:r><w:rPr>${run.emphasis ? "<w:b/><w:highlight w:val=\"yellow\"/>" : ""}</w:rPr><w:t xml:space="preserve">${xml(run.text)}</w:t></w:r>`;
+  const parts = run.text.split("\n");
+  return `<w:r><w:rPr>${run.emphasis ? "<w:b/><w:highlight w:val=\"yellow\"/>" : ""}</w:rPr>${parts.map((part, i) => `<w:t xml:space="preserve">${xml(part)}</w:t>${i < parts.length - 1 ? "<w:br/>" : ""}`).join("")}</w:r>`;
 }
 function wordParagraph(paragraph: Paragraph): string {
-  const props = paragraph.style === "title" ? "<w:pStyle w:val=\"Title\"/>" : paragraph.style === "card" ? "<w:pStyle w:val=\"Heading1\"/>" : paragraph.style === "meta" ? "<w:pStyle w:val=\"Heading2\"/>" : "";
+  const props = paragraph.style === "title" ? "<w:pStyle w:val=\"Title\"/>" : paragraph.style === "card" ? "<w:pStyle w:val=\"Heading1\"/>" : paragraph.style === "meta" ? "<w:pStyle w:val=\"Meta\"/>" : "";
   return `<w:p><w:pPr>${props}</w:pPr>${paragraph.runs.map(wordRun).join("")}</w:p>`;
 }
 const imageContentTypes: Record<string, string> = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
@@ -195,7 +196,7 @@ function drawing(id: number, media: Media): string {
   return `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${id}" name="Picture ${id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="image${id}.${ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId${id + 1}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 function ooxmlStyles(): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Helvetica Neue" w:hAnsi="Helvetica Neue" w:eastAsia="PingFang SC" w:cs="Microsoft YaHei"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr></w:style></w:styles>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Helvetica Neue" w:hAnsi="Helvetica Neue" w:eastAsia="PingFang SC" w:cs="Microsoft YaHei"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Meta"><w:name w:val="Meta"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr></w:style></w:styles>`;
 }
 function rels(media: readonly Media[]): string {
   const entries = [`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`];
@@ -235,21 +236,94 @@ async function loadBrowserImage(media: Media): Promise<HTMLImageElement> {
 function lines(ctx: CanvasRenderingContext2D, text: string, width: number): string[] {
   const result: string[] = []; for (const para of text.replace(/\r\n?/g, "\n").split("\n")) { let line = ""; for (const char of Array.from(para)) { if (line && ctx.measureText(line + char).width > width) { result.push(line); line = ""; } line += char; } result.push(line); } return result;
 }
+type PdfLineRun = Run;
+function pdfFont(size: number, bold: boolean): string { return `${bold ? "600" : "400"} ${size}px sans-serif`; }
+function measurePdfRuns(ctx: CanvasRenderingContext2D, runs: readonly PdfLineRun[], size: number, baseBold: boolean): number {
+  return runs.reduce((total, run) => {
+    ctx.font = pdfFont(size, baseBold || !!run.emphasis);
+    return total + ctx.measureText(run.text).width;
+  }, 0);
+}
+function wrapPdfRuns(ctx: CanvasRenderingContext2D, runs: readonly PdfLineRun[], width: number, size: number, baseBold: boolean): PdfLineRun[][] {
+  const result: PdfLineRun[][] = [];
+  let current: PdfLineRun[] = [];
+  const pushCurrent = () => { if (current.length || !result.length) result.push(current); current = []; };
+  for (const run of runs) {
+    let part = "";
+    for (const char of Array.from(run.text.replace(/\r\n?/g, "\n"))) {
+      if (char === "\n") { if (part) current.push({ text: part, emphasis: run.emphasis }); part = ""; pushCurrent(); continue; }
+      const candidate = [...current, { text: part + char, emphasis: run.emphasis }];
+      if (measurePdfRuns(ctx, candidate, size, baseBold) > width) {
+        if (part) current.push({ text: part, emphasis: run.emphasis });
+        if (current.length) pushCurrent();
+        part = char;
+      } else part += char;
+    }
+    if (part) current.push({ text: part, emphasis: run.emphasis });
+  }
+  if (current.length || !result.length) result.push(current);
+  return result;
+}
 export async function buildCardsPdf(plugin: MarginStudyPlugin, cards: readonly Card[], options: CardDocumentExportOptions): Promise<CardDocumentExportResult> {
-  const content = documentContent(plugin, cards, options); const pdf = await PDFDocument.create(); const media: Media[] = [];
-  for (const card of selectedCards(cards)) for (const source of options.includeImages === false ? [] : cardImages(card)) { const found = await readImage(plugin, source); if (found) media.push(found); }
+  const content = documentContent(plugin, cards, options); const pdf = await PDFDocument.create(); const media = new Map<string, Media | undefined>();
   const mediaSlots: Array<Media | undefined> = [];
-  for (const card of selectedCards(cards)) for (const source of options.includeImages === false ? [] : cardImages(card)) mediaSlots.push(await readImage(plugin, source));
+  for (const card of selectedCards(cards)) for (const source of options.includeImages === false ? [] : cardImages(card)) {
+    if (!media.has(source)) media.set(source, await readImage(plugin, source));
+    mediaSlots.push(media.get(source));
+  }
   const canvas = document.createElement("canvas"), scale = 2, width = 595.28, height = 841.89;
   canvas.width = Math.ceil(width * scale); canvas.height = Math.ceil(height * scale); const ctx = canvas.getContext("2d")!; ctx.scale(scale, scale);
-  let page = 0, y = 42; const pageHeight = height - 40; let imageCursor = 0;
-  const addPage = async () => { const image = await pdf.embedPng(await (await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), "image/png"))).arrayBuffer()); pdf.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height }); page++; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); ctx.fillStyle = "#17202a"; ctx.font = "600 17px sans-serif"; y = 42; };
-  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); ctx.fillStyle = "#17202a"; ctx.font = "600 17px sans-serif"; ctx.fillText(content.title, 36, y); y += 28;
-  const write = async (text: string, bold = false) => { ctx.font = `${bold ? "600" : "400"} ${bold ? 12 : 10}px sans-serif`; for (const line of lines(ctx, text, width - 72)) { if (y > pageHeight) await addPage(); ctx.fillStyle = bold ? "#20242a" : "#39434d"; ctx.fillText(line, 36, y); y += 16; } };
-  for (const block of content.blocks) { if ("source" in block) { const found = mediaSlots[imageCursor++]; if (!found) { await write(missingImage); continue; } try { const img = await loadBrowserImage(found); const factor = Math.min(1, (width - 72) / img.naturalWidth, 220 / img.naturalHeight); const w = img.naturalWidth * factor, h = img.naturalHeight * factor; if (y + h + 12 > pageHeight) await addPage(); ctx.drawImage(img, 36, y, w, h); y += h + 12; } catch { await write(missingImage); } } else await write(block.runs.map(item => item.text).join(""), block.style === "title" || block.style === "card"); }
-  if (y > 42) await addPage(); const bytes = await pdf.save(); return { bytes, filename: filename(content.title, "pdf"), cardCount: content.cardCount, pageCount: page, imageCount: media.length };
+  let y = 42; const pageHeight = height - 40; let imageCursor = 0; const pageSnapshots: ImageData[] = [];
+  const clearPage = () => { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); y = 42; };
+  const addPage = () => { pageSnapshots.push(ctx.getImageData(0, 0, canvas.width, canvas.height)); clearPage(); };
+  clearPage();
+  const writeParagraph = (paragraph: Paragraph) => {
+    const size = paragraph.style === "title" ? 17 : paragraph.style === "card" ? 12 : paragraph.style === "meta" ? 9 : 10;
+    const lineHeight = paragraph.style === "title" ? 25 : paragraph.style === "card" ? 20 : 16;
+    const baseBold = paragraph.style === "title" || paragraph.style === "card";
+    for (const line of wrapPdfRuns(ctx, paragraph.runs, width - 72, size, baseBold)) {
+      if (y + lineHeight > pageHeight) addPage();
+      let x = 36;
+      for (const run of line) {
+        const bold = baseBold || !!run.emphasis;
+        ctx.font = pdfFont(size, bold);
+        const measured = ctx.measureText(run.text).width;
+        if (paragraph.style === "body" && run.emphasis && run.text) { ctx.fillStyle = "#fff2a8"; ctx.fillRect(x, y - size + 2, measured, lineHeight - 4); }
+        ctx.fillStyle = paragraph.style === "title" || paragraph.style === "card" ? "#20242a" : "#39434d";
+        ctx.fillText(run.text, x, y);
+        x += measured;
+      }
+      if (paragraph.style === "card" && paragraph.color) {
+        ctx.fillStyle = /^#[0-9a-f]{3,8}$/i.test(paragraph.color) ? paragraph.color : "#7b8794";
+        ctx.fillRect(28, y - lineHeight + 4, 4, lineHeight - 2);
+      }
+      y += lineHeight;
+    }
+  };
+  const loadedImages = new Map<Media, HTMLImageElement | undefined>();
+  for (const block of content.blocks) {
+    if ("source" in block) {
+      const found = mediaSlots[imageCursor++];
+      if (!found) { writeParagraph({ style: "body", runs: [{ text: missingImage }] }); continue; }
+      try {
+        if (!loadedImages.has(found)) loadedImages.set(found, await loadBrowserImage(found));
+        const img = loadedImages.get(found);
+        if (!img) throw Error("图片解码失败");
+        const factor = Math.min(1, (width - 72) / img.naturalWidth, 220 / img.naturalHeight); const w = img.naturalWidth * factor, h = img.naturalHeight * factor;
+        if (y + h + 12 > pageHeight) addPage();
+        ctx.drawImage(img, 36, y, w, h); y += h + 12;
+      } catch { writeParagraph({ style: "body", runs: [{ text: missingImage }] }); }
+    } else writeParagraph(block);
+  }
+  if (y > 42 || !pageSnapshots.length) addPage();
+  const total = pageSnapshots.length;
+  for (const [index, snapshot] of pageSnapshots.entries()) {
+    ctx.putImageData(snapshot, 0, 0); ctx.font = pdfFont(9, false); ctx.fillStyle = "#68737d"; ctx.textAlign = "center"; ctx.fillText(`第 ${index + 1} / ${total} 页`, width / 2, height - 16); ctx.textAlign = "left";
+    const image = await pdf.embedPng(await (await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), "image/png"))).arrayBuffer());
+    pdf.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height });
+  }
+  const bytes = await pdf.save(); return { bytes, filename: filename(content.title, "pdf"), cardCount: content.cardCount, pageCount: total, imageCount: [...media.values()].filter(Boolean).length };
 }
-function safeName(name: string): string { return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "-").replace(/\.{2,}/g, "-").trim() || "学习卡片"; }
 async function uniquePath(plugin: MarginStudyPlugin, requested: string): Promise<string> {
   const exists = async (path: string) => plugin.app.vault.adapter?.exists ? await plugin.app.vault.adapter.exists(path) : !!plugin.app.vault.getAbstractFileByPath(path);
   if (!(await exists(requested))) return requested; const dot = requested.lastIndexOf("."), base = requested.slice(0, dot), ext = requested.slice(dot); for (let index = 2; ; index++) { const candidate = `${base}-${index}${ext}`; if (!(await exists(candidate))) return candidate; }
