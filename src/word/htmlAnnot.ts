@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖正文 HTML、调用期图片信任表、已保存批注和公共批注控制器。
+ * [INPUT]: 依赖正文 HTML、调用期图片信任表及库路径映射、已保存批注和公共批注控制器。
  * [OUTPUT]: HtmlReader 接口与 HtmlAnnotationController。发布标注右键菜单。字符锚点定位行内挖空和双击手柄。提供正文缩放后的叠层重排。
- * [POS]: Word 与通用文档共用的批注定位层。矩形与空套索共用区域摘录链路。
+ * [POS]: Word 与通用文档共用的批注定位层。矩形、套索、辅助块及文字选区按原图摘录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type MarginStudyPlugin from "../main";
@@ -9,8 +9,8 @@ import { Annotation, AnnotationType, DomRange, HandwritingPresetId, Stroke } fro
 import { uid } from "../utils/id";
 import { el } from "../utils/dom";
 import { todayStr } from "../srs";
-import { Notice } from "obsidian";
-import { sanitizeReaderHtml } from "../documents/content";
+import { Notice, TFile } from "obsidian";
+import { isRasterImageData, sanitizeReaderHtml } from "../documents/content";
 import { saveVoiceBlob } from "../audio/voice";
 import { PenController } from "../annot/pen";
 import { cloneStrokes } from "../annot/penGeometry";
@@ -37,6 +37,7 @@ interface HtmlRegionRect { left: number; top: number; right: number; bottom: num
 export class HtmlAnnotationController extends BaseAnnotationController {
   reader: HtmlReader;
 
+  private vaultImagePaths = new Map<string, string>();
   private originalHtml: string | null = null;
 
   // 桌面鼠标 / 触控笔手写：单实例
@@ -114,6 +115,7 @@ export class HtmlAnnotationController extends BaseAnnotationController {
   protected onReleaseDocument(): void {
     this.cancelRegionGesture();
     this.originalHtml = null;
+    this.vaultImagePaths.clear();
     this.referenceRanges.clear();
     if (this.referenceFrame !== null) cancelAnimationFrame(this.referenceFrame);
     this.referenceFrame = null;
@@ -131,17 +133,73 @@ export class HtmlAnnotationController extends BaseAnnotationController {
     await super.destroy();
   }
 
-  protected assistiveCandidates():import('../annot/baseController').AssistiveCandidate[] {
-    const text=super.assistiveCandidates(),images=[...this.getBodyEl().querySelectorAll<HTMLImageElement>('img')].filter(image=>!image.closest('.ms-ann,.ms-pen-overlay'));
-    return [...images.slice(0,36).flatMap((image,index)=>{
-      const box=image.getBoundingClientRect();if(!image.complete||!image.naturalWidth||box.width<3||box.height<3)return [];
-      return [{box,text:'',target:{kind:'html' as const,range:{start:0,end:0,imageIndex:index,imageSource:image.getAttribute('src')??''}},image:()=>{try{const canvas=document.createElement('canvas'),factor=Math.min(1,Math.sqrt(4_000_000/(image.naturalWidth*image.naturalHeight)));canvas.width=Math.max(1,Math.round(image.naturalWidth*factor));canvas.height=Math.max(1,Math.round(image.naturalHeight*factor));canvas.getContext('2d')!.drawImage(image,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/png');}catch{new Notice('图片无法读取，未创建摘录');return undefined;}}}];
-    }),...text].slice(0,200);
+  private documentImages(): HTMLImageElement[] {
+    return [...this.getBodyEl().querySelectorAll<HTMLImageElement>("img")]
+      .filter(img => !img.closest(".ms-ann,.ms-pen-overlay"));
   }
-  private regionSourceImage(ann:Annotation):HTMLImageElement|undefined {
-    if(ann.range?.imageIndex===undefined)return undefined;
-    const images=[...this.getBodyEl().querySelectorAll<HTMLImageElement>('img')].filter(image=>!image.closest('.ms-ann,.ms-pen-overlay')),image=images[ann.range.imageIndex];
-    return image&&image.getAttribute('src')===ann.range.imageSource?image:undefined;
+
+  private resolveExcerptImageSync(img: HTMLImageElement): string | undefined {
+    const src = img.getAttribute("src") ?? "";
+    if (!src) return undefined;
+    if (isRasterImageData(src)) return src;
+    const path = this.vaultImagePaths.get(src);
+    if (path) return path;
+    // Only legacy images without a vault entry need a canvas.
+    try {
+      const canvas = document.createElement("canvas");
+      const factor = Math.min(1, Math.sqrt(4_000_000 / (img.naturalWidth * img.naturalHeight)));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * factor));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * factor));
+      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png");
+    } catch {
+      new Notice("图片无法读取，未创建图片摘录");
+      return undefined;
+    }
+  }
+
+  private async resolveExcerptImageAsync(img: HTMLImageElement): Promise<string | undefined> {
+    const src = img.getAttribute("src") ?? "";
+    const path = this.vaultImagePaths.get(src);
+    const limit = 16 * 1024 * 1024;
+    if (path) {
+      const vault = this.plugin.app.vault;
+      if (!/\.gif$/i.test(path) || !vault.readBinary) return path;
+      try {
+        const file = vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile) || file.stat.size > limit) return path;
+        const bytes = await vault.readBinary(file);
+        if (!bytes.byteLength || bytes.byteLength > limit) return path;
+        return await readImageData(new Blob([bytes], { type: "image/gif" }));
+      } catch { return path; }
+    }
+    if (/^blob:/i.test(src)) {
+      try {
+        const blob = await (await fetch(src)).blob();
+        if (/^image\/(?:png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) return await readImageData(blob);
+      } catch { /* A revoked object URL may still have decoded pixels. */ }
+    }
+    // Preserve the existing HTML rectangle format for embedded PNGs only (FB17-04).
+    if (/\.html?$/i.test(this.docPath ?? "") && /^data:image\/png;/i.test(src) && isRasterImageData(src)) {
+      return imageToDataUrl(img) ?? src;
+    }
+    return this.resolveExcerptImageSync(img);
+  }
+
+  protected assistiveCandidates(): import("../annot/baseController").AssistiveCandidate[] {
+    const images = this.documentImages().slice(0, 36).flatMap((img, imageIndex) => {
+      const box = img.getBoundingClientRect();
+      if (!img.complete || !img.naturalWidth || box.width < 3 || box.height < 3) return [];
+      const range = { start: 0, end: 0, imageIndex, imageSource: img.getAttribute("src") ?? "" };
+      return [{ box, text: "", target: { kind: "html" as const, range }, image: () => this.resolveExcerptImageSync(img) }];
+    });
+    return [...images, ...super.assistiveCandidates()].slice(0, 200);
+  }
+
+  private regionSourceImage(ann: Annotation): HTMLImageElement | undefined {
+    if (ann.range?.imageIndex === undefined) return undefined;
+    const img = this.documentImages()[ann.range.imageIndex];
+    return img && img.getAttribute("src") === ann.range.imageSource ? img : undefined;
   }
   private layoutImageRegion(ann:Annotation,element:HTMLElement):void {
     const image=this.regionSourceImage(ann);element.hidden=!image;if(!image){this.unresolved.add(ann.id);return;}
@@ -333,6 +391,17 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       color,
       createdAt: todayStr(),
     };
+    const selection = this.getBodyEl().ownerDocument.getSelection();
+    if (selection?.rangeCount && !selection.isCollapsed) {
+      const range = selection.getRangeAt(0);
+      const current = this.resolveSelection(range);
+      if (current?.kind === "html" && current.range.start === target.range.start && current.range.end === target.range.end) {
+        const images = this.documentImages().filter(img => range.intersectsNode(img))
+          .map(img => this.resolveExcerptImageSync(img)).filter((src): src is string => !!src);
+        if (images.length) ann.image = images[0];
+        if (images.length > 1) ann.images = images.slice(1);
+      }
+    }
     if (type === "note") ann.noteText = "";
     this.pushAnnotation(ann, options);
     if (options?.showPopup !== false) this.showExcerptMenu(ann);
@@ -598,10 +667,13 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       const resolved = this.resolveSelection(selection);
       if (resolved?.kind === "html") range = resolved.range;
     }
-    const image = inkImage ?? await this.captureImageInRect(selRect);
+    const captured = inkImage ? undefined : await this.captureImageInRect(selRect);
+    if (!clipped && captured) {
+      range = { start: 0, end: 0, imageIndex: captured.imageIndex, imageSource: captured.imageSource };
+    }
     if (revision !== this.documentRevision || regionSession !== this.regionSession || docPath !== this.docPath || !body.isConnected) return;
 
-    this.commitRegion({ kind: "html", range }, image, clipped?.text ?? "");
+    this.commitRegion({ kind: "html", range }, inkImage ?? captured?.image, clipped?.text ?? "");
   }
 
   private extractSelectionInRect(body: HTMLElement, selRect: HtmlRegionRect, autoExpandLine: boolean): {
@@ -671,11 +743,10 @@ export class HtmlAnnotationController extends BaseAnnotationController {
       text: parts.join("").trim() };
   }
 
-  private async captureImageInRect(rect: HtmlRegionRect): Promise<string | undefined> {
+  private async captureImageInRect(rect: HtmlRegionRect): Promise<{ image: string; imageIndex: number; imageSource: string } | undefined> {
     const body = this.getBodyEl();
-    const images = Array.from(body.querySelectorAll<HTMLImageElement>("img"));
     const bodyR = body.getBoundingClientRect();
-    for (const img of images) {
+    for (const [imageIndex, img] of this.documentImages().entries()) {
       const r = img.getBoundingClientRect();
       const relLeft = r.left - bodyR.left;
       const relTop = r.top - bodyR.top;
@@ -687,7 +758,9 @@ export class HtmlAnnotationController extends BaseAnnotationController {
         relBottom > rect.top &&
         relTop < rect.bottom
       ) {
-        return imageToDataUrl(img);
+        const imageSource = img.getAttribute("src") ?? "";
+        const image = await this.resolveExcerptImageAsync(img);
+        if (image) return { image, imageIndex, imageSource };
       }
     }
     return undefined;
@@ -997,7 +1070,8 @@ export class HtmlAnnotationController extends BaseAnnotationController {
   }
 
   /** 净化正文，恢复本次文档加载验证过的图片，再渲染批注。 */
-  setHtml(html: string, trustedImages?: ReadonlyMap<string, string>): void {
+  setHtml(html: string, trustedImages?: ReadonlyMap<string, string>, vaultImagePaths?: ReadonlyMap<string, string>): void {
+    this.vaultImagePaths = new Map(vaultImagePaths);
     const container = document.createElement("template");
     const fragment = sanitizeReaderHtml(html, trustedImages);
     if (trustedImages) {
@@ -1096,6 +1170,15 @@ function rectOfNode(node: Node): DOMRect | null {
   } catch {
     return null;
   }
+}
+
+function readImageData(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 function imageToDataUrl(img: HTMLImageElement): string | undefined {

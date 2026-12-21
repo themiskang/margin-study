@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 通过 Obsidian 和 Markdown 渲染复习卡片。从 cards/cardImages 读取展示图。
  * [OUTPUT]: 提供题面渲染、原文跳转和朗读。兼容导出 cardImages 和 commentImage。
- * [POS]: 连接复习数据与宿主界面。
+ * [POS]: 连接复习数据与宿主界面，解析桌面和移动端图片地址。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cardImages, commentImage } from "../cards/cardImages";
@@ -26,7 +26,7 @@ export function collapsibleCardComment(card: Card, image: string): NonNullable<C
 }
 
 export function imageUrl(plugin: MarginStudyPlugin, path: string): string {
-  if (/^(data:|blob:|https?:|app:)/i.test(path)) return path;
+  if (/^(data:|blob:|https?:|app:|capacitor:)/i.test(path)) return path;
   const file = plugin.app.vault.getAbstractFileByPath(path);
   return file instanceof TFile ? plugin.app.vault.getResourcePath(file) : path.startsWith("_marginstudy-media/") ? plugin.app.vault.adapter.getResourcePath(path) : path;
 }

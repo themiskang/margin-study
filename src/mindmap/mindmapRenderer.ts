@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖脑图数据、显示偏好、分支与连线几何、摘录落点、卡片挖空与图片遮盖和手写控制器。studyControls 提供删除确认。
  * [OUTPUT]: 绘制共享主干和摘录父节点旗帜。提供节点菜单与浮条、事务化分支编辑、避让排列和节点选择器。
- * [POS]: 按鼠标模式分派画布手势。联动定位按画布坐标居中。编辑视图显示挖空原文和图片遮盖位置。回忆与复习沿用揭晓行为。图片加载后按实测坐标重画连线。
+ * [POS]: 按鼠标模式分派画布手势。联动定位按画布坐标居中。编辑视图显示挖空原文和图片遮盖位置。回忆与复习沿用揭晓行为。卡片图片和 Markdown 内联图片加载后按实测坐标重画连线。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { applyCardTypography } from "../cards/typography";
@@ -4588,7 +4588,16 @@ export class MindmapRenderer {
       } else if (this.reviewMode && this.currentCanvas()?.emphasisCloze && !this.revealedIds.has(node.id)) {
         maskEmphasis(target, () => { this.revealNode(node.id); this.render(); }, true);
       }
-      const div=target.closest<HTMLElement>(".ms-node");if(div)this.updateCardRemaining(div,node.id,!!div.querySelector('[aria-label="揭晓整卡内容"]'));
+      const div = target.closest<HTMLElement>(".ms-node");
+      if (!div) return;
+      for (const img of target.querySelectorAll<HTMLImageElement>("img")) {
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = NODE_IMAGE_MAX_HEIGHT + "px";
+        img.style.height = "auto";
+        if (img.complete && img.naturalWidth) this.queueImageLayout(node.id, div);
+        else img.addEventListener("load", () => this.queueImageLayout(node.id, div), { once: true });
+      }
+      this.updateCardRemaining(div, node.id, !!div.querySelector('[aria-label="揭晓整卡内容"]'));
     });
   }
   private detachSelectedReference(): void {

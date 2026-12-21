@@ -1,15 +1,42 @@
 /**
- * [INPUT]: 依赖 Obsidian Markdown 渲染器与卡片文本。
- * [OUTPUT]: 提供 Markdown 渲染、填空解析与选区编辑。
+ * [INPUT]: 依赖 Obsidian Markdown 渲染器、库内图片索引与卡片文本。
+ * [OUTPUT]: 按容器管理渲染组件并补齐本地图片嵌入。提供 Markdown 渲染、填空解析与选区编辑。
  * [POS]: 卡片编辑、复习与导出共用填空语法。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { MarkdownRenderer, Component, App } from "obsidian";
+import { MarkdownRenderer, Component, App, TFile } from "obsidian";
+
+const markdownComponents = new WeakMap<HTMLElement, Component>();
+const localImageExtension = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+
+function fillImageEmbeds(app: App, el: HTMLElement, sourcePath: string): void {
+  for (const embed of el.querySelectorAll<HTMLElement>("span.internal-embed")) {
+    if (embed.querySelector("img")) continue;
+    const link = embed.getAttribute("src")?.trim();
+    if (!link || !localImageExtension.test(link) || /[:\\\x00-\x1f]|^\/\/|(?:^|\/)\.\.(?:\/|$)/.test(link)) continue;
+    const file = app.metadataCache?.getFirstLinkpathDest(link, sourcePath) ?? app.vault.getAbstractFileByPath(link);
+    if (!(file instanceof TFile) || !localImageExtension.test(file.path)) continue;
+    const img = el.ownerDocument.createElement("img");
+    img.alt = embed.getAttribute("alt") ?? file.name;
+    for (const key of ["width", "height"]) {
+      const value = embed.getAttribute(key);
+      if (value && /^\d+$/.test(value)) img.setAttribute(key, value);
+    }
+    img.src = app.vault.getResourcePath(file);
+    embed.replaceChildren(img);
+  }
+}
 
 /** 用 Obsidian 原生渲染器把 Markdown 渲染进 el（支持标题/列表/加粗/代码/公式） */
 export async function renderMarkdown(app: App, md: string, el: HTMLElement, sourcePath = ""): Promise<void> {
+  markdownComponents.get(el)?.unload?.();
   el.empty();
-  await MarkdownRenderer.render(app, md ?? "", el, sourcePath, new Component());
+  const component = new Component();
+  markdownComponents.set(el, component);
+  if (typeof component.load === "function") component.load();
+  await MarkdownRenderer.render(app, md ?? "", el, sourcePath, component);
+  if (markdownComponents.get(el) !== component) return;
+  fillImageEmbeds(app, el, sourcePath);
   // 让内部链接等在新窗口打开，避免跳走
   el.querySelectorAll("a.internal-link").forEach((a) => {
     (a as HTMLElement).setAttribute("target", "_blank");
