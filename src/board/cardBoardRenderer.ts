@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Store、看板分组、卡片编辑及 Markdown 渲染。
- * [OUTPUT]: 提供卡片看板、选择、拖放和批量操作。
+ * [OUTPUT]: 提供卡片看板、选择、拖放和批量操作。看板提供新建、复习、批量入组与选卡导出。
  * [POS]: 同步挂载看板首批卡片，按帧追加其余卡片。行内批注与局部节点物化共用一个 Store 撤销事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,12 +10,14 @@ import type MarginStudyPlugin from "../main";
 import type { Card } from "../types";
 import { clear, el } from "../utils/dom";
 import { createModal, openTextModal } from "../utils/modal";
-import { cardInlineNote, jumpToCardSource, openDetail } from "../cards/cardView";
+import { cardInlineNote, jumpToCardSource, openDetail, openNewCard, startReview } from "../cards/cardView";
 import { imageUrl, cardImages } from "../review/content";
 import { getOutline } from "../pdf/outline";
 import { revealAt } from "../study/reveal";
 import { CARD_COLORS } from "../model/cardColors";
 import { bindInlineCardLinks } from "../study/cardLink";
+import { openCardExportModal } from "../export/cardDocumentExport";
+import { cardExportFormats, enrollCardsForReview } from "../review/decks";
 import { BOARD_DRAG_TYPE, BOARD_GROUPINGS, boardGroupValues, boardMatchesQuery, cardsFromBoardSource, copyBoardCards, groupBoardCards, materializeBoardCards, referenceBoardCards, resolveBoardCard,
   type BoardBucket, type BoardContext, type BoardGrouping, type BoardSource } from "./boardModel";
 
@@ -79,6 +81,7 @@ export class CardBoardRenderer {
   destroy(): void { this.dispose(); }
 
   private build(): void {
+    const { store } = this.plugin;
     this.root = el("section", { class: "ms-card-board" + (this.options.nativeChrome ? " is-native" : ""), "aria-label": "卡片分组看板" });
     const controls = el("div", { class: "ms-board-controls" });
     this.sourceSelect = el("select", { class: "ms-select", "aria-label": "卡片来源" });
@@ -119,18 +122,30 @@ export class CardBoardRenderer {
     } else controls.append(this.sourceSelect, first.row, second.row, this.search, searchGroups);
     this.filters = el("div", { class: "ms-board-filter-panel" });
     const tools = el("div", { class: "ms-board-selection-tools" });
-    const multi = this.button("多选", "多选看板卡片", () => { this.multiSelect = !this.multiSelect; if (!this.multiSelect) this.selected.clear(); this.updateSelection(); });
+    const toggleSelection = () => {
+      this.multiSelect = !this.multiSelect;
+      if (!this.multiSelect) this.selected.clear();
+      this.updateSelection();
+    };
+    const multi = this.button("多选", "多选看板卡片", toggleSelection);
     multi.dataset.action = "board-multiselect"; multi.setAttribute("aria-pressed", "false");
     this.counter = el("span", { class: "ms-muted", role: "status", "aria-live": "polite" });
+    const create = this.button(this.options.nativeChrome ? "新建" : "新建卡片", "新建卡片", () => {
+      const source = this.source();
+      const path = source.kind === "document" ? source.id : this.plugin.activeReader?.getFilePath() ?? "";
+      openNewCard(this.plugin, path, () => this.changed());
+    });
+    const review = this.button("复习", "复习卡片", () => this.reviewSelection());
+    if (!this.options.nativeChrome) tools.append(create, review);
     tools.append(multi, this.button("全选筛选结果", "全选筛选结果", () => { this.multiSelect = true; this.selected = new Set(this.visibleCards.map((card) => card.id)); this.updateSelection(); }),
       this.button("清除选择", "清除看板选择", () => { this.selected.clear(); this.updateSelection(); }), this.counter);
     this.body = el("div", { class: "ms-board-body" });
     this.footer = el("div", { class: "ms-board-actions", role: "toolbar", "aria-label": "看板批量操作" });
     const action = (id: string, text: string, run: () => void) => { const button = this.button(text, text, run); button.dataset.action = id; return button; };
     this.footer.append(action("color", "颜色", () => this.colors()), action("tags", "标签", () => this.tags()),
-      action("merge", "合并", () => this.mutate("看板批量合并", () => { const ids = materializeBoardCards(this.plugin.store, this.selectionIds()); if (ids.length < 2) return; const keep = this.plugin.store.mergeCards(ids[0], ids.slice(1)); this.selected = new Set(keep ? [keep.id] : []); })),
+      action("merge", "合并", () => this.mutate("看板批量合并", () => { const ids = materializeBoardCards(store, this.selectionIds()); if (ids.length < 2) return; const keep = store.mergeCards(ids[0], ids.slice(1)); this.selected = new Set(keep ? [keep.id] : []); })),
       action("delete", "删除", () => this.mutate("看板批量删除", () => {
-        const store = this.plugin.store, ids = materializeBoardCards(store, this.selectionIds());
+        const ids = materializeBoardCards(store, this.selectionIds());
         const nodes = store.nodes.filter((node) => node.cardId && ids.includes(node.cardId)); const removed = new Set(nodes.map((node) => node.id));
         for (const node of store.nodes) if (node.parentId && removed.has(node.parentId) && !removed.has(node.id)) {
           let parentId = store.getNode(node.parentId)?.parentId ?? null; const visited = new Set<string>();
@@ -142,16 +157,23 @@ export class CardBoardRenderer {
       action("reference-map", "引用到脑图", () => {
         const ids = this.selectionIds(); if (!ids.length) return;
         let count = 0;
-        const created = this.mutate("从看板引用卡片到脑图", () => { count = referenceBoardCards(this.plugin.store, ids).length; });
+        const created = this.mutate("从看板引用卡片到脑图", () => { count = referenceBoardCards(store, ids).length; });
         if (created && count) new Notice(`已将 ${count} 张卡片作为引用加入当前脑图`);
       }),
       action("create-map", "生成脑图", () => this.createMindmap()),
-      action("undo", "撤销", () => { this.plugin.store.undoLibraryChange(); this.changed(); }));
+      action("enroll-review", "加入复习", () => this.reviewSelection(true)),
+      action("start-review", "开始复习", () => this.reviewSelection()),
+      ...cardExportFormats.map(([format, text]) => action("export-" + format, text, () =>
+        openCardExportModal(this.plugin, this.visibleCards.filter(card => this.selected.has(card.id)), { format, title: "摘录卡片" }))),
+      action("undo", "撤销", () => { store.undoLibraryChange(); this.changed(); }));
     this.root.append(controls, this.filters, tools, this.body, this.footer);
     if (this.options.nativeChrome) {
       const nativeFooter = el("div", { class: "ms-board-native-footer" });
-      nativeFooter.append(this.button("Select", "选择看板卡片", () => { this.multiSelect = !this.multiSelect; if (!this.multiSelect) this.selected.clear(); this.updateSelection(); }),
-        this.button("Edit", "编辑选中卡片", () => { const id = this.selectionIds()[0]; if (id) this.editCard(id); else new Notice("先选择一张卡片"); }),
+      const edit = this.button("Edit", "编辑选中卡片", () => { const id = this.selectionIds()[0]; if (id) this.editCard(id); else new Notice("先选择一张卡片"); });
+      create.style.marginLeft = "0";
+      edit.style.marginLeft = "auto";
+      nativeFooter.append(this.button("Select", "选择看板卡片", toggleSelection),
+        create, review, edit,
         this.button("•••", "看板操作", () => { this.multiSelect = !this.multiSelect; this.updateSelection(); }));
       this.root.append(nativeFooter);
     }
@@ -159,9 +181,10 @@ export class CardBoardRenderer {
   }
 
   private source(): BoardSource {
+    const { store } = this.plugin;
     const value = this.sourceValue;
-    if (value === "current") return this.plugin.store.activeStudySetId ? { kind: "studyset", id: this.plugin.store.activeStudySetId } : { kind: "all" };
-    if (value === "canvas") return this.plugin.store.activeCanvasId ? { kind: "canvas", id: this.plugin.store.activeCanvasId } : { kind: "all" };
+    if (value === "current") return store.activeStudySetId ? { kind: "studyset", id: store.activeStudySetId } : { kind: "all" };
+    if (value === "canvas") return store.activeCanvasId ? { kind: "canvas", id: store.activeCanvasId } : { kind: "all" };
     if (value.startsWith("study:")) return { kind: "studyset", id: value.slice(6) };
     if (value.startsWith("map:")) return { kind: "canvas", id: value.slice(4) };
     if (value.startsWith("doc:")) return { kind: "document", id: value.slice(4) };
@@ -179,19 +202,20 @@ export class CardBoardRenderer {
   }
 
   private renderBoard(revealId?: string): boolean {
+    const { store } = this.plugin;
     if (!this.root) return false;
     window.clearTimeout(this.searchTimer);
     this.cancelCardBatches();
     const token = this.renderToken;
     this.markdown?.unload(); this.markdown = new Component(); this.markdown.load();
     this.drawSources();
-    const scope = `${this.sourceValue}:${this.plugin.store.activeCanvasId ?? ""}`;
+    const scope = `${this.sourceValue}:${store.activeCanvasId ?? ""}`;
     if (scope !== this.renderedScope) { this.revealedIds.clear(); this.renderedScope = scope; }
     this.drawGrouping(this.firstSelect, this.first); this.drawGrouping(this.secondSelect, this.second);
-    const sourceCards = cardsFromBoardSource(this.plugin.store, this.source());
-    const matches = sourceCards.filter((card) => boardMatchesQuery(this.plugin.store, card, this.search.value));
+    const sourceCards = cardsFromBoardSource(store, this.source());
+    const matches = sourceCards.filter((card) => boardMatchesQuery(store, card, this.search.value));
     this.requestCurrentOutline(); this.drawFilters(matches);
-    const groups = groupBoardCards(this.plugin.store, matches, this.first, this.second, this.context, { first: this.firstFilter, second: this.secondFilter });
+    const groups = groupBoardCards(store, matches, this.first, this.second, this.context, { first: this.firstFilter, second: this.secondFilter });
     this.visibleCards = [...new Map(groups.flatMap((group) => group.cards).map((card) => [card.id, card])).values()];
     const visible = new Set(this.visibleCards.map((card) => card.id)); this.selected = new Set([...this.selected].filter((id) => visible.has(id)));
     const body = document.createDocumentFragment();
@@ -239,11 +263,12 @@ export class CardBoardRenderer {
   }
 
   private drawSources(): void {
+    const { store } = this.plugin;
     const values: [string, string][] = [["current", "当前学习集"], ["canvas", "当前脑图"], ["all", "全部卡片"]];
-    for (const set of this.plugin.store.studySets) values.push([`study:${set.id}`, `学习集 · ${set.name}`]);
-    for (const map of this.plugin.store.canvases) values.push([`map:${map.id}`, `脑图 · ${map.name}`]);
-    const paths = new Set([...this.plugin.store.cards.flatMap((card) => [card.docPath, ...(card.sources ?? []).map((source) => source.docPath)]), ...this.plugin.store.nodes.map((node) => node.docPath ?? "")].filter(Boolean));
-    for (const doc of this.plugin.store.documents) paths.add(doc.path);
+    for (const set of store.studySets) values.push([`study:${set.id}`, `学习集 · ${set.name}`]);
+    for (const map of store.canvases) values.push([`map:${map.id}`, `脑图 · ${map.name}`]);
+    const paths = new Set([...store.cards.flatMap((card) => [card.docPath, ...(card.sources ?? []).map((source) => source.docPath)]), ...store.nodes.map((node) => node.docPath ?? "")].filter(Boolean));
+    for (const doc of store.documents) paths.add(doc.path);
     for (const path of paths) values.push([`doc:${path}`, `文档 · ${path.split("/").pop()}`]);
     const signature = JSON.stringify(values);
     if (signature === this.sourcesSignature) return;
@@ -301,6 +326,7 @@ export class CardBoardRenderer {
   }
 
   private renderCard(card: Card): HTMLElement {
+    const { store } = this.plugin;
     const item = el("article", { class: "ms-board-card", tabindex: "0", "data-card-id": card.id, role: "group", "aria-label": card.title || card.front || "空白卡片" });
     this.applyCardSelection(item);
     if (card.color) item.style.setProperty("--ms-board-card-color", card.color);
@@ -309,15 +335,15 @@ export class CardBoardRenderer {
     header.append(this.button("•••", "编辑卡片", () => this.editCard(card.id))); item.append(header);
     const masked = card.occluded && !this.revealedIds.has(card.id);
     const renderText = (body: HTMLElement, value: string) => {
-      applyCardTypography(body, this.plugin.store.settings, card, body.classList.contains("ms-board-card-title"));
+      applyCardTypography(body, store.settings, card, body.classList.contains("ms-board-card-title"));
       bindInlineCardLinks(this.plugin, body);
       const path = card.docPath || card.sources?.find(source => source.docPath)?.docPath || "";
       void MarkdownRenderer.render(this.plugin.app, value, body, path, this.markdown!)
         .catch(() => { body.textContent = value; });
     };
     if (masked) item.append(this.button("••• 揭晓", "揭晓整卡内容", () => {
-      const id = this.plugin.store.activeCanvasId;
-      const canvas = id ? this.plugin.store.getCanvas(id) : undefined;
+      const id = store.activeCanvasId;
+      const canvas = id ? store.getCanvas(id) : undefined;
       revealAt(this.revealedIds, card.id, !!canvas?.singlePeek); this.render();
     }));
     else {
@@ -327,7 +353,7 @@ export class CardBoardRenderer {
         item.append(body);
         renderText(body, value);
       };
-      const linkedNodes = this.plugin.store.getNodesByCard(card.id);
+      const linkedNodes = store.getNodesByCard(card.id);
       const skipDuplicateTocExcerpt = linkedNodes.length > 0 && linkedNodes.every((node) => node.kind === "toc") && !!card.title?.trim() && card.front?.trim() === card.title.trim();
       text(card.title, "ms-board-card-title");
       if (!skipDuplicateTocExcerpt) text(card.front, "ms-board-card-excerpt");
@@ -336,7 +362,7 @@ export class CardBoardRenderer {
     }
     const metadata = el("div", { class: "ms-board-card-metadata" });
     if (!masked) for (const tag of card.tags) metadata.append(el("span", { class: "ms-tag", text: tag }));
-    for (const deck of this.plugin.store.cardReviewDecks(card.id)) metadata.append(el("span", { class: "ms-ol-review-badge", text: deck.name, "data-deck-id": deck.id }));
+    for (const deck of store.cardReviewDecks(card.id)) metadata.append(el("span", { class: "ms-ol-review-badge", text: deck.name, "data-deck-id": deck.id }));
     if (card.mergedCards?.length) metadata.append(el("span", { class: "ms-muted", text: `合并 ${card.mergedCards.length}` }));
     if (metadata.childElementCount) item.append(metadata);
     if (!masked) item.append(cardInlineNote(card.back ?? "", (preview, back) => {
@@ -344,7 +370,6 @@ export class CardBoardRenderer {
       preview.style.marginTop = "0";
       renderText(preview, back);
     }, back => {
-      const { store } = this.plugin;
       store.libraryTransaction("编辑卡片批注", () => {
         const live = resolveBoardCard(store, card.id);
         if (!live || live.hidden || live.groupId || live.occluded && !this.revealedIds.has(card.id)) throw new Error("卡片已不可编辑");
@@ -390,13 +415,34 @@ export class CardBoardRenderer {
     this.root.querySelectorAll<HTMLElement>(".ms-board-card").forEach((element) => this.applyCardSelection(element));
     const multi = this.root.querySelector<HTMLElement>('[data-action="board-multiselect"]')!;
     multi.setAttribute("aria-pressed", String(this.multiSelect)); multi.classList.toggle("is-active", this.multiSelect);
+    this.root.querySelector('[aria-label="选择看板卡片"]')?.setAttribute("aria-pressed", String(this.multiSelect));
+    this.footer.style.flexWrap = this.multiSelect ? "wrap" : "";
+    this.footer.style.maxHeight = this.multiSelect ? "40%" : "";
     this.root.dataset.selectionMode = this.multiSelect ? "multiple" : "single";
     this.root.classList.toggle("is-multi-select", this.multiSelect);
     this.counter.textContent = `${this.visibleCards.length} 张卡片 · 已选 ${this.selected.size}`;
     for (const action of this.footer.querySelectorAll<HTMLButtonElement>("button")) action.disabled = action.dataset.action === "undo" ? false : action.dataset.action === "merge" ? this.selected.size < 2 : !this.selected.size;
   }
 
-  private selectionIds(): string[] { return [...this.selected].filter((id) => resolveBoardCard(this.plugin.store, id) && this.visibleCards.some((card) => card.id === id)); }
+  private selectionIds(): string[] {
+    const visible = new Set(this.visibleCards.map(card => card.id));
+    return [...this.selected].filter(id => visible.has(id) && resolveBoardCard(this.plugin.store, id));
+  }
+
+  private reviewSelection(enroll = false): void {
+    const ids = this.selected.size || enroll ? this.selectionIds() : this.visibleCards.map(card => card.id);
+    try {
+      const cardIds = ids.length ? materializeBoardCards(this.plugin.store, ids) : [];
+      if (!cardIds.length) { new Notice("当前没有可复习的卡片"); return; }
+      if (cardIds.some((id, index) => id !== ids[index])) {
+        if (this.selected.size) this.selected = new Set(cardIds);
+        this.changed();
+      }
+      if (enroll) enrollCardsForReview(this.plugin, cardIds, () => this.changed());
+      else void startReview(this.plugin, { cardIds });
+    } catch (error) { new Notice("无法复习卡片：" + String(error)); }
+  }
+
   private editCard(id: string): void {
     try { const [materialized] = materializeBoardCards(this.plugin.store, [id]); const card = this.plugin.store.getCard(materialized); if (card) { this.selected = new Set([materialized]); this.render(); openDetail(this.plugin, card, () => this.changed()); } }
     catch (error) { new Notice("无法编辑卡片：" + String(error)); }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 阅读器、文档标注、卡片操作、笔迹颜色和脑图落位计算。
- * [OUTPUT]: 文档导航面板、原文定位与卡片操作入口。
+ * [OUTPUT]: 文档导航面板、原文定位与卡片操作入口。当前笔记本的卡片支持新建、复习和导出。
  * [POS]: 工作区的目录、缩略图、标注和卡片导航入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -26,6 +26,9 @@ import { annotationNotebook, documentNotebookState, notebookMeta } from "../anno
 import { annotationTextRuns, renderTextRuns } from "../annot/textRuns";
 import { imageUrl } from "../review/content";
 import { appendPageReferencesInReader, PageCollectionDocument, type PageCollectionReader } from "../documents/pageCollection";
+import { openCardExportModal } from "../export/cardDocumentExport";
+import { openNewCard, startReview } from "../cards/cardView";
+import { cardAction, cardExportFormats, enrollCardsForReview } from "../review/decks";
 
 export type DocumentNavigationTab = "contents" | "thumbnails" | "bookmarks" | "annotations" | "cards";
 export const documentNavigationTabs: { id: DocumentNavigationTab; label: string; icon: string }[] = [
@@ -178,11 +181,24 @@ export class DocumentNavigation {
           row.addEventListener("click", () => { this.reader.flashAnnotation(ann.id); this.markSelected(row); }); previews.append(row);
         }
       } else if (selected === "cards") {
+        const actions = el("div", { class: "ms-document-card-actions", role: "toolbar", "aria-label": "卡片快捷操作",
+          style: "display:flex;flex-wrap:wrap;gap:4px;padding:6px" });
+        const visible: Card[] = [];
+        const addAction = (label: string, run: () => void, disabled = false) => {
+          const button = cardAction(label, run);
+          button.setAttribute("aria-label", label);
+          button.style.padding = "3px 6px";
+          button.disabled = disabled;
+          actions.append(button);
+        };
+        const refresh = () => { void this.refresh(); };
+        this.list.append(actions);
         for (const card of cards) {
           const source = this.source(card, path)!;
           const annotation = source.anchorAnnId ? annotations.find(ann => ann.id === source.anchorAnnId) : undefined;
           if (annotation && annotationNotebook(annotation) !== notebook) continue;
           if (!annotation && (source.documentNotebookId??"default")!==notebook) continue;
+          if (!card.groupId) visible.push(card);
           const row = el("button", { class: "ms-document-source-card", "data-card-id": card.id, "aria-label": card.title || card.front || "空卡片" });
           const body = el("div", { class: "ms-document-source-card-body markdown-rendered" }); row.append(body);
           void MarkdownRenderer.render(this.plugin.app, card.front || card.title || "", body, path, this.markdownOwner)
@@ -193,7 +209,6 @@ export class DocumentNavigation {
             else if (source.page && this.reader.gotoSourcePage) this.reader.gotoSourcePage(source.page);
             else if (source.page) this.reader.gotoPage?.(source.page);
           };
-          const refresh = () => { void this.refresh(); };
           const remove = () => confirmCardDeletion(this.plugin.store, card.id, refresh);
           row.addEventListener("click", () => {
             revealSource();
@@ -207,6 +222,10 @@ export class DocumentNavigation {
             menu.addItem(item => item.setTitle("编辑卡片").onClick(() => openCardEditor(this.plugin, card.id, refresh)));
             menu.addItem(item => item.setTitle("追加批注").onClick(() => appendCardAnnotation(this.plugin, card.id, refresh)));
             menu.addItem(item => item.setTitle("定位原文").setDisabled(!source.anchorAnnId && !source.page).onClick(revealSource));
+            menu.addItem(item => item.setTitle("加入复习").setDisabled(!!card.groupId).onClick(() => enrollCardsForReview(this.plugin, [card.id], refresh)));
+            for (const [format, label] of cardExportFormats) {
+              menu.addItem(item => item.setTitle(label).onClick(() => openCardExportModal(this.plugin, [card], { format, title: "文档卡片" })));
+            }
             menu.addItem(item => item.setTitle("从当前脑图移除").setDisabled(!nodeIds.length)
               .onClick(() => confirmNodeDeletion(this.plugin.store, nodeIds, refresh, "remove")));
             addCardDeletionItem(menu, card, remove);
@@ -218,6 +237,12 @@ export class DocumentNavigation {
             remove();
           });
           this.list.append(row);
+        }
+        addAction("新建卡片", () => openNewCard(this.plugin, path, refresh, notebook));
+        addAction("复习", () => void startReview(this.plugin, { cardIds: visible.map(card => card.id) }), !visible.length);
+        const title = path.split("/").pop() || "文档卡片";
+        for (const [format, label] of cardExportFormats) {
+          addAction(label, () => openCardExportModal(this.plugin, visible, { format, title }), !visible.length);
         }
       }
       this.list.scrollTop = scroll;

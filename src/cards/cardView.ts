@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Store、保存反馈、卡片编辑、填空语法、删除确认和 Obsidian 宿主。
- * [OUTPUT]: 提供卡片列表、共享行内批注编辑器、详情、单卡复习、删除和来源跳转。
+ * [OUTPUT]: 提供卡片列表、共享行内批注编辑器、详情、单卡复习、删除和来源跳转。列表按筛选结果同步多选计数并导出 PDF 或 Word。
  * [POS]: 行内编辑器隔离卡片操作。列表按帧追加卡片，以单次 Store 事务提交批量修改。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import { applyCardTypography } from "./typography";
 import type MarginStudyPlugin from "../main";
 import { bindInlineCardLinks } from "../study/cardLink";
 import { Menu, TFile, Notice } from "obsidian";
+import { uid } from "../utils/id";
 import { addCardDeletionItem, cardDeletionBlockReason, confirmCardDeletion, isDeleteShortcut } from "./cardDeletion";
 import { Card, CardType } from "../types";
 import { el, clear } from "../utils/dom";
@@ -20,10 +21,10 @@ import { cardImages, imageUrl, appendSources, speakCardText, stopCardSpeech } fr
 import { openOcclusionEditor } from "../review/occlusionEditor";
 import { mountTemplateControls } from "../review/templates";
 import { openVocabularyLookup } from "../vocabulary/view";
-import { enrollCardsForReview, openReviewDecks, registerReviewCardEditor } from "../review/decks";
+import { cardAction, cardExportButtons, enrollCardsForReview, openReviewDecks, registerReviewCardEditor } from "../review/decks";
 import { renderMarkdown, parseCloze, hasCloze, clozeHint, nextClozeIndex } from "../utils/markdown";
 import { ReaderView, VIEW_TYPE_READER } from "../pdf/readerView";
-import { notebookMeta } from "../annot/documentNotebooks";
+import { documentNotebookState, notebookMeta } from "../annot/documentNotebooks";
 import { VIEW_TYPE_WORD } from "../word/wordReader";
 import { reviewQuestionEditor } from "../review/questionEditor";
 import { editDraftCloze, mountNativeCardEditor } from "./nativeEditor";
@@ -203,34 +204,37 @@ function allTags(plugin: MarginStudyPlugin): string[] {
   return [...set].sort();
 }
 
+/** 详情窗口只在保存时把草稿加入当前学习集。 */
+export function openNewCard(plugin: MarginStudyPlugin, docPath: string, onChanged: () => void,
+  documentNotebookId = docPath ? documentNotebookState(plugin.store.getDocMeta(docPath)).active : undefined): void {
+  openDetail(plugin, { id: uid("card"), docPath, documentNotebookId, type: "flashcard", front: "", back: "",
+    links: [], tags: [], createdAt: new Date().toISOString() }, onChanged);
+}
+
 /** 卡片盒/分组看板视图（可筛选/分组/批量） */
 export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin): void {
+  const { store } = plugin;
   clear(container);
   const header = el("div", {
     style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px",
   });
-  const count = el("span", { class: "ms-chip", text: `${plugin.store.cardsForStudySet().length} 张` });
+  const count = el("span", { class: "ms-chip", text: `${store.cardsForStudySet().length} 张` });
   const right = el("div", { style: "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px" });
-  const batchBtn = el("button", { class: "ms-btn", text: "批量" });
+  const batchBtn = cardAction("批量", () => setBatchMode(!batchMode));
+  const reviewIds = () => selected.size ? [...selected] : filtered().map(card => card.id);
   const enroll = el("button", { class: "ms-btn", text: "加入复习", title: "将所选卡片加入学习集绑定的复习卡组；未选择时使用筛选结果。再次加入会立即到期。" });
   enroll.addEventListener("click", () => {
-    const ids = selected.size ? [...selected] : filtered().map(card => card.id);
+    const ids = reviewIds();
     if (!ids.length) { new Notice("请先选择或筛选需要复习的卡片"); return; }
     enrollCardsForReview(plugin, ids, draw);
   });
-  const reviewBtn = el("button", { class: "ms-btn", text: "复习" });
-  reviewBtn.addEventListener("click", () => startReview(plugin, { cardIds: selected.size ? [...selected] : filtered().map((card) => card.id), wrong: wrongOnly }));
-  const create = el("button", { class: "ms-btn", text: "新建闪卡" });
-  create.addEventListener("click", () => {
-    const card: Card = { id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, docPath: plugin.activeReader?.getFilePath() ?? "", type: "flashcard", front: "", back: "", links: [], tags: [], createdAt: new Date().toISOString() };
-    openDetail(plugin, card, () => { count.textContent = `${plugin.store.cardsForStudySet().length} 张`; draw(); });
+  const reviewBtn = cardAction("复习", () => startReview(plugin, { cardIds: reviewIds(), wrong: wrongOnly }));
+  const create = cardAction("新建闪卡", () => {
+    openNewCard(plugin, plugin.activeReader?.getFilePath() ?? "", () => { count.textContent = `${store.cardsForStudySet().length} 张`; draw(); });
   });
-  const vocabulary = el("button", { class: "ms-btn", text: "外刊生词" });
-  vocabulary.addEventListener("click", () => openVocabularyLookup(plugin, "", plugin.activeReader?.getFilePath() ?? ""));
-  const decks = el("button", { class: "ms-btn", text: "复习卡组" });
-  decks.addEventListener("click", () => openReviewDecks(plugin, { onEnrolled: draw }));
-  const questionRule = el("button", { class: "ms-btn", text: "提取问题" });
-  questionRule.addEventListener("click", () => openQuestionRulePicker(plugin, selected.size ? [...selected] : filtered().map(card => card.id), draw));
+  const vocabulary = cardAction("外刊生词", () => openVocabularyLookup(plugin, "", plugin.activeReader?.getFilePath() ?? ""));
+  const decks = cardAction("复习卡组", () => openReviewDecks(plugin, { onEnrolled: draw }));
+  const questionRule = cardAction("提取问题", () => openQuestionRulePicker(plugin, reviewIds(), draw));
   right.append(create, vocabulary, batchBtn, questionRule, enroll, decks, reviewBtn);
   header.append(count, right);
 
@@ -293,7 +297,7 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
 
   const distinctColors = (): string[] => {
     const set = new Set<string>();
-    for (const c of plugin.store.cardsForStudySet()) if (c.color) set.add(c.color);
+    for (const c of store.cardsForStudySet()) if (c.color) set.add(c.color);
     return [...set];
   };
 
@@ -335,7 +339,6 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
 
   const filtered = (): Card[] => {
     const q = search.value.trim().toLowerCase();
-    const store = plugin.store;
     const deck = dueOnly || wrongOnly ? store.reviewDeckForStudySet() : undefined;
     const dueIds = dueOnly ? new Set((deck ? store.pendingQuestionsForDeck(deck.id) : store.pendingQuestions(store.activeCanvasId))
       .filter(question => isDue(store.getReviewState(question.cardId, question.id))).map(question => question.cardId)) : undefined;
@@ -364,25 +367,29 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
       chk.addEventListener("change", () => {
         if (chk.checked) selected.add(c.id);
         else selected.delete(c.id);
+        for (const other of listEl.querySelectorAll<HTMLInputElement>(".ms-card-chk")) {
+          if (other.closest<HTMLElement>(".ms-card")?.dataset.cardId === c.id) other.checked = chk.checked;
+        }
+        refreshBatch();
       });
       item.append(chk);
     }
     item.append(el("div", { class: "ms-card-type", text: typeLabel(c.type) }));
-    if (plugin.store.hasDetachedInternalSource(c)) item.append(el("div", { class: "ms-card-type", text: "来源缺失", "data-missing-source": c.id }));
+    if (store.hasDetachedInternalSource(c)) item.append(el("div", { class: "ms-card-type", text: "来源缺失", "data-missing-source": c.id }));
     appendDeckBadges(item, plugin, c.id);
     if (c.wrong)
       item.append(el("div", { class: "ms-card-wrong", text: "错题" }));
     if(c.excerptBlocks?.length){
-      if(c.front && !c.excerptBlocks.some(block=>block.text)){const front=el("div",{class:"ms-card-front"});applyCardTypography(front,plugin.store.settings,c);item.append(front);void renderMarkdown(plugin.app,hasCloze(c.front)?clozeHint(c.front):c.front,front,c.docPath);}
+      if(c.front && !c.excerptBlocks.some(block=>block.text)){const front=el("div",{class:"ms-card-front"});applyCardTypography(front,store.settings,c);item.append(front);void renderMarkdown(plugin.app,hasCloze(c.front)?clozeHint(c.front):c.front,front,c.docPath);}
       for(const block of displayedExcerptBlocks(c)){
         if(block.image){const image=buildRegionImage(imageUrl(plugin,block.image),true);image.dataset.excerptBlock=block.id;item.append(image);}
-        if(block.text){const front=el("div",{class:"ms-card-front","data-excerpt-block":block.id});applyCardTypography(front,plugin.store.settings,c);item.append(front);void renderMarkdown(plugin.app,hasCloze(block.text)?clozeHint(block.text):block.text,front,c.docPath);}
+        if(block.text){const front=el("div",{class:"ms-card-front","data-excerpt-block":block.id});applyCardTypography(front,store.settings,c);item.append(front);void renderMarkdown(plugin.app,hasCloze(block.text)?clozeHint(block.text):block.text,front,c.docPath);}
         if(block.target)item.append(excerptSourceButton(plugin,c,block));
       }
       for(const image of cardImages(c).slice(c.excerptBlocks.filter(block=>block.image).length))appendImage(image);
     }else{
       for (const image of cardImages(c)) appendImage(image);
-      const front = el("div", { class: "ms-card-front" });applyCardTypography(front,plugin.store.settings,c);
+      const front = el("div", { class: "ms-card-front" });applyCardTypography(front,store.settings,c);
       item.append(front);
       const bodyText = c.front || c.title || "";
       const preview = hasCloze(bodyText) ? clozeHint(bodyText) : bodyText.slice(0, 160);
@@ -391,7 +398,7 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     if (c.tags.length) {
       const tg = el("div", { class: "ms-card-tags" });
       for (const t of c.tags) {
-        const col = plugin.store.settings.tagColors[t];
+        const col = store.settings.tagColors[t];
         const tagEl = el("span", { class: "ms-tag", text: t });
         if (col) {
           tagEl.style.background = col;
@@ -409,19 +416,19 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
         preview.textContent = "答案：" + clozeHint(value);
       } else preview.textContent = value;
     }, back => {
-      const live = plugin.store.getCard(c.id);
+      const live = store.getCard(c.id);
       if (!live || live.hidden || live.groupId || live.occluded) throw new Error("卡片已不可编辑");
-      plugin.store.updateCard(c.id, { back });
+      store.updateCard(c.id, { back });
       queueMicrotask(() => plugin.refreshMindmap());
     }));
     const edit = () => {
-      const current = plugin.store.getCard(c.id);
+      const current = store.getCard(c.id);
       if (current) openDetail(plugin, current, draw);
     };
     item.addEventListener("click", () => { if (!batchMode) edit(); });
-    const remove = () => confirmCardDeletion(plugin.store, c.id, () => {
+    const remove = () => confirmCardDeletion(store, c.id, () => {
       selected.delete(c.id);
-      count.textContent = `${plugin.store.cardsForStudySet().length} 张`;
+      count.textContent = `${store.cardsForStudySet().length} 张`;
       refreshBatch();
       draw();
     });
@@ -458,6 +465,11 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     const token = renderToken;
     clear(listEl);
     const cards = filtered();
+    if (batchMode) {
+      const visible = new Set(cards.map(card => card.id));
+      for (const id of selected) if (!visible.has(id)) selected.delete(id);
+      refreshBatch();
+    }
     if (!cards.length) {
       listEl.append(
         el("p", {
@@ -513,64 +525,66 @@ export function renderCardList(container: HTMLElement, plugin: MarginStudyPlugin
     batchBar.style.display = batchMode ? "flex" : "none";
     if (!batchMode) return;
     const info = el("span", { class: "ms-muted", text: `已选 ${selected.size}` });
-    const tagB = el("button", { class: "ms-btn", text: "打标签" });
-    tagB.addEventListener("click", () => {
+    const allB = cardAction("全选", () => {
+      for (const card of filtered()) selected.add(card.id);
+      for (const check of listEl.querySelectorAll<HTMLInputElement>(".ms-card-chk")) check.checked = true;
+      refreshBatch();
+    });
+    const exports = cardExportButtons(plugin, () => filtered().filter(card => selected.has(card.id)), "卡片列表");
+    for (const button of exports) button.disabled = !selected.size;
+    const tagB = cardAction("打标签", () => {
       if (!selected.size) return;
       openTextModal({
         title: "批量打标签",
         placeholder: "标签，逗号分隔",
         onOk: (v) => {
           const tags = v.split(",").map((s) => s.trim()).filter(Boolean);
-          plugin.store.libraryTransaction("卡片列表批量打标签", () => {
+          store.libraryTransaction("卡片列表批量打标签", () => {
             for (const id of selected) {
-              const c = plugin.store.getCard(id);
-              if (c) plugin.store.updateCard(id, { tags: Array.from(new Set([...c.tags, ...tags])) });
+              const c = store.getCard(id);
+              if (c) store.updateCard(id, { tags: Array.from(new Set([...c.tags, ...tags])) });
             }
           });
-          batchMode = false;
-          draw();
+          setBatchMode(false);
         },
       });
     });
-    const colorB = el("button", { class: "ms-btn", text: "设颜色" });
-    colorB.addEventListener("click", () => {
+    const colorB = cardAction("设颜色", () => {
       if (!selected.size) return;
       const row = el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" });
       const modal = createModal("批量设颜色");
       for (const [index, col] of CARD_COLORS.entries()) {
         const b = el("button", { "aria-label": `卡片颜色 ${index + 1}`, style: `width:28px;height:28px;border-radius:50%;background:${col};border:1px solid var(--divider-color)` });
         b.addEventListener("click", () => {
-          plugin.store.libraryTransaction("卡片列表批量设颜色", () => {
-            for (const id of selected) plugin.store.updateCard(id, { color: col, colorIndex: index });
+          store.libraryTransaction("卡片列表批量设颜色", () => {
+            for (const id of selected) store.updateCard(id, { color: col, colorIndex: index });
           });
           modal.close();
-          batchMode = false;
-          draw();
+          setBatchMode(false);
         });
         row.append(b);
       }
       modal.modal.append(row);
     });
-    const delB = el("button", { class: "ms-btn", text: "删除" });
-    delB.addEventListener("click", () => {
+    const delB = cardAction("删除", () => {
       if (!selected.size) return;
-      plugin.store.libraryTransaction("卡片列表批量删除", () => {
-        for (const id of selected) plugin.store.removeCard(id);
+      store.libraryTransaction("卡片列表批量删除", () => {
+        for (const id of selected) store.removeCard(id);
       });
       selected.clear();
-      batchMode = false;
-      draw();
+      setBatchMode(false);
     });
-    batchBar.append(info, tagB, colorB, delB);
+    tagB.disabled = colorB.disabled = delB.disabled = !selected.size;
+    batchBar.append(info, allB, tagB, colorB, ...exports, delB);
   };
 
-  batchBtn.addEventListener("click", () => {
-    batchMode = !batchMode;
+  function setBatchMode(active: boolean) {
+    batchMode = active;
     batchBtn.classList.toggle("is-active", batchMode);
     if (!batchMode) selected.clear();
-    refreshBatch();
+    if (!batchMode) refreshBatch();
     draw();
-  });
+  }
 
   search.addEventListener("input", () => {
     cancelCardBatches();
@@ -598,12 +612,13 @@ export function openCardManager(plugin: MarginStudyPlugin): void {
 }
 
 export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: () => void, options?: { focusCloze?: boolean }): void {
+  const { store } = plugin;
   let nativeEditor: ReturnType<typeof mountNativeCardEditor> | undefined;
   const { modal, bg, close } = createModal("卡片详情", () => { stopCardSpeech(); nativeEditor?.dispose(); });
   let templateId = card.templateId;
   let refreshCopyMasks = () => {};
   appendSources(modal, plugin, card);
-  modal.append(el("div", { class: "ms-card-type", text: plugin.store.cardReviewDecks(card.id).length ? "复习卡" : typeLabel(card.type) }));
+  modal.append(el("div", { class: "ms-card-type", text: store.cardReviewDecks(card.id).length ? "复习卡" : typeLabel(card.type) }));
   appendDeckBadges(modal, plugin, card.id);
   const titleLabel = el("label", { class: "ms-review-field", text: "标题" });
   const titleInput = el("input", { class: "ms-search", type: "text", "aria-label": "卡片标题", "data-card-part": "title" }) as HTMLInputElement;
@@ -615,15 +630,15 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
     // Formatting controls keep the textarea selection when the button is pressed.
     button.addEventListener("mousedown", event => event.preventDefault());
     button.addEventListener("click", () => {
-      const current = plugin.store.getCard(card.id), field = part === "excerpt" ? "front" : "back";
+      const current = store.getCard(card.id), field = part === "excerpt" ? "front" : "back";
       if (!current) { new Notice("请先保存这张卡片，再选择文字设置挖空"); return; }
       if (input.value !== (current[field] ?? "")) { new Notice("这段文字有未保存的编辑，请先保存后再设置挖空"); return; }
       const start = input.selectionStart, end = input.selectionEnd;
       if (end <= start) { new Notice("请先在文本框内选中需要挖空或取消挖空的文字"); return; }
       try {
         const before = input.value;
-        plugin.store.toggleTextCloze(card.id, part, start, end);
-        input.value = plugin.store.getCard(card.id)?.[field] ?? "";
+        store.toggleTextCloze(card.id, part, start, end);
+        input.value = store.getCard(card.id)?.[field] ?? "";
         let prefix = 0, suffix = 0;
         while (prefix < Math.min(before.length, input.value.length) && before[prefix] === input.value[prefix]) prefix++;
         while (suffix < Math.min(before.length, input.value.length) - prefix && before[before.length - suffix - 1] === input.value[input.value.length - suffix - 1]) suffix++;
@@ -635,7 +650,10 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   };
 
   // 正面
-  modal.append(el("label", { text: "正面 / 摘录（Markdown）", style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px" }));
+  const fieldLabel = (text: string) => modal.append(el("label", {
+    text, style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px"
+  }));
+  fieldLabel("正面 / 摘录（Markdown）");
   const frontPrev = el("div", { class: "ms-md-preview" });
   bindInlineCardLinks(plugin, frontPrev);
   const front = el("textarea", { "aria-label": "卡片正面或摘录", "data-card-part": "excerpt" }) as HTMLTextAreaElement;
@@ -653,7 +671,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
     for (const image of sourceImages) modal.append(buildRegionImage(imageUrl(plugin, image)));
   }
   for (const media of (card.extendMedia ?? []).filter(media => media.noteId !== card.anchorAnnId)) {
-    const note = notebookMeta(plugin.store.getDocMeta(card.docPath), card.documentNotebookId ?? "default").pdfExtendNotes?.find(note => note.id === media.noteId);
+    const note = notebookMeta(store.getDocMeta(card.docPath), card.documentNotebookId ?? "default").pdfExtendNotes?.find(note => note.id === media.noteId);
     const block = el("div", { class: "ms-card-extend-comment", "data-extend-comment": media.noteId });
     block.append(el("label", { text: "留白评论", class: "ms-field-label" }), buildRegionImage(imageUrl(plugin, media.image)));
     const actions = el("div", { class: "ms-modal-actions" });
@@ -671,8 +689,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
       return reader;
     };
     if (note) {
-      const locate = el("button", { class: "ms-btn", text: "定位留白评论" });
-      locate.addEventListener("click", () => { void getReader().then(reader => { close(); reader.flashAnnotation(media.noteId); }).catch(error => new Notice(String(error))); });
+      const locate = cardAction("定位留白评论", () => { void getReader().then(reader => { close(); reader.flashAnnotation(media.noteId); }).catch(error => new Notice(String(error))); });
       actions.append(locate);
     }
     // L4 confirms image-only, positioned-text/ink and three-tool source
@@ -682,8 +699,8 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
     const tripleComment = !!note?.images?.length && !!note.textBoxes?.length && !!note.ink?.length;
     if (note && note.sourceAnnId === card.anchorAnnId && !note.text && (imageComment || positionedComment || tripleComment || (!note.images?.length && !note.textBoxes?.length && note.ink?.length))) {
       const commentLabel = imageComment || positionedComment || tripleComment ? "留白评论" : "手写评论";
-      const remove = el("button", { class: "ms-btn", text: `移除${commentLabel}` }) as HTMLButtonElement;
-      const cancel = el("button", { class: "ms-btn", text: "取消移除" }); cancel.hidden = true;
+      const remove = cardAction(`移除${commentLabel}`);
+      const cancel = cardAction("取消移除"); cancel.hidden = true;
       let confirming = false;
       cancel.addEventListener("click", () => { confirming = false; remove.textContent = `移除${commentLabel}`; remove.classList.remove("mod-warning"); cancel.hidden = true; });
       remove.addEventListener("click", () => {
@@ -704,7 +721,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   // 答案
   let back: HTMLTextAreaElement | null = null;
   {
-    modal.append(el("label", { text: "答案（Markdown，留空时使用摘录内容）", style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px" }));
+    fieldLabel("答案（Markdown，留空时使用摘录内容）");
     back = el("textarea", { "aria-label": "卡片答案或笔记", "data-card-part": "note" }) as HTMLTextAreaElement;
     back.value = card.back ?? "";
     back.style.minHeight = "70px";
@@ -717,13 +734,13 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   }
 
   // 标签
-  modal.append(el("label", { text: "标签（逗号分隔）", style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px" }));
+  fieldLabel("标签（逗号分隔）");
   const tagsInput = el("input", { type: "text", class: "ms-search" }) as HTMLInputElement;
   tagsInput.value = card.tags.join(", ");
   modal.append(tagsInput);
 
   // 颜色
-  modal.append(el("label", { text: "颜色", style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px" }));
+  fieldLabel("颜色");
   const colorRow = el("div", { class: "ms-colorrow" });
   const renderColors = () => {
     clear(colorRow);
@@ -736,16 +753,15 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
         title: col,
       });
       b.addEventListener("click", () => {
-        plugin.store.updateCard(card.id, { color: col, colorIndex: index });
+        store.updateCard(card.id, { color: col, colorIndex: index });
         card.color = col;
         card.colorIndex = index;
         renderColors();
       });
       colorGrid.append(b);
     }
-    const clr = el("button", { class: "ms-btn", text: "清除" });
-    clr.addEventListener("click", () => {
-      plugin.store.updateCard(card.id, { color: undefined });
+    const clr = cardAction("清除", () => {
+      store.updateCard(card.id, { color: undefined });
       card.color = undefined;
       card.colorIndex = undefined;
       renderColors();
@@ -756,7 +772,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   modal.append(colorRow);
 
   // 关键词标题链接
-  modal.append(el("label", { text: "关键词（触发解释卡，逗号分隔）", style: "font-size:12px;color:var(--text-muted);display:block;margin-top:6px" }));
+  fieldLabel("关键词（触发解释卡，逗号分隔）");
   const kwInput = el("input", { type: "text", class: "ms-search" }) as HTMLInputElement;
   kwInput.value = (card.keywords ?? []).join(", ");
   modal.append(kwInput);
@@ -822,30 +838,28 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
       .filter(Boolean);
     let reviewQuestion: Card["reviewQuestion"];
     try { reviewQuestion = questionEditor.value(); } catch (error) { new Notice(String(error)); return false; }
-    if (!plugin.store.getCard(card.id)) plugin.store.addCard(card);
-    const current = plugin.store.getCard(card.id)!;
+    if (!store.getCard(card.id)) store.addCard(card);
+    const current = store.getCard(card.id)!;
     const nextBack = back ? back.value : card.back, nextTitle = titleInput.value.trim() || undefined;
     const typography = nativeEditor?.typography() ?? card.typography;
     if (current.title !== nextTitle || current.front !== front.value || (current.back ?? "") !== (nextBack ?? "") ||
       JSON.stringify(current.tags) !== JSON.stringify(tags) || JSON.stringify(current.keywords ?? []) !== JSON.stringify(keywords) || current.templateId !== templateId || JSON.stringify(current.reviewQuestion) !== JSON.stringify(reviewQuestion) || JSON.stringify(current.typography) !== JSON.stringify(typography) || JSON.stringify(current.commentMedia ?? []) !== JSON.stringify(commentMedia ?? []) || JSON.stringify(current.extendText ?? []) !== JSON.stringify(extendText ?? []) || JSON.stringify(current.commentOrder ?? []) !== JSON.stringify(commentOrder ?? [])) {
-      plugin.store.updateCard(card.id, { title: nextTitle, front: front.value, back: nextBack, tags, keywords, templateId, reviewQuestion, typography, commentMedia, extendText, commentOrder });
+      store.updateCard(card.id, { title: nextTitle, front: front.value, back: nextBack, tags, keywords, templateId, reviewQuestion, typography, commentMedia, extendText, commentOrder });
     }
     onChanged?.();
     return true;
   };
   save.addEventListener("click", () => {
     if (!saveCard()) return;
-    new Notice(saveFeedback(plugin.store, "已保存"));
+    new Notice(saveFeedback(store, "已保存"));
     close();
   });
-  const jump = el("button", { class: "ms-btn", text: "跳转原文" });
-  jump.addEventListener("click", () => {
+  const jump = cardAction("跳转原文", () => {
     close();
     jumpToCardSource(plugin, card);
   });
-  const link = el("button", { class: "ms-btn", text: "关联卡片" });
-  link.addEventListener("click", () => openLinkPicker(plugin, card));
-  const del = el("button", { class: "ms-btn", text: "删除" });
+  const link = cardAction("关联卡片", () => openLinkPicker(plugin, card));
+  const del = cardAction("删除");
   const deleteReason = cardDeletionBlockReason(card);
   del.disabled = !!deleteReason;
   if (deleteReason) del.title = deleteReason;
@@ -855,26 +869,22 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
       onChanged?.();
       close();
     };
-    if (plugin.store.getCard(card.id)) confirmCardDeletion(plugin.store, card.id, finish);
+    if (store.getCard(card.id)) confirmCardDeletion(store, card.id, finish);
     else openConfirm("删除卡片", "确定删除这张卡片？", finish);
   });
-  const speak = el("button", { class: "ms-btn", text: "朗读" });
-  speak.addEventListener("click", () => speakCardText([titleInput.value, front.value, back?.value].filter(Boolean).join("\n\n")));
-  const stop = el("button", { class: "ms-btn", text: "停止朗读" }); stop.addEventListener("click", stopCardSpeech);
+  const speak = cardAction("朗读", () => speakCardText([titleInput.value, front.value, back?.value].filter(Boolean).join("\n\n")));
+  const stop = cardAction("停止朗读", stopCardSpeech);
   actions.append(save, jump, link, speak, stop);
   if (cardImages(card).length) {
-    const occlusion = el("button", { class: "ms-btn", text: "创建 / 编辑图片遮挡" });
-    occlusion.addEventListener("click", () => openOcclusionEditor(plugin, card, () => { refreshCopyMasks(); onChanged?.(); })); actions.append(occlusion);
+    const occlusion = cardAction("创建 / 编辑图片遮挡", () => openOcclusionEditor(plugin, card, () => { refreshCopyMasks(); onChanged?.(); })); actions.append(occlusion);
   }
-  const review = el("button", { class: "ms-btn", text: "复习此卡" });
-  review.addEventListener("click", () => { void openSingleCardReview(plugin, card.id); });
+  const review = cardAction("复习此卡", () => { void openSingleCardReview(plugin, card.id); });
   const enroll = el("button", { class: "ms-btn", text: "加入复习", title: "保存当前内容并加入复习卡组；再次加入会立即到期。" });
   enroll.addEventListener("click", () => {
     if (!saveCard()) return;
     enrollCardsForReview(plugin, [card.id], () => { onChanged?.(); close(); });
   });
-  const history = el("button", { class: "ms-btn", text: "复习记录" });
-  history.addEventListener("click", () => openReviewHistory(plugin, card.id));
+  const history = cardAction("复习记录", () => openReviewHistory(plugin, card.id));
   const copySelection = el("details", { class: "ms-review-copy-options", style: "margin-top:12px" });
   copySelection.append(el("summary", { text: "复习副本内容", style: "cursor:pointer" }));
   const partInputs: { part: "title" | "excerpt" | "note" | "images"; input: HTMLInputElement }[] = [];
@@ -892,7 +902,7 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   refreshCopyMasks = () => {
     const selected = new Map(maskInputs.map(item => [item.id, item.input.checked]));
     maskInputs.length = 0; clear(maskChoices);
-    for (const [index, mask] of validOcclusions(plugin.store.getCard(card.id) ?? card).entries()) {
+    for (const [index, mask] of validOcclusions(store.getCard(card.id) ?? card).entries()) {
       const label = el("label", { style: "display:flex;align-items:center;gap:4px" });
       const input = el("input", { type: "checkbox", "data-copy-mask": mask.id }) as HTMLInputElement;
       input.checked = selected.get(mask.id) ?? true; label.append(input, mask.label || `遮挡 ${index + 1}`); maskChoices.append(label); maskInputs.push({ id: mask.id, input });
@@ -907,25 +917,24 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
     const parts = partInputs.filter(item => item.input.checked).map(item => item.part);
     if (!parts.length) { new Notice("请至少选择一类要复制的内容"); return; }
     if (!saveCard()) return;
-    const copy = plugin.store.createReviewCopy(card.id, plugin.store.activeCanvasId, { parts, maskIds: maskInputs.length ? maskInputs.filter(item => item.input.checked).map(item => item.id) : undefined });
+    const copy = store.createReviewCopy(card.id, store.activeCanvasId, { parts, maskIds: maskInputs.length ? maskInputs.filter(item => item.input.checked).map(item => item.id) : undefined });
     if (!copy) return;
     new Notice("已创建独立复习副本"); onChanged?.();
     enrollCardsForReview(plugin, [copy.id], () => { onChanged?.(); close(); });
   });
   actions.append(enroll, copyForReview, review, history, del);
   if (card.sourceCardId) {
-    const source = plugin.store.getCard(card.sourceCardId);
+    const source = store.getCard(card.sourceCardId);
     const provenance = el("div", { class: "ms-review-copy-source" });
     provenance.append(el("p", { class: "ms-muted", text: source ? `来源：${source.title || source.front.slice(0, 60) || "图片卡片"}${card.sourceSyncedAt ? ` · 上次取用 ${new Date(card.sourceSyncedAt).toLocaleString()}` : ""}。副本可独立修改；来源变化后需手动刷新。` : "来源卡片已删除，现有副本仍可独立使用。" }));
-    const refresh = el("button", { class: "ms-btn", text: "从来源刷新内容" }) as HTMLButtonElement;
+    const refresh = cardAction("从来源刷新内容");
     refresh.disabled = !source;
     refresh.addEventListener("click", () => { if (saveCard()) openReviewCopyRefresh(plugin, card, updated => { onChanged?.(); close(); openDetail(plugin, updated, onChanged); }); });
     provenance.append(refresh); modal.append(provenance);
   }
   if (card.mergedCards?.length) {
-    const unmerge = el("button", { class: "ms-btn", text: "解除合并" });
-    unmerge.addEventListener("click", () => openConfirm("解除合并", "恢复合并前各张卡片的内容和复习状态？", () => {
-      const restored = plugin.store.unmergeCard(card.id); new Notice(`已恢复 ${restored.length} 张卡片`); onChanged?.(); close();
+    const unmerge = cardAction("解除合并", () => openConfirm("解除合并", "恢复合并前各张卡片的内容和复习状态？", () => {
+      const restored = store.unmergeCard(card.id); new Notice(`已恢复 ${restored.length} 张卡片`); onChanged?.(); close();
     }));
     actions.append(unmerge);
   }
@@ -934,15 +943,15 @@ export function openDetail(plugin: MarginStudyPlugin, card: Card, onChanged?: ()
   if (card.links.length) {
     const linksEl = el("div", { class: "ms-card-links", style: "margin-top:8px" });
     for (const lid of card.links) {
-      const lc = plugin.store.getCard(lid);
+      const lc = store.getCard(lid);
       const row = el("span", { class: "ms-chip" });
       const chip = el("button", { type: "button", text: lc ? (lc.title || lc.front).slice(0, 20) : "(已删除)" });
       chip.addEventListener("click", () => {
-        const current = plugin.store.getCard(lid); if (current) openDetail(plugin, current);
+        const current = store.getCard(lid); if (current) openDetail(plugin, current);
       });
       const remove = el("button", { type: "button", text: "×", "aria-label": `断开到${lc?.title || lc?.front || lid}的关联` });
       remove.addEventListener("click", () => {
-        if (plugin.store.unlinkCards(card.id, lid)) { row.remove(); onChanged?.(); new Notice("已断开此方向关联"); }
+        if (store.unlinkCards(card.id, lid)) { row.remove(); onChanged?.(); new Notice("已断开此方向关联"); }
       });
       row.append(chip, remove); linksEl.append(row);
     }
@@ -967,7 +976,7 @@ function openQuestionRulePicker(plugin: MarginStudyPlugin, ids: string[], onChan
     const count = plugin.store.updateReviewQuestions(ids, mode.value === "legacy" ? undefined : { mode: mode.value as "title" | "emphasis" | "whole" }, preserve.checked);
     new Notice(`已设置 ${count} 张卡片；单卡自定义问题按所选规则保留`); onChanged(); close();
   });
-  const cancel = el("button", { class: "ms-btn", text: "取消" }); cancel.addEventListener("click", close); actions.append(apply, cancel); modal.append(mode, label, actions);
+  const cancel = cardAction("取消", close); actions.append(apply, cancel); modal.append(mode, label, actions);
 }
 
 function openReviewCopyRefresh(plugin: MarginStudyPlugin, copy: Card, onRefreshed: (card: Card) => void): void {
@@ -994,7 +1003,7 @@ function openReviewCopyRefresh(plugin: MarginStudyPlugin, copy: Card, onRefreshe
       if (updated) { close(); new Notice("已从来源刷新所选内容"); onRefreshed(updated); }
     } catch (error) { new Notice(`无法刷新副本：${String(error)}`); }
   });
-  const cancel = el("button", { class: "ms-btn", text: "取消" }); cancel.addEventListener("click", close);
+  const cancel = cardAction("取消", close);
   actions.append(refresh, cancel); modal.append(actions);
 }
 

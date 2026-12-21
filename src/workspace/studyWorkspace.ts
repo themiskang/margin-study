@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian 工作区、学习集数据、阅读器组件、快捷键与页面菜单偏好与浏览器视口。studyControls 提供删除确认。脑图提供摘录节点选择器。libraryTree 提供资料库目录树与筛选。
- * [OUTPUT]: 提供学习集工作区、摘录落点选择及提示、跨画布定位与脑图节点尺寸。
+ * [OUTPUT]: 提供学习集工作区、摘录落点选择及提示、跨画布定位与脑图节点尺寸。复习侧栏按当前筛选结果多选、复习和导出。
  * [POS]: 协调导航、面板和专注态。文档点选仅定位已打开的脑图或卡片面板。工具栏订阅阅读器框选状态。文档焦点接收阅读器快捷键。阅读偏好保存成卡、连线、区域遮盖与文字挖空设置。合并阅读状态保存，延后编辑期间的工作区刷新。资料库按 Store 版本刷新。脑图独立订阅数据。先应用分栏再挂载阅读器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,7 +41,7 @@ import { effectiveExcerptMode, lastExcerptAnchor, recentExcerptNode, resolveEffe
 import { nodeContent } from "../study/nodeContent";
 import type { NodeBounds } from "../mindmap/nodePlacement";
 import { jumpToCardSource, openDetail, renderCardList, startReview } from "../cards/cardView";
-import { openReviewDeckBrowser, openReviewDecks } from "../review/decks";
+import { cardAction, cardExportButtons, openReviewDeckBrowser, openReviewDecks } from "../review/decks";
 import { imageUrl } from "../review/content";
 import { mountResearchBrowser, researchSession } from "../research/browser";
 import type { ResearchHandle, ResearchSession } from "../research/browser";
@@ -158,6 +158,9 @@ export class StudyWorkspaceView extends ItemView {
   private focusAnchor: Comment | null = null;
   private deckFilter = false;
   private deckQuery = "";
+  private reviewSelectionDeck?: string;
+  private reviewSelecting = false;
+  private reviewSelectedIds = new Set<string>();
   private outsidePopup = (event: PointerEvent) => {
     this.bottomOverflow?.handleOutsidePointerDown(event.target as Node);
     if (this.isMobileSplit && event.target instanceof Node && this.body.contains(event.target) &&
@@ -3143,52 +3146,138 @@ export class StudyWorkspaceView extends ItemView {
     const cancel=el("button",{class:"ms-btn",text:"取消"});cancel.addEventListener("click",close);actions.append(cancel);modal.append(actions);
   }
   private drawAuxiliary(): void {
+    const { plugin, auxiliary } = this;
     const kind=this.activeAuxiliary;
     if(kind==="cards"&&this.auxiliaryKind===kind&&this.board){this.board.render();return;}
     if(kind==="research"&&this.auxiliaryKind===kind&&this.research)return;
     if(kind==="ai"&&this.auxiliaryKind===kind&&this.ai)return;
     if(this.research){this.state.researchUrl=this.research.currentUrl();this.state.researchSession=this.research.session();}
     this.research?.dispose();this.research=null;this.ai?.suspend();
-    this.board?.dispose();this.board=null;this.auxiliary.replaceChildren();this.auxiliaryKind=kind;
+    this.board?.dispose();this.board=null;auxiliary.replaceChildren();this.auxiliaryKind=kind;
+    if(kind!=="review"){this.reviewSelecting=false;this.reviewSelectedIds.clear();}
     if(kind==="none")return;
     const close=()=>this.selectAuxiliary("none");
-    if(kind==="research"){this.research=mountResearchBrowser(this.auxiliary,this.plugin,{initialUrl:this.state.researchUrl,session:this.state.researchSession,onSessionChanged:session=>{this.state.researchSession=session;this.state.researchUrl=session.entries[session.index];this.saveLayout();},selection:this.selection??undefined,selectionRoot:this.root,onClose:close,onNewWindow:url=>{void this.plugin.openResearchBrowser(url,true);},onPdfSaved:file=>{this.refresh(true);void this.openFile(file);}});return;}
+    if(kind==="research"){this.research=mountResearchBrowser(auxiliary,plugin,{initialUrl:this.state.researchUrl,session:this.state.researchSession,onSessionChanged:session=>{this.state.researchSession=session;this.state.researchUrl=session.entries[session.index];this.saveLayout();},selection:this.selection??undefined,selectionRoot:this.root,onClose:close,onNewWindow:url=>{void plugin.openResearchBrowser(url,true);},onPdfSaved:file=>{this.refresh(true);void this.openFile(file);}});return;}
     if(kind==="ai"){
-      if(this.ai)this.ai.resume(this.auxiliary);
-      else this.ai=mountAiPanel(this.auxiliary,this.plugin,{context:this.selectedContext(),getContext:()=>this.selectedContext(),getSelectedNodeId:()=>this.renderer?.selectedViewNode()?.id,onClose:close,onExternalView:()=>{if(this.focusedStage)this.toggleFocus();},onSaved:()=>this.refresh(true)});
+      if(this.ai)this.ai.resume(auxiliary);
+      else this.ai=mountAiPanel(auxiliary,plugin,{context:this.selectedContext(),getContext:()=>this.selectedContext(),getSelectedNodeId:()=>this.renderer?.selectedViewNode()?.id,onClose:close,onExternalView:()=>{if(this.focusedStage)this.toggleFocus();},onSaved:()=>this.refresh(true)});
       return;
     }
     if(kind==="cards"){
-      this.board=new CardBoardRenderer(this.plugin,{nativeChrome:true,onChange:()=>this.refresh(true),onSelect:id=>{this.renderer?.revealCard(id);if(this.state.linkMode==="both"||this.state.linkMode==="mindmap"){const card=this.plugin.store.getCard(id);if(card)jumpToCardSource(this.plugin,card);}},onCreateMindmap:()=>this.refresh(true)});
-      this.board.mount(this.auxiliary);const closeCards=this.toolbarButton("x","关闭卡片面板",close);closeCards.style.cssText="position:absolute;top:8px;right:8px;z-index:10;width:36px;height:36px;padding:5px!important;background:var(--background-primary,#fff)";this.auxiliary.style.position="relative";this.auxiliary.append(closeCards);return;
+      this.board=new CardBoardRenderer(plugin,{nativeChrome:true,onChange:()=>this.refresh(true),onSelect:id=>{this.renderer?.revealCard(id);if(this.state.linkMode==="both"||this.state.linkMode==="mindmap"){const card=plugin.store.getCard(id);if(card)jumpToCardSource(plugin,card);}},onCreateMindmap:()=>this.refresh(true)});
+      this.board.mount(auxiliary);const closeCards=this.toolbarButton("x","关闭卡片面板",close);closeCards.style.cssText="position:absolute;top:8px;right:8px;z-index:10;width:36px;height:36px;padding:5px!important;background:var(--background-primary,#fff)";auxiliary.style.position="relative";auxiliary.append(closeCards);return;
     }
-    const store=this.plugin.store, selected=store.reviewDeckForStudySet()?.id??(!store.activeStudySetId?store.activeReviewDeckId:undefined);
+    const store=plugin.store, selected=store.reviewDeckForStudySet()?.id??(!store.activeStudySetId?store.activeReviewDeckId:undefined);
     const deck=store.getReviewDeck(selected??"");
+    if (deck?.id !== this.reviewSelectionDeck) {
+      this.reviewSelectionDeck = deck?.id;
+      this.deckQuery = "";
+      this.reviewSelectedIds.clear();
+      this.reviewSelecting = false;
+    }
     const head=el("header",{class:"ms-native-deck-head"});
-    const play=this.toolbarButton("play","浏览复习卡组",()=>{if(deck)openReviewDeckBrowser(this.plugin,deck.id,{presentation:"browse"});});play.disabled=!deck;
-    const choose=el("button",{class:"ms-native-deck-name",text:(deck?.name??"Select Review Card Deck")+" ▾","aria-label":"选择复习卡组"});choose.addEventListener("click",()=>openReviewDecks(this.plugin));
-    head.append(play,choose,this.toolbarButton("x","关闭复习面板",()=>this.selectAuxiliary("none")));this.auxiliary.append(head);
+    const play=this.toolbarButton("play","浏览复习卡组",()=>{if(deck)openReviewDeckBrowser(plugin,deck.id,{presentation:"browse"});});play.disabled=!deck;
+    const choose=el("button",{class:"ms-native-deck-name",text:(deck?.name??"Select Review Card Deck")+" ▾","aria-label":"选择复习卡组"});choose.addEventListener("click",()=>openReviewDecks(plugin));
+    head.append(play,choose,this.toolbarButton("x","关闭复习面板",()=>this.selectAuxiliary("none")));auxiliary.append(head);
     const controls=el("div",{class:"ms-native-deck-controls"});
     const sort=el("button",{class:"ms-native-quiet",text:"排序","aria-label":"复习卡片排序"});sort.addEventListener("click",()=>{this.deckFilter=!this.deckFilter;this.drawAuxiliary();});
     const count=deck?store.reviewDeckSummary(deck.id).due:0;
     const filter=this.toolbarButton("filter",`筛选到期复习卡片（${count}）`,()=>{this.deckFilter=!this.deckFilter;this.drawAuxiliary();},this.deckFilter);filter.prepend(el("span",{text:`(${count})`}));
-    controls.append(sort,el("span",{class:"ms-workspace-spacer"}),filter);this.auxiliary.append(controls);
-    if(this.deckFilter){const query=el("input",{type:"search",class:"ms-search ms-native-deck-search",placeholder:"搜索卡片","aria-label":"筛选复习卡片"});query.value=this.deckQuery;query.addEventListener("input",()=>{this.deckQuery=query.value;draw();});this.auxiliary.append(query);}
-    const list=el("div",{class:"ms-native-deck-list"});this.auxiliary.append(list);
-    const draw=()=>{
-      list.replaceChildren();if(!deck){const add=el("button",{class:"ms-native-add-deck",text:"＋ 添加复习卡组"});add.addEventListener("click",()=>openReviewDecks(this.plugin));list.append(add);return;}
-      const ids=new Set(store.pendingQuestionsForDeck(deck.id).map(question=>question.cardId));
-      for(const id of deck.cardIds){const card=store.getCard(id);if(!card||!ids.has(id)||this.deckQuery&&![card.title,card.front,card.back,card.tags.join(" ")].join(" ").toLowerCase().includes(this.deckQuery.toLowerCase()))continue;
-        const row=el("article",{class:"ms-native-list-card","data-review-card":id,tabindex:"0"});row.style.setProperty("--card-color",card.color??"#ffffad");
-        if(card.title)row.append(el("strong",{text:card.title}));row.append(el("div",{text:card.front}));
-        if(card.image)row.append(el("img",{src:imageUrl(this.plugin,card.image),alt:"卡片图片"}));
-        row.addEventListener("dblclick",()=>openDetail(this.plugin,card,()=>this.refresh(true)));row.addEventListener("click",()=>this.renderer?.revealCard(id));
-        row.append(this.toolbarButton("chevron-right","回到卡片原文",()=>jumpToCardSource(this.plugin,card)));list.append(row);
+    controls.append(sort,el("span",{class:"ms-workspace-spacer"}),filter);auxiliary.append(controls);
+    if(this.deckFilter){const query=el("input",{type:"search",class:"ms-search ms-native-deck-search",placeholder:"搜索卡片","aria-label":"筛选复习卡片"});query.value=this.deckQuery;query.addEventListener("input",()=>{this.deckQuery=query.value;draw();});auxiliary.append(query);}
+    const list = el("div", { class: "ms-native-deck-list" });
+    auxiliary.append(list);
+    const selectedIds = this.reviewSelectedIds;
+    const batch = el("div", { class: "ms-board-actions", role: "toolbar", "aria-label": "复习卡片批量操作",
+      style: "flex-wrap:wrap;max-height:40%;background:var(--ms-aux-card-surface,var(--background-primary))" });
+    const status = el("span", { class: "ms-muted", role: "status" });
+    const rows = new Map<string, HTMLElement>();
+    const all = cardAction("全选", () => {
+      for (const id of rows.keys()) selectedIds.add(id);
+      syncSelection();
+    });
+    const clearSelection = cardAction("清空", () => { selectedIds.clear(); syncSelection(); });
+    const start = cardAction("开始复习", () => {
+      if (deck && selectedIds.size) void startReview(plugin, { deckId: deck.id, cardIds: [...selectedIds] });
+    });
+    const [pdf, word] = cardExportButtons(plugin, () => [...selectedIds].map(id => store.getCard(id))
+      .filter((card): card is NonNullable<typeof card> => !!card && !card.hidden && !card.groupId), deck?.name ?? "复习卡组");
+    batch.append(all, clearSelection, status, start, pdf, word);
+    const footer = el("footer", { class: "ms-native-deck-footer" });
+    const select = el("button", { class: "ms-native-quiet", "aria-label": "选择复习卡片" });
+    select.disabled = !deck;
+    const syncSelection = (changedId?: string) => {
+      status.textContent = `已选 ${selectedIds.size} 张`;
+      all.disabled = !rows.size;
+      clearSelection.disabled = start.disabled = pdf.disabled = word.disabled = !selectedIds.size;
+      const syncRow = (row: HTMLElement, id: string) => {
+        const checked = selectedIds.has(id);
+        row.classList.toggle("is-selected", checked);
+        row.setAttribute("aria-selected", String(checked));
+        row.style.outline = checked ? "2px dashed var(--interactive-accent, var(--ms-native-blue))" : "";
+        const input = row.querySelector("input");
+        if (input) input.checked = checked;
+      };
+      if (changedId && rows.has(changedId)) syncRow(rows.get(changedId)!, changedId);
+      else rows.forEach(syncRow);
+    };
+    const draw = () => {
+      rows.clear();
+      list.replaceChildren();
+      select.textContent = this.reviewSelecting ? "完成" : "选择";
+      select.setAttribute("aria-pressed", String(this.reviewSelecting));
+      select.classList.toggle("is-active", this.reviewSelecting);
+      if (this.reviewSelecting) list.after(batch);
+      else batch.remove();
+      if (!deck) {
+        const add = el("button", { class: "ms-native-add-deck", text: "＋ 添加复习卡组" });
+        add.addEventListener("click", () => openReviewDecks(plugin));
+        list.append(add);
+        return;
       }
-    };draw();
-    const footer=el("footer",{class:"ms-native-deck-footer"});
-    const select=el("button",{class:"ms-native-quiet",text:"选择","aria-label":"选择复习卡片"});select.addEventListener("click",()=>{if(deck)openReviewDeckBrowser(this.plugin,deck.id);});
-    footer.append(this.toolbarButton("list-filter","复习筛选与排序",()=>{this.deckFilter=!this.deckFilter;this.drawAuxiliary();}),select,el("span",{class:"ms-workspace-spacer"}),this.toolbarButton("ellipsis","管理复习卡组",()=>openReviewDecks(this.plugin)));this.auxiliary.append(footer);
+      const ids = new Set(store.pendingQuestionsForDeck(deck.id).map(question => question.cardId));
+      const query = this.deckQuery.trim().toLowerCase();
+      for (const id of deck.cardIds) {
+        const card = store.getCard(id);
+        if (!card || card.hidden || card.groupId || !ids.has(id)) continue;
+        if (query && ![card.title, card.front, card.back, card.tags.join(" ")].join(" ").toLowerCase().includes(query)) continue;
+        const row = el("article", { class: "ms-native-list-card", "data-review-card": id, tabindex: "0" });
+        rows.set(id, row);
+        row.style.setProperty("--card-color", card.color ?? "#ffffad");
+        const toggle = () => {
+          selectedIds.has(id) ? selectedIds.delete(id) : selectedIds.add(id);
+          syncSelection(id);
+        };
+        if (this.reviewSelecting) {
+          const check = el("input", { type: "checkbox", "aria-label": `选择复习卡片：${card.title || card.front.slice(0, 30) || id}` });
+          check.addEventListener("change", toggle);
+          row.append(check);
+        }
+        if (card.title) row.append(el("strong", { text: card.title }));
+        row.append(el("div", { text: card.front }));
+        if (card.image) row.append(el("img", { src: imageUrl(plugin, card.image), alt: "卡片图片" }));
+        if (this.reviewSelecting) {
+          row.addEventListener("click", event => { if (event.target !== row.querySelector("input")) toggle(); });
+          row.addEventListener("keydown", event => {
+            if (event.target === row && [" ", "Enter"].includes(event.key)) { event.preventDefault(); toggle(); }
+          });
+        } else {
+          row.addEventListener("dblclick", () => openDetail(plugin, card, () => this.refresh(true)));
+          row.addEventListener("click", () => this.renderer?.revealCard(id));
+          row.append(this.toolbarButton("chevron-right", "回到卡片原文", () => jumpToCardSource(plugin, card)));
+        }
+        list.append(row);
+      }
+      for (const id of selectedIds) if (!rows.has(id)) selectedIds.delete(id);
+      if (this.reviewSelecting) syncSelection();
+    };
+    select.addEventListener("click", () => {
+      this.reviewSelecting = !this.reviewSelecting;
+      selectedIds.clear();
+      draw();
+    });
+    draw();
+    footer.append(this.toolbarButton("list-filter","复习筛选与排序",()=>{this.deckFilter=!this.deckFilter;this.drawAuxiliary();}),select,el("span",{class:"ms-workspace-spacer"}),this.toolbarButton("ellipsis","管理复习卡组",()=>openReviewDecks(plugin)));auxiliary.append(footer);
   }
   private openLayoutMenu(anchor?: HTMLElement): void {
     this.lastDocumentPopupAnchor = anchor ?? null;

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖工作区节点、连线几何与样式、手写投影和卡片流布局。
- * [OUTPUT]: 提供全图和分支图像导出，以及卡片流 PDF 入口。
+ * [OUTPUT]: 提供全图和分支图像导出，以及卡片流 PDF 入口。选区和分支按关联卡片去重导出 PDF 或 Word。
  * [POS]: 复用画布端口、默认路由与兄弟主干重建 SVG。PNG 由该图生成。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,6 +16,7 @@ import {
 import { computeEdgeGeometry, computeRoutedEdgeGeometries, edgeGeometryBounds, type RectBox } from "../mindmap/edgeGeometry";
 import { projectBoundInk } from "../annot/penGeometry";
 import { buildCardFlowPdf } from "./cardFlow";
+import { exportCardsToDocument } from "./cardDocumentExport";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const NODE_W = 240;
@@ -47,6 +48,26 @@ function svgToPng(svg: SVGSVGElement, width: number, height: number, filename: s
 
 function svgToString(svg: SVGSVGElement): string { return new XMLSerializer().serializeToString(svg); }
 
+function imageActions(svg: SVGSVGElement, width: number, height: number, kind: string, close: () => void) {
+  const row = document.createElement("div");
+  row.className = "ms-modal-actions";
+  const filename = () => `marginstudy-${kind}-${Date.now()}`;
+  const png = document.createElement("button");
+  png.className = "ms-btn primary";
+  png.textContent = "PNG 图片";
+  png.addEventListener("click", () => svgToPng(svg, width, height, filename() + ".png", close));
+  const vector = document.createElement("button");
+  vector.className = "ms-btn";
+  vector.textContent = "SVG 矢量";
+  vector.addEventListener("click", () => {
+    downloadBlob(new Blob([svgToString(svg)], { type: "image/svg+xml" }), filename() + ".svg");
+    new Notice("已导出 SVG");
+    close();
+  });
+  row.append(png, vector);
+  return row;
+}
+
 /** 导出当前思维导图（含连线 + 节点）为自包含 SVG（节点是 HTML div，不在 svg 内，故需按数据重建） */
 export async function exportMindmapPng(plugin: MarginStudyPlugin): Promise<void> {
   await plugin.store.flush();
@@ -59,30 +80,14 @@ export async function exportMindmapPng(plugin: MarginStudyPlugin): Promise<void>
 
   const { modal, close } = createModal("导出脑图");
   modal.append(el_text("选择导出格式："));
-  const row = document.createElement("div");
-  row.className = "ms-modal-actions";
-
-  const pngBtn = document.createElement("button");
-  pngBtn.className = "ms-btn primary";
-  pngBtn.textContent = "PNG 图片";
-  pngBtn.addEventListener("click", () => svgToPng(svg, width, height, `marginstudy-mindmap-${Date.now()}.png`, close));
-
-  const svgBtn = document.createElement("button");
-  svgBtn.className = "ms-btn";
-  svgBtn.textContent = "SVG 矢量";
-  svgBtn.addEventListener("click", () => {
-    downloadBlob(new Blob([svgToString(svg)], { type: "image/svg+xml" }), `marginstudy-mindmap-${Date.now()}.svg`);
-    new Notice("已导出 SVG");
-    close();
-  });
-
+  const row = imageActions(svg, width, height, "mindmap", close);
   const pdfBtn = document.createElement("button");
   pdfBtn.className = "ms-btn"; pdfBtn.textContent = "PDF 卡片流";
   const inkLabel = document.createElement("label");
   const ink = document.createElement("input"); ink.type="checkbox"; ink.checked=true;
   inkLabel.append(ink, document.createTextNode(" 包含卡片手写"));
   pdfBtn.addEventListener("click",()=>{pdfBtn.disabled=true;void buildCardFlowPdf(plugin,{columns:2,includeInk:ink.checked}).then(result=>{downloadBlob(new Blob([result.bytes as BlobPart],{type:"application/pdf"}),`marginstudy-card-flow-${Date.now()}.pdf`);new Notice(`已导出 ${result.pageCount} 页卡片流 PDF`);close();}).catch(error=>new Notice(`卡片流导出失败：${String(error)}`)).finally(()=>{pdfBtn.disabled=false;});});
-  row.append(pngBtn, svgBtn, pdfBtn);
+  row.append(pdfBtn);
   modal.append(row);
   modal.append(inkLabel);
 }
@@ -98,20 +103,37 @@ export async function exportMindmapNodes(plugin: MarginStudyPlugin, nodeIds: str
   const label = kind === "branch" ? "分支" : "卡片";
   const { modal, close } = createModal("导出" + label);
   modal.append(el_text(`导出 ${ids.size} 个节点的${label}，仅包含所选节点及其连线。`));
-  const row = document.createElement("div");
-  row.className = "ms-modal-actions";
-  const pngBtn = document.createElement("button");
-  pngBtn.className = "ms-btn primary"; pngBtn.textContent = "PNG 图片";
-  pngBtn.addEventListener("click", () => svgToPng(svg, width, height, `marginstudy-${kind}-${Date.now()}.png`, close));
-  const svgBtn = document.createElement("button");
-  svgBtn.className = "ms-btn"; svgBtn.textContent = "SVG 矢量";
-  svgBtn.addEventListener("click", () => {
-    downloadBlob(new Blob([svgToString(svg)], { type: "image/svg+xml" }), `marginstudy-${kind}-${Date.now()}.svg`);
-    new Notice("已导出 SVG");
-    close();
-  });
-  row.append(pngBtn, svgBtn);
+  const row = imageActions(svg, width, height, kind, close);
+  const cardIds = new Set(plugin.store.getScopedNodes().filter(node => ids.has(node.id)).map(node => node.cardId));
+  const cards = [...cardIds].map(id => id ? plugin.store.getCard(id) : undefined)
+    .filter((card): card is NonNullable<typeof card> => !!card && !card.hidden && !card.groupId);
+  row.style.flexWrap = "wrap";
+  for (const [format, text] of [["pdf", "PDF 文档"], ["docx", "Word (.docx)"]] as const) {
+    const button = document.createElement("button");
+    button.className = "ms-btn";
+    button.textContent = text;
+    button.disabled = !cards.length;
+    button.title = cards.length ? `导出 ${cards.length} 张关联卡片` : "选区没有关联卡片";
+    button.addEventListener("click", async () => {
+      const buttons = row.querySelectorAll("button");
+      buttons.forEach(item => item.disabled = true);
+      try {
+        await exportCardsToDocument(plugin, cards, { format, title: `脑图${label}` });
+        close();
+      } catch (error) {
+        buttons.forEach(item => item.disabled = false);
+        new Notice("导出失败：" + String(error));
+      }
+    });
+    row.append(button);
+  }
   modal.append(row);
+}
+
+function svgElement<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}) {
+  const element = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
+  return element;
 }
 
 /** 按 store 的 nodes/edges 重建一张自包含 SVG（含白底、连线、节点） */
@@ -214,22 +236,13 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   const width = Math.ceil(maxX - minX + pad * 2);
   const height = Math.ceil(maxY - minY + pad * 2);
 
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("xmlns", SVG_NS);
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
-  svg.setAttribute("viewBox", `${x0} ${y0} ${width} ${height}`);
-  const defs = document.createElementNS(SVG_NS, "defs");
+  const svg = svgElement("svg", { xmlns: SVG_NS, width, height, viewBox: `${x0} ${y0} ${width} ${height}` });
+  const defs = svgElement("defs");
   const markerPrefix = `ms-exp-arr-${++nextExportMarkerInstance}`;
   svg.append(defs);
 
   // 白底（暗色模式下也清晰）
-  const bg = document.createElementNS(SVG_NS, "rect");
-  bg.setAttribute("x", String(x0));
-  bg.setAttribute("y", String(y0));
-  bg.setAttribute("width", String(width));
-  bg.setAttribute("height", String(height));
-  bg.setAttribute("fill", "#ffffff");
+  const bg = svgElement("rect", { x: x0, y: y0, width, height, fill: "#ffffff" });
   svg.append(bg);
 
   for (const { edge: e, free, from: a, to: b, structural, branchStyle, geometry } of edgeGeometries) {
@@ -245,12 +258,7 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
       svg.style.setProperty("--ms-map-edge", mapStroke || "#7b8494");
     }
     const stroke = sharedMapStroke ? appearance.stroke : resolveExportStroke(appearance.stroke, "#c4c4c4", document);
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", geometry.d);
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", stroke);
-    path.setAttribute("stroke-width", String(appearance.width));
-    path.setAttribute("stroke-opacity", appearance.opacity);
+    const path = svgElement("path", { d: geometry.d, fill: "none", stroke, "stroke-width": appearance.width, "stroke-opacity": appearance.opacity });
     if (appearance.dasharray) path.setAttribute("stroke-dasharray", appearance.dasharray);
     if (appearance.linecap) path.setAttribute("stroke-linecap", appearance.linecap);
     if (structural) {
@@ -264,12 +272,7 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
     applyEdgeArrowMarkers(path, appearance.arrow, defs, markerPrefix, stroke);
     svg.append(path);
     if (e.label) {
-      const t = document.createElementNS(SVG_NS, "text");
-      t.setAttribute("x", String(geometry.labelX));
-      t.setAttribute("y", String(geometry.labelY));
-      t.setAttribute("text-anchor", "middle");
-      t.setAttribute("font-size", "11");
-      t.setAttribute("fill", "#888");
+      const t = svgElement("text", { x: geometry.labelX, y: geometry.labelY, "text-anchor": "middle", "font-size": "11", fill: "#888" });
       t.textContent = e.label;
       svg.append(t);
     }
@@ -278,30 +281,14 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
   // 节点（圆角矩形 + 多行标题 + 标签）
   for (const n of all) {
     const { w, h } = sizeOf(n);
-    const g = document.createElementNS(SVG_NS, "g");
-    const rect = document.createElementNS(SVG_NS, "rect");
-    rect.setAttribute("x", String(n.x));
-    rect.setAttribute("y", String(n.y));
-    rect.setAttribute("width", String(w));
-    rect.setAttribute("height", String(h));
-    rect.setAttribute("rx", "10");
-    rect.setAttribute("ry", "10");
-    rect.setAttribute("fill", resolveExportStroke(n.color || "#eef1f6", "#eef1f6", document));
-    rect.setAttribute("stroke", "#d0d4dc");
-    rect.setAttribute("stroke-width", "1");
+    const g = svgElement("g");
+    const rect = svgElement("rect", { x: n.x, y: n.y, width: w, height: h, rx: "10", ry: "10", fill: resolveExportStroke(n.color || "#eef1f6", "#eef1f6", document), stroke: "#d0d4dc", "stroke-width": "1" });
     g.append(rect);
 
-    const title = document.createElementNS(SVG_NS, "text");
-    title.setAttribute("x", String(n.x + 12));
-    title.setAttribute("y", String(n.y + 26));
-    title.setAttribute("font-family", "system-ui, -apple-system, 'Segoe UI', sans-serif");
-    title.setAttribute("font-size", "14");
-    title.setAttribute("fill", "#1a1a1a");
+    const title = svgElement("text", { x: n.x + 12, y: n.y + 26, "font-family": "system-ui, -apple-system, 'Segoe UI', sans-serif", "font-size": "14", fill: "#1a1a1a" });
     const lines = wrapText(n.title || "(空)", 30, 3);
     lines.forEach((ln, i) => {
-      const ts = document.createElementNS(SVG_NS, "tspan");
-      ts.setAttribute("x", String(n.x + 12));
-      ts.setAttribute("y", String(n.y + 26 + i * 19));
+      const ts = svgElement("tspan", { x: n.x + 12, y: n.y + 26 + i * 19 });
       ts.textContent = ln;
       title.append(ts);
     });
@@ -313,20 +300,9 @@ function buildExportSvg(plugin: MarginStudyPlugin, includeIds?: Set<string>): { 
       for (const t of n.tags) {
         const col = plugin.store.settings.tagColors[t] || "#8a8f98";
         const tw = Math.max(20, t.length * 8 + 14);
-        const tg = document.createElementNS(SVG_NS, "rect");
-        tg.setAttribute("x", String(tagX));
-        tg.setAttribute("y", String(tagY));
-        tg.setAttribute("width", String(tw));
-        tg.setAttribute("height", "17");
-        tg.setAttribute("rx", "8.5");
-        tg.setAttribute("fill", resolveExportStroke(col, "#8a8f98", document));
+        const tg = svgElement("rect", { x: tagX, y: tagY, width: tw, height: "17", rx: "8.5", fill: resolveExportStroke(col, "#8a8f98", document) });
         g.append(tg);
-        const tt = document.createElementNS(SVG_NS, "text");
-        tt.setAttribute("x", String(tagX + tw / 2));
-        tt.setAttribute("y", String(tagY + 12));
-        tt.setAttribute("text-anchor", "middle");
-        tt.setAttribute("font-size", "10");
-        tt.setAttribute("fill", "#ffffff");
+        const tt = svgElement("text", { x: tagX + tw / 2, y: tagY + 12, "text-anchor": "middle", "font-size": "10", fill: "#ffffff" });
         tt.textContent = t;
         g.append(tt);
         tagX += tw + 6;

@@ -3,6 +3,7 @@
 > L2 · 上级 [AGENTS.md](../../AGENTS.md)
 
 - `fixtures.mjs` 解析公开夹具和私有证据路径。缺失私有夹具时返回跳过标记，严格模式下报错。
+- `cards-review-selection-export-ui-acceptance.mjs` 在 Chromium 中验证看板、复习侧栏、列表、文档导航、卡组及脑图选区。检查 PDF 解析和 Word 正文范围。
 - `public-baseline.json` 冻结公开通过数下限，记录计数依据。
 - `lasso-dblclick-nested-cloze-mask-and-click-mode-acceptance.mjs` 验证框选态双击、下划线挖空、空套索遮盖、遮盖按键删除和左右键菜单分工。
 - `html-rect-precision-and-note-sync-acceptance.mjs` 在 MD 和 Word 中验证字符矩形与视觉行吸附。在 HTML 和 PDF 中验证文档批注同步、独立评论保护与单步撤重。

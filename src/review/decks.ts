@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取复习数据、保存反馈与卡片内容。使用 nativeStage 的窗口控制器。
- * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。
+ * [OUTPUT]: 提供复习卡组浏览、操作与删除确认界面。卡组可导出勾选成员或全部有效成员。提供共用卡片操作和导出按钮。
  * [POS]: 管理弹窗关闭时释放窗口监听。浏览卡面共用问答评分的窗口设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -22,6 +22,21 @@ import { reviewMaterial } from "./presentation";
 import { applyReviewWindowGeometry, makeModalDraggable, nativeReviewStage, reviewIconButton, setReviewFavorite } from "./nativeStage";
 import { cardCommentImage, openCardInkComment } from "../cards/inkComment";
 import { openPractice } from "./practice";
+import { openCardExportModal } from "../export/cardDocumentExport";
+
+/** 列表、卡片详情、复习卡组与工作区共用的文本操作。 */
+export function cardAction(text: string, run?: () => void): HTMLButtonElement {
+  const button = el("button", { class: "ms-btn", text });
+  if (run) button.addEventListener("click", run);
+  return button;
+}
+
+export const cardExportFormats = [["pdf", "导出 PDF"], ["docx", "导出 Word"]] as const;
+
+export function cardExportButtons(plugin: MarginStudyPlugin, cards: () => Card[], title: string) {
+  return cardExportFormats.map(([format, text]) =>
+    cardAction(text, () => openCardExportModal(plugin, cards(), { format, title })));
+}
 
 type CardEditor = (plugin: MarginStudyPlugin, card: Card, onChanged?: () => void) => void;
 let cardEditor: CardEditor | undefined;
@@ -44,6 +59,8 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
   const store = plugin.store, studySetId = options.studySetId ?? store.activeStudySetId;
   const set = store.studySets.find(set => set.id === studySetId);
   let chosen = store.reviewDeckForStudySet(studySetId)?.id ?? (!studySetId ? store.activeReviewDeckId ?? store.reviewDecks[0]?.id : undefined);
+  const selectedMemberIds = new Set<string>();
+  let renderedDeck: string | undefined;
   let unsubscribe = () => {};
   const { modal, bg, close } = createModal(options.cardIds?.length ? "加入复习卡组" : "复习卡组", () => {
     unsubscribe();
@@ -53,6 +70,9 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
   const body = el("div"); modal.append(body);
   const disposeDrag = makeModalDraggable(modal, bg, modal.querySelector("h3")!);
   const draw = () => {
+    const keepMembersOpen = renderedDeck === chosen && !!body.querySelector("details[open]");
+    if (renderedDeck !== chosen) selectedMemberIds.clear();
+    renderedDeck = chosen;
     clear(body);
     const label = el("label", { class: "ms-review-field", text: "选择复习卡组" });
     const select = el("select", { class: "ms-select", "aria-label": "选择复习卡组" }) as HTMLSelectElement;
@@ -72,8 +92,8 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
     const deck = chosen ? store.getReviewDeck(chosen) : undefined;
     if (!deck) {
       body.append(el("p", { class: "ms-muted", text: set ? "当前学习集尚未选择复习卡组。请选择现有卡组或新建，确认后再使用。" : "先建立卡组，再将学习卡片加入其中；复习进度会按卡组分别保存。" }));
-      const practice = el("button", { class: "ms-btn", text: "刷题练习" }); practice.addEventListener("click", () => { close(); openPractice(plugin, { studySetId }); }); body.append(practice);
-      const cancel = el("button", { class: "ms-btn", text: "关闭" }); cancel.addEventListener("click", close); body.append(cancel); return;
+      const practice = cardAction("刷题练习", () => { close(); openPractice(plugin, { studySetId }); }); body.append(practice);
+      const cancel = cardAction("关闭", close); body.append(cancel); return;
     }
     const summary = store.reviewDeckSummary(deck.id);
     const stats = el("div", { class: "ms-deck-summary", "data-deck-id": deck.id });
@@ -91,8 +111,7 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
 
     const use = () => { store.setActiveReviewDeck(deck.id); if (set && bind.checked) store.bindReviewDeck(deck.id, set.id); };
     const actions = el("div", { class: "ms-modal-actions ms-deck-actions" });
-    const choose = el("button", { class: "ms-btn", text: "使用此卡组" });
-    choose.addEventListener("click", () => { use(); new Notice(`已选择「${deck.name}」`); options.onEnrolled?.(); close(); });
+    const choose = cardAction("使用此卡组", () => { use(); new Notice(`已选择「${deck.name}」`); options.onEnrolled?.(); close(); });
     if (options.cardIds?.length) {
       const enroll = el("button", { class: "ms-btn primary", text: "加入此卡组" });
       enroll.addEventListener("click", () => {
@@ -103,16 +122,41 @@ export function openReviewDecks(plugin: MarginStudyPlugin, options: DeckPickerOp
     }
     const start = el("button", { class: "ms-btn primary", text: "开始到期复习" }) as HTMLButtonElement;
     start.disabled = summary.due === 0; start.addEventListener("click", () => { use(); close(); startReview(plugin, { deckId: deck.id, studySetId }); });
-    const cancel = el("button", { class: "ms-btn", text: "关闭" }); cancel.addEventListener("click", close);
-    const browse = el("button", { class: "ms-btn", text: "浏览全部卡片" });
-    browse.addEventListener("click", () => { close(); openReviewDeckBrowser(plugin, deck.id, { studySetId }); });
-    const practice = el("button", { class: "ms-btn", text: "刷题练习" }); practice.addEventListener("click", () => { close(); openPractice(plugin, { studySetId }); });
-    actions.append(choose, browse, start, practice, cancel); body.append(actions);
+    const cancel = cardAction("关闭", close);
+    const browse = cardAction("浏览全部卡片", () => { close(); openReviewDeckBrowser(plugin, deck.id, { studySetId }); });
+    const practice = cardAction("刷题练习", () => { close(); openPractice(plugin, { studySetId }); });
+    const valid = new Set(deck.cardIds.filter(id => {
+      const card = store.getCard(id);
+      return card && !card.hidden && !card.groupId;
+    }));
+    for (const id of selectedMemberIds) if (!valid.has(id)) selectedMemberIds.delete(id);
+    const exports = cardExportButtons(plugin, () => [...valid]
+      .filter(id => !selectedMemberIds.size || selectedMemberIds.has(id))
+      .map(id => store.getCard(id)).filter((card): card is Card => !!card && !card.hidden && !card.groupId), deck.name);
+    for (const button of exports) button.disabled = !valid.size;
+    actions.style.flexWrap = "wrap";
+    actions.append(choose, browse, start, practice, ...exports, cancel);
+    body.append(actions);
 
-    const members = el("details", { class: "ms-deck-members" }); members.append(el("summary", { text: `卡组成员 · ${deck.cardIds.length} 张` }));
+    const members = el("details", { class: "ms-deck-members" });
+    members.open = keepMembersOpen;
+    const summaryLabel = el("summary");
+    const showSelection = () => {
+      summaryLabel.textContent = `卡组成员 · ${deck.cardIds.length} 张 · ${selectedMemberIds.size ? "导出已选 " + selectedMemberIds.size + " 张" : "未勾选时导出全部有效成员"}`;
+    };
+    showSelection();
+    members.append(summaryLabel);
     for (const id of deck.cardIds) {
       const card = store.getCard(id); if (!card) continue;
       const row = el("div", { class: "ms-deck-member", "data-deck-member": id });
+      const check = el("input", { type: "checkbox", "aria-label": `选择导出成员：${card.title || card.front.slice(0, 30) || "图片卡片"}` }) as HTMLInputElement;
+      check.disabled = !valid.has(id);
+      check.checked = selectedMemberIds.has(id);
+      check.addEventListener("change", () => {
+        check.checked ? selectedMemberIds.add(id) : selectedMemberIds.delete(id);
+        showSelection();
+      });
+      row.append(check);
       row.append(el("span", { text: card.title || card.front.slice(0, 100) || "图片卡片" }));
       if (card.hidden || card.groupId) row.append(el("span", { class: "ms-muted", text: card.groupId ? "合并组员 · 暂停单独复习" : "已隐藏 · 暂停复习" }));
       const remove = el("button", { class: "ms-btn", text: "移出卡组", "aria-label": `移出卡组：${card.title || card.front.slice(0, 30) || "图片卡片"}` });
@@ -212,10 +256,8 @@ export async function openReviewDeckBrowser(plugin: MarginStudyPlugin, deckId: s
       stage.edit.addEventListener("click", () => { editReviewCard(plugin, card, () => { void draw(); }); });
       setReviewFavorite(stage.favorite, !!card.favorite);
       stage.favorite.addEventListener("click", () => store.updateCard(card.id, { favorite: !card.favorite }));
-      const speak = el("button", { class: "ms-btn", text: "朗读卡片" });
-      speak.addEventListener("click", () => { void speech.start([card.title, clozeForQuestion(card.front, 0, true), card.back ? clozeForQuestion(card.back, 0, true) : ""].filter(Boolean).join("\n\n")); });
-      const remove = el("button", { class: "ms-btn", text: "移出卡组" });
-      remove.addEventListener("click", () => store.removeCardsFromReviewDeck([card.id], deck.id));
+      const speak = cardAction("朗读卡片", () => { void speech.start([card.title, clozeForQuestion(card.front, 0, true), card.back ? clozeForQuestion(card.back, 0, true) : ""].filter(Boolean).join("\n\n")); });
+      const remove = cardAction("移出卡组", () => store.removeCardsFromReviewDeck([card.id], deck.id));
       toolbar.append(speak, remove); stage.inspector.append(toolbar); appendSources(stage.inspector, plugin, card);
       const page = el("article", { class: "ms-review-browser-card", "data-browse-card": card.id });
       const material = reviewMaterial(card);

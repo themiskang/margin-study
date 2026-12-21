@@ -1,4 +1,4 @@
 {
-  "minimumPassed": 186,
-  "source": "Including FB18-04 card-pdf-word-export and FB18-03 markdown-gif-mindmap-excerpt, scripts/verify.mjs registers 186 public automated suites with zero private fixture dependencies."
+  "minimumPassed": 187,
+  "source": "Including FB18-05 cards-review-selection-export-ui, scripts/verify.mjs registers 187 public automated suites with zero private fixture dependencies."
 }
