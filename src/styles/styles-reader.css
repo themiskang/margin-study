@@ -447,7 +447,7 @@ body .ms-pdf-camera-bg { position:fixed;inset:0;z-index:1200;background:rgba(0,0
 .ms-extend-menu[data-tab="Basic"] .ms-extend-menu-tabs button { position:relative; min-width:75px; min-height:28px; padding:4px 16px; line-height:18px; border-bottom:2px solid transparent; }
 .ms-extend-menu[data-tab="Basic"] .ms-extend-menu-tabs button[aria-selected=true] { border-bottom-color:transparent; }
 .ms-extend-menu[data-tab="Basic"] .ms-extend-menu-tabs button[aria-selected=true]::after { content:''; position:absolute; bottom:-2px; left:9px; right:9px; height:2px; background:white; }
-.ms-extend-menu[data-tab="Basic"] .ms-extend-menu .ms-extend-menu-actions > button { min-width:42px; min-height:36px; padding-inline:10px; }
+.ms-extend-menu[data-tab="Basic"] .ms-extend-menu-actions > button { min-width:42px; min-height:36px; padding-inline:10px; }
 .ms-extend-menu[data-tab="Basic"] [data-action="tags"] { min-width:47px; }
 .ms-extend-menu[data-tab="Basic"] [data-action="ai"] { min-width:38px; }
 .ms-extend-menu[data-tab="Basic"] [data-action="more"] { min-width:45px; }

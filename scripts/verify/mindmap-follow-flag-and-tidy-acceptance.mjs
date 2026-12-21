@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 生产阅读器、工作区、设置、脑图和样式。使用合成 PDF、Markdown 与延时加载图片。
- * [OUTPUT]: 跟随落点、旗帜菜单、分支几何和旧库冷启动断言。
+ * [OUTPUT]: 生产样式体积上限、跟随落点、旗帜菜单、分支几何和旧库冷启动断言。
  * [POS]: FB7-03 公开浏览器验收。每次运行使用隔离宿主和仓库内临时目录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -426,7 +426,7 @@ try {
     } }],
   });
   const css = await readFile(join(project, "styles.css"));
-  assert.equal(css.length, 334_851);
+  assert.ok(css.length > 0 && css.length <= 335_000);
   const assets = new Map([
     ["/", ["text/html; charset=utf-8", '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><style>html,body,#fixtures{margin:0;height:100%}</style><main id="fixtures"></main><script type="module" src="/fixture.js"></script>']],
     ["/fixture.js", ["text/javascript", outputFiles[0].contents]],

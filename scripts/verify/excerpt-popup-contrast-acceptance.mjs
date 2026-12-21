@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 生产 styles.css、合成浮窗与后加载的 Obsidian 按钮样式。
- * [OUTPUT]: 两种宿主主题与插件深色模式下各浮窗的表面、按钮和最低对比度。
+ * [OUTPUT]: 两种宿主主题与插件深色模式下各浮窗的表面、按钮、最低对比度及留白基础页按钮尺寸。
  * [POS]: 公开浏览器验收，覆盖选区、标注、脑图和留白菜单。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -40,7 +40,7 @@ const html = `<!doctype html><meta charset="utf-8"><style>${css}</style>
       <button class="ms-node-tb-item"><span class="ms-selection-icon">${icon}</span><span class="ms-selection-label">链接</span></button>
     </div>
   </div>
-  <div class="ms-extend-menu" style="top:400px">
+  <div class="ms-extend-menu" data-tab="Basic" style="top:400px">
     <div class="ms-extend-menu-tabs"><button aria-selected="true">基础</button><button aria-selected="false">高级</button></div>
     <div class="ms-extend-menu-actions"><button>${icon}编辑</button></div>
   </div>
@@ -71,6 +71,15 @@ function probe() {
       const style = getComputedStyle(panel);
       const background = rgba(style.backgroundColor);
       const errors = [];
+      let basicAction;
+      if (selector === ".ms-extend-menu") {
+        const action = panel.querySelector(':scope[data-tab="Basic"] .ms-extend-menu-actions > button');
+        const { minWidth, minHeight, paddingInline } = getComputedStyle(action);
+        basicAction = { minWidth, minHeight, paddingInline };
+        if (!(parseFloat(minWidth) >= 42 && parseFloat(minHeight) >= 36 && paddingInline === "10px")) {
+          errors.push("Basic action size");
+        }
+      }
       if (!panel.checkVisibility() || background[3] !== 1 || luminance(background) > 0.08 ||
           style.backgroundImage !== "none" || style.backdropFilter !== "none") errors.push("surface");
       if (panel.matches(".ms-ann-pop")) {
@@ -104,7 +113,7 @@ function probe() {
         ratios.push(ratio);
         if (!(ratio >= 7) || !item.checkVisibility()) errors.push("contrast " + (item.textContent || item.tagName));
       }
-      results.push({ theme, selector, background, count: ratios.length, minimum: Math.min(...ratios), errors });
+      results.push({ theme, selector, background, count: ratios.length, minimum: Math.min(...ratios), basicAction, errors });
     }
   }
   return results;
