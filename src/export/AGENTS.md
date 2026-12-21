@@ -13,6 +13,7 @@
 - `exporter.ts` 提供文档、卡片和复习题的导出入口。
 - `mindmapExport.ts` 用画布连线几何重建独立 SVG。将曲线和标签纳入视口。保留连线样式与笔迹，并复用 SVG 生成 PNG。
 - `cardFlow.ts` 生成卡片流导出的 HTML 和布局。
+- `cardDocumentExport.ts` 离线生成多卡 OOXML Word、A4 PDF，并提供统一选项弹窗和安全写盘。
 - `cardFlow-acceptance.mjs` 执行卡片流导出夹具。
 - `cardFlow-fixture.txt` 定义卡片流的排版与内容断言。
 - `apkg.ts` 生成包含卡片与媒体的 Anki 包。

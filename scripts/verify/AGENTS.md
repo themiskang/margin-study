@@ -95,6 +95,7 @@
 - `library-folder-tree-acceptance.mjs` 验证资料库路径树、两类来源、目录折展、实时筛选、视图重载和旧库零写盘。浏览器覆盖窄屏主页与工具浮窗。
 - `html-highlight-contrast-acceptance.mjs` 加载宿主与阅读主题，对正文高亮采样截图像素。验证旧内联背景、自定义颜色、忆模式和参考笔记本覆盖层。覆盖 PDF 五纸面与独立阅读器的高亮对比度、参考层透明度和缩放锁像素不变性。
 - `docx-native-parser-acceptance.mjs` 用真实 OOXML ZIP 验证 Word 目录、结构、安全输出、批注重开与错误提示。
+- `card-pdf-word-export-acceptance.mjs` 验证多卡 Word 往返、练习卷答案分区、多页 A4 PDF、图片、同名后缀、空集合和弹窗。
 - `docx-fixture.mjs` 将标题和段落夹具打包成 DOCX ZIP，供既有浏览器套件走真实转换路径。
 - `workspace-chrome-visual-acceptance.mjs` 验证工作区界面。用同一宿主夹具运行分栏 B9-8 和顶栏 T10、传统复习侧栏 C11。支持 `--divider-only`、`--top-only` 和 `--aux-only`。
 - `mobile-vertical-split-acceptance.mjs` 验证手机竖屏分屏、首屏顶栏文档入口可读与直击命中（含 43px 左侧功能区嵌入场景）、触控拖动持久化、抽屉与底栏净空。比对平板和桌面冻结几何。
