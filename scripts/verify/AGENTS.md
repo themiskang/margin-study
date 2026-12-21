@@ -22,6 +22,7 @@
 - `workspace-mindmap-perf-acceptance.mjs` 用 150 个节点和 Chromium 布局计数器验证视图保存、重绘、失焦和滚轮缩放预算。
 - `runtime-storage-bloat-acceptance.mjs` 验证旧库图片无损外置、冷启零写盘、心跳数量上限与图片跨库往返。
 - `css-containment-acceptance.mjs` 加载生产样式。核对体量、隔离、浮层命中和暗色变量。
+- `excerpt-popup-contrast-acceptance.mjs` 用生产样式与后加载的宿主按钮规则核对选区、标注、脑图和留白浮窗的实色背景、按钮阴影与文字和图标对比度。
 - `excerpt-popup-and-toast-hygiene-acceptance.mjs` 用 Chromium 和合成宿主核对摘录菜单、连续摘录、单条提示及中文设置的持久化与搜索跳转。
 - `cloze-workflow-acceptance.mjs` 验证编号填空语法、草稿格式栏、快捷键、闪卡出题与阅读器直达。
 - `cloze-workflow-fixture.txt` 在内存学习库装配卡片列表、合成 PDF 和 DOCX，采集保存、复习与撤销状态。

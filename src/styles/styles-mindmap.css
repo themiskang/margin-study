@@ -1,6 +1,6 @@
 /*
  * [INPUT]: MindmapRenderer 的画布、节点和控件类名，以及工作区的脑图选择器配色。
- * [OUTPUT]: 脑图布局、默认连线配色、节点浮动栏与拖拽落点样式。
+ * [OUTPUT]: 脑图布局、默认连线配色、高对比度节点浮动栏与拖拽落点样式。
  * [POS]: 隔离脑图画布的布局与样式。工作区按宿主和阅读纸覆盖选择器变量。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,7 @@
   --ms-map-paper: #fff;
   --ms-map-text: #252525;
   --ms-map-selection: #5060ff;
-  --ms-map-bar: #666;
+  --ms-map-bar: #20232a;
   position: relative;
   isolation: isolate;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -237,7 +237,7 @@
   align-items: center;
   justify-content: flex-start;
   overflow-x: auto;
-  border: 1px solid #878787;
+  border: 1px solid #3c414e;
   border-radius: 30px;
   background: var(--ms-map-bar);
   box-shadow: 0 12px 24px #0003, inset 0 0 0 1px #ffffff1a;

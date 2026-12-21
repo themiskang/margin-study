@@ -1,6 +1,6 @@
 /*
  * [INPUT]: 插件界面类名、正文高亮色和 Obsidian 主题变量。
- * [OUTPUT]: 阅读器、通用控件和同步面板样式。PDF 文本层隔离选区，标注按纸面浓度混色。独立阅读器工具栏文字按钮按内容定宽并允许批注组折行。
+ * [OUTPUT]: 阅读器、高对比度标注浮窗、通用控件和同步面板样式。PDF 文本层隔离选区，标注按纸面浓度混色。独立阅读器工具栏文字按钮按内容定宽并允许批注组折行。
  * [POS]: 插件共享视觉层，供各功能界面使用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -386,25 +386,49 @@
   z-index: 9999;
   display: flex;
   gap: 4px;
-  padding: 4px;
-  background: var(--background-primary);
-  border: 1px solid var(--divider-color);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  padding: 5px 6px;
+  background: #1f2229;
+  color: #f5f7fa;
+  border: 1px solid #353a46;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.32);
 }
-.ms-ann-pop button {
-  border: none;
+:is(body.theme-dark,body.ms-theme-dark) .ms-ann-pop {
+  background: #282c36;
+  border-color: #4b5263;
+  box-shadow: 0 10px 28px rgba(0,0,0,.55);
+}
+.ms-ann-pop [role="group"] {
+  --text-muted: #b7becb;
+  --divider-color: #ffffff24;
+}
+body .ms-ann-pop button:not(.ms-context-color) {
+  appearance: none;
+  border: 0;
   background: transparent;
-  color: var(--text-normal);
+  box-shadow: none;
+  color: #f5f7fa;
+  height: auto;
+  min-height: 28px;
   border-radius: 6px;
-  padding: 4px 6px;
+  padding: 4px 7px;
   cursor: pointer;
   font-size: 12px;
+  line-height: 1.2;
 }
-.ms-ann-pop button:hover {
-  background: var(--background-modifier-hover);
+body .ms-ann-pop button:not(.ms-context-color):hover {
+  background: #ffffff1f;
+  color: #fff;
+  box-shadow: none;
 }
-.ms-ann-pop button.ms-context-color {
+body .ms-ann-pop button:not(.ms-context-color):focus-visible {
+  outline: 2px solid #7ab3ff;
+  outline-offset: -1px;
+}
+body .ms-ann-pop button.ms-context-color {
+  appearance: none;
+  box-shadow: inset 0 0 0 1.5px #ffffff88;
+  border: 0 !important; /* 标注色板会内联设置宿主边框。 */
   flex: 0 0 24px;
   width: 24px;
   height: 24px;
@@ -1373,15 +1397,14 @@ body.ms-theme-dark .ms-heat-cell[data-lvl="3"] { background: rgba(140,150,255,0.
 }
 
 /* One selection-owned surface; secondary choices never create another main menu. */
-.ms-ann-pop.ms-context-selection {flex-direction:column;background:#3c3c3e;border-color:#555;color:#fff;gap:0;}
+.ms-ann-pop.ms-context-selection {flex-direction:column;gap:0;}
 .ms-context-primary {display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
 .ms-context-primary .has-icon .ms-context-label {display:none;}
 .ms-context-glyph {display:inline-flex;width:20px;height:20px;align-items:center;justify-content:center;}
 .ms-context-glyph svg {width:20px;height:20px;}
-.ms-context-selection button {color:#fff;display:inline-flex;align-items:center;gap:6px;}
-.ms-context-selection button:hover {background:#ffffff25;}
-.ms-context-secondary {display:flex;flex-direction:column;max-height:240px;overflow:auto;border-top:1px solid #ffffff35;margin-top:4px;padding-top:4px;}
-.ms-context-secondary button {text-align:left;min-height:30px;}
+.ms-context-selection button {display:inline-flex;align-items:center;gap:6px;}
+.ms-context-secondary {display:flex;flex-direction:column;max-height:240px;overflow:auto;border-top:1px solid #ffffff24;margin-top:4px;padding-top:4px;}
+body .ms-context-secondary button:not(.ms-context-color) {text-align:left;min-height:30px;}
 .ms-context-pin {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 8px;}
 
 .ms-region-fold{position:absolute;left:0;right:0;border-top:1px dashed var(--text-muted);z-index:6;pointer-events:none;box-sizing:border-box}
